@@ -1,6 +1,6 @@
-"""Query geocoded MOLIT 실거래가 transactions by area or by proximity.
+"""Store and query geocoded MOLIT 실거래가 transactions by area or by proximity.
 
-Reads the SQLite database written by scripts/build_housing_db.py:
+scripts/build_housing_db.py writes the database with write_db(); HousingDB reads it:
 
     db = HousingDB()                      # newest data/molit/db/*.sqlite
     db.get_prices({"type": "Polygon", "coordinates": [[[lon, lat], ...]]})
@@ -50,6 +50,7 @@ class Precision(StrEnum):
     ROAD_DONG = "road_dong"  # centroid of the road within the 읍면동 (masked 번지, e.g. 단독다가구)
     ROAD = "road"            # centroid of the road within the 시군구
     DONG = "dong"            # centroid of the 법정동
+    NONE = "none"            # no match; lat/lon NULL, so no query ever returns it
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +154,78 @@ def _haversine_m(lat: float, lon: float, lats: np.ndarray, lons: np.ndarray) -> 
     a = (np.sin((p2 - p1) / 2) ** 2
          + math.cos(p1) * np.cos(p2) * np.sin(np.radians(lons - lon) / 2) ** 2)
     return 2 * EARTH_RADIUS_M * np.arcsin(np.sqrt(np.minimum(a, 1.0)))
+
+
+_SCHEMA = """
+CREATE TABLE locations (
+    id INTEGER PRIMARY KEY,
+    sigungu TEXT NOT NULL,
+    jibun TEXT NOT NULL,
+    road TEXT NOT NULL,
+    lat REAL,
+    lon REAL,
+    precision TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE location_rtree USING rtree(id, min_lat, max_lat, min_lon, max_lon);
+CREATE TABLE transactions (
+    id INTEGER PRIMARY KEY,
+    location_id INTEGER NOT NULL REFERENCES locations(id),
+    housing_type TEXT NOT NULL,
+    deal TEXT NOT NULL,
+    amount_manwon INTEGER NOT NULL,
+    monthly_rent_manwon INTEGER NOT NULL,
+    area_m2 REAL,
+    floor INTEGER,
+    building_name TEXT,
+    build_year INTEGER,
+    contract_date TEXT NOT NULL
+);
+"""
+_INDEXES = "CREATE INDEX transactions_location ON transactions(location_id, housing_type, deal);"
+_LOCATION_COLS = ["id", "sigungu", "jibun", "road", "lat", "lon", "precision"]
+_TRANSACTION_COLS = ["location_id", "housing_type", "deal", "amount_manwon", "monthly_rent_manwon",
+                     "area_m2", "floor", "building_name", "build_year", "contract_date"]
+
+
+def _check_vocab(df, col: str, enum: type[StrEnum]) -> None:
+    bad = set(df[col].unique()) - set(enum)
+    if bad:
+        raise ValueError(f"unknown {col} values {sorted(map(str, bad))}; expected {[e.value for e in enum]}")
+
+
+def write_db(path: str, locations, transactions) -> None:
+    """Write a database for HousingDB at `path`, atomically replacing any existing file.
+
+    locations: DataFrame with columns id, sigungu, jibun, road, lat, lon, precision;
+        lat/lon NaN when the address was not geocoded (precision "none").
+    transactions: DataFrame with columns location_id (a locations.id), housing_type, deal,
+        amount_manwon, monthly_rent_manwon, area_m2, floor, building_name, build_year,
+        contract_date (YYYY-MM-DD); the meaning of each is documented on HousingInfo.
+    Extra columns are ignored; a missing column raises KeyError, an unknown
+    housing_type/deal/precision raises ValueError.
+    """
+    locations, transactions = locations[_LOCATION_COLS], transactions[_TRANSACTION_COLS]
+    _check_vocab(locations, "precision", Precision)
+    _check_vocab(transactions, "housing_type", HousingType)
+    _check_vocab(transactions, "deal", Deal)
+    part = path + ".part"
+    if os.path.exists(part):
+        os.remove(part)
+    try:
+        with contextlib.closing(sqlite3.connect(part)) as con:
+            con.executescript(_SCHEMA)
+            locations.to_sql("locations", con, if_exists="append", index=False)
+            con.execute("INSERT INTO location_rtree SELECT id, lat, lat, lon, lon FROM locations"
+                        " WHERE lat IS NOT NULL")
+            transactions.to_sql("transactions", con, if_exists="append", index=False, chunksize=100_000)
+            con.executescript(_INDEXES)
+            con.commit()
+            con.execute("VACUUM")
+        os.replace(part, path)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
 
 
 class HousingDB:

@@ -3,56 +3,27 @@
 
 Usage: scripts/build_housing_db.py [RAW_DIR]   (default: newest data/molit/raw/*)
 Needs: scripts/geocode_molit.py run on the same RAW_DIR.
-Output: data/molit/db/<RAW_DIR name>.sqlite with
+Output: data/molit/db/<RAW_DIR name>.sqlite, written by housing.write_db (schema lives there).
 
-    locations(id, sigungu, jibun, road, lat, lon, precision)
-    location_rtree(id, min_lat, max_lat, min_lon, max_lon)   -- geocoded locations only
-    transactions(id, location_id, housing_type, deal, amount_manwon, monthly_rent_manwon,
-                 area_m2, floor, building_name, build_year, contract_date)
-
-Cancelled sales (해제사유발생일 set) are dropped. Amounts are in 만원 (10,000 KRW):
-amount_manwon is the sale price for 'sale' and the deposit for 'jeonse'/'wolse'.
-area_m2 is 전용면적, except 연면적 for detached sales and 계약면적 for detached leases.
+Cancelled sales (해제사유발생일 set) are dropped. area_m2 is 전용면적, except
+연면적 for detached sales and 계약면적 for detached leases.
 """
 
 import glob
 import os
-import sqlite3
 import sys
 
 import pandas as pd
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from housing import DB_DIR, Deal, HousingType, write_db  # noqa: E402
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 KEYS = ["시군구", "번지", "도로명"]
-HOUSING_TYPE = {"apt": "apartment", "rowhouse": "villa", "house": "detached", "officetel": "officetel"}
-LEASE_DEAL = {"전세": "jeonse", "월세": "wolse"}
-
-SCHEMA = """
-CREATE TABLE locations (
-    id INTEGER PRIMARY KEY,
-    sigungu TEXT NOT NULL,
-    jibun TEXT NOT NULL,
-    road TEXT NOT NULL,
-    lat REAL,
-    lon REAL,
-    precision TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE location_rtree USING rtree(id, min_lat, max_lat, min_lon, max_lon);
-CREATE TABLE transactions (
-    id INTEGER PRIMARY KEY,
-    location_id INTEGER NOT NULL REFERENCES locations(id),
-    housing_type TEXT NOT NULL,
-    deal TEXT NOT NULL,
-    amount_manwon INTEGER NOT NULL,
-    monthly_rent_manwon INTEGER NOT NULL,
-    area_m2 REAL,
-    floor INTEGER,
-    building_name TEXT,
-    build_year INTEGER,
-    contract_date TEXT NOT NULL
-);
-"""
-INDEXES = "CREATE INDEX transactions_location ON transactions(location_id, housing_type, deal);"
+# Raw file names (see scripts/fetch_molit.sh) to housing vocabulary.
+HOUSING_TYPE = {"apt": HousingType.APARTMENT, "rowhouse": HousingType.VILLA,
+                "house": HousingType.DETACHED, "officetel": HousingType.OFFICETEL}
+LEASE_DEAL = {"전세": Deal.JEONSE, "월세": Deal.WOLSE}
 
 
 def newest(pattern):
@@ -72,7 +43,7 @@ def load_file(path):
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
     if kind == "sale":
         df = df[df["해제사유발생일"] == "-"]
-        deal = pd.Series("sale", index=df.index)
+        deal = pd.Series(Deal.SALE, index=df.index)
         amount, rent = df["거래금액(만원)"], pd.Series("0", index=df.index)
     else:
         deal = df["전월세구분"].map(LEASE_DEAL)
@@ -119,27 +90,11 @@ def main():
     tx = tx.merge(geo[KEYS + ["location_id"]], on=KEYS, how="left")
     if tx.location_id.isna().any():
         sys.exit(f"{tx.location_id.isna().sum()} transactions have no row in {geo_path}; re-geocode")
-    tx = tx.drop(columns=KEYS)
 
-    out_dir = os.path.join(ROOT, "molit", "db")
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, name + ".sqlite")
-    part = out_path + ".part"
-    if os.path.exists(part):
-        os.remove(part)
-    con = sqlite3.connect(part)
-    con.executescript(SCHEMA)
     locs = geo.rename(columns={"location_id": "id", "시군구": "sigungu", "번지": "jibun", "도로명": "road"})
-    locs[["id", "sigungu", "jibun", "road", "lat", "lon", "precision"]].to_sql(
-        "locations", con, if_exists="append", index=False)
-    con.execute("INSERT INTO location_rtree SELECT id, lat, lat, lon, lon FROM locations"
-                " WHERE lat IS NOT NULL")
-    tx.to_sql("transactions", con, if_exists="append", index=False, chunksize=100_000)
-    con.executescript(INDEXES)
-    con.commit()
-    con.execute("VACUUM")
-    con.close()
-    os.replace(part, out_path)
+    os.makedirs(DB_DIR, exist_ok=True)
+    out_path = os.path.join(DB_DIR, name + ".sqlite")
+    write_db(out_path, locs, tx)
 
     print(f"wrote {out_path}: {len(locs)} locations, {len(tx)} transactions", file=sys.stderr)
     print(tx.groupby(["housing_type", "deal"]).size().to_string(), file=sys.stderr)
