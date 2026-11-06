@@ -1,0 +1,13 @@
+[project]
+name = "data-layer"
+version = "0.1.0"
+description = "MOLIT 실거래가 housing data: fetch, geocode, and query"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyproj",
+]
+
+[tool.uv]
+package = false
