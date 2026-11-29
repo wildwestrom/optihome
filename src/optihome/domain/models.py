@@ -48,6 +48,13 @@ class TransportMode(StrEnum):
     CYCLING = "cycling"
 
 
+class Priority(StrEnum):
+    """Whether a commute constraint filters candidates out or only informs ranking and trade-offs."""
+
+    REQUIRED = "required"
+    PREFERRED = "preferred"
+
+
 class SearchOutcome(StrEnum):
     """The result band of a candidate search."""
 
@@ -159,6 +166,7 @@ class Candidate:
     latest_monthly_rent_manwon: int = 0
     latest_floor_space: float | None = None
     latest_contract_date: str = ""
+    matched_preferred: tuple[str, ...] = ()
 
     @classmethod
     def from_transactions(
@@ -237,24 +245,50 @@ def classify_outcome(
 
 
 @dataclass(frozen=True, slots=True)
-class SearchCriteria:
-    """Inputs for a single-POI commute and budget search."""
+class CommuteConstraint:
+    """A commute requirement to a destination within a maximum travel time."""
 
+    label: str
     destination_query: str
     max_travel_minutes: int
-    budget: Budget
-    housing_types: tuple[HousingType, ...] | None = None
-    deals: tuple[Deal, ...] | None = None
-    min_floor_space: float | None = None
+    priority: Priority = Priority.REQUIRED
     transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT
 
 
 @dataclass(frozen=True, slots=True)
-class SearchResult:
-    """Complete output of a single-POI commute and budget search."""
+class ResolvedCommuteConstraint:
+    """A commute constraint resolved to a geocoded destination and isochrone GeoJSON."""
 
+    constraint: CommuteConstraint
     destination: GeocodedLocation
     isochrone_geojson: dict[str, Any]
+
+    @property
+    def summary_label(self) -> str:
+        """Return a concise human-readable summary of this resolved commute constraint."""
+        return (
+            f"[{self.constraint.priority.value.title()}] {self.constraint.label} "
+            f"({self.constraint.max_travel_minutes}m): {self.destination.display_address}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SearchCriteria:
+    """Inputs for a multi-POI commute and budget search."""
+
+    commute_constraints: tuple[CommuteConstraint, ...]
+    budget: Budget
+    housing_types: tuple[HousingType, ...] | None = None
+    deals: tuple[Deal, ...] | None = None
+    min_floor_space: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """Complete output of a multi-POI commute and budget search."""
+
+    resolved_constraints: tuple[ResolvedCommuteConstraint, ...]
+    required_intersection_geojson: dict[str, Any] | None
     candidates: list[Candidate]
     outcome: SearchOutcome
     total_matching_transactions: int

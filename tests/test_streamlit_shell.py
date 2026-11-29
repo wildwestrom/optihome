@@ -1,4 +1,4 @@
-"""Tests for the minimal OptiHome Streamlit shell (optihome.app.main)."""
+"""Tests for the OptiHome Streamlit shell (optihome.app.main)."""
 
 from __future__ import annotations
 
@@ -23,24 +23,52 @@ def test_streamlit_shell_boots_without_exceptions() -> None:
     assert not at.exception
     assert len(at.title) == 1
     assert "OptiHome" in at.title[0].value
-    assert len(at.sidebar.text_input) == 1
+    assert len(at.sidebar.text_input) >= 2
 
 
 def test_streamlit_shell_renders_search_result_for_all_outcomes() -> None:
     from optihome.domain import (
         Candidate,
+        CommuteConstraint,
         Deal,
         GeocodedLocation,
         HousingType,
         Precision,
+        Priority,
+        ResolvedCommuteConstraint,
         SearchOutcome,
         SearchResult,
     )
 
-    for outcome, count in (
-        (SearchOutcome.TOO_FEW, 1),
-        (SearchOutcome.TARGET_REACHED, 4),
-        (SearchOutcome.TOO_MANY, 12),
+    iso = {
+        "type": "Polygon",
+        "coordinates": [
+            [[127.0, 37.49], [127.06, 37.49], [127.06, 37.52], [127.0, 37.52], [127.0, 37.49]]
+        ],
+    }
+    resolved = (
+        ResolvedCommuteConstraint(
+            constraint=CommuteConstraint(
+                label="Work",
+                destination_query="테헤란로 152",
+                max_travel_minutes=30,
+                priority=Priority.REQUIRED,
+            ),
+            destination=GeocodedLocation(
+                query="테헤란로 152",
+                lat=37.5000263,
+                lon=127.0365456,
+                road_address="서울특별시 강남구 테헤란로 152",
+            ),
+            isochrone_geojson=iso,
+        ),
+    )
+
+    for outcome, count, intersection in (
+        (SearchOutcome.TOO_FEW, 0, None),
+        (SearchOutcome.TOO_FEW, 1, iso),
+        (SearchOutcome.TARGET_REACHED, 4, iso),
+        (SearchOutcome.TOO_MANY, 12, iso),
     ):
         cands = [
             Candidate(
@@ -58,18 +86,8 @@ def test_streamlit_shell_renders_search_result_for_all_outcomes() -> None:
             for i in range(1, count + 1)
         ]
         result = SearchResult(
-            destination=GeocodedLocation(
-                query="테헤란로 152",
-                lat=37.5000263,
-                lon=127.0365456,
-                road_address="서울특별시 강남구 테헤란로 152",
-            ),
-            isochrone_geojson={
-                "type": "Polygon",
-                "coordinates": [
-                    [[127.0, 37.49], [127.06, 37.49], [127.06, 37.52], [127.0, 37.49]]
-                ],
-            },
+            resolved_constraints=resolved,
+            required_intersection_geojson=intersection,
             candidates=cands,
             outcome=outcome,
             total_matching_transactions=count,

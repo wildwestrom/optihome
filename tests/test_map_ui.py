@@ -2,14 +2,41 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import folium
+import pytest
 from folium.plugins import MarkerCluster
 
-from optihome.domain import Candidate, Deal, GeocodedLocation, HousingType, Precision
+from optihome.domain import (
+    Candidate,
+    CommuteConstraint,
+    Deal,
+    GeocodedLocation,
+    HousingType,
+    Precision,
+    Priority,
+    ResolvedCommuteConstraint,
+)
 from optihome.ui.map import DEFAULT_CENTER, DEFAULT_ZOOM, MapConfig, build_map
 
 
-def _candidate(idx: int) -> Candidate:
+def _rect(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> dict[str, Any]:
+    return {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [min_lon, min_lat],
+                [max_lon, min_lat],
+                [max_lon, max_lat],
+                [min_lon, max_lat],
+                [min_lon, min_lat],
+            ]
+        ],
+    }
+
+
+def _candidate(idx: int, *, matched_preferred: tuple[str, ...] = ()) -> Candidate:
     return Candidate(
         location_id=idx,
         housing_type=HousingType.APARTMENT,
@@ -24,6 +51,32 @@ def _candidate(idx: int) -> Candidate:
         latest_monthly_rent_manwon=0,
         latest_floor_space=59.9,
         latest_contract_date="2026-10-15",
+        matched_preferred=matched_preferred,
+    )
+
+
+def _resolved(
+    label: str,
+    *,
+    lat: float,
+    lon: float,
+    priority: Priority,
+    iso: dict[str, Any],
+) -> ResolvedCommuteConstraint:
+    return ResolvedCommuteConstraint(
+        constraint=CommuteConstraint(
+            label=label,
+            destination_query=f"{label} Address",
+            max_travel_minutes=30,
+            priority=priority,
+        ),
+        destination=GeocodedLocation(
+            query=f"{label} Address",
+            lat=lat,
+            lon=lon,
+            road_address=f"{label} Road",
+        ),
+        isochrone_geojson=iso,
     )
 
 
@@ -45,22 +98,34 @@ def test_build_map_applies_custom_config() -> None:
     assert fmap.options["zoom"] == 14
 
 
-def test_build_map_overlays_isochrone_destination_and_sparse_candidates() -> None:
-    iso = {
-        "type": "Polygon",
-        "coordinates": [[[127.0, 37.49], [127.06, 37.49], [127.06, 37.52], [127.0, 37.49]]],
-    }
-    dest = GeocodedLocation(
-        query="테헤란로 152",
-        lat=37.5000263,
-        lon=127.0365456,
-        road_address="서울특별시 강남구 테헤란로 152",
+def test_build_map_overlays_individual_isochrones_required_intersection_and_candidates() -> None:
+    work = _resolved(
+        "Work",
+        lat=37.50,
+        lon=127.02,
+        priority=Priority.REQUIRED,
+        iso=_rect(127.00, 37.49, 127.05, 37.53),
     )
-    candidates = [_candidate(1), _candidate(2)]  # tooFew count — still rendered!
+    school = _resolved(
+        "School",
+        lat=37.52,
+        lon=127.05,
+        priority=Priority.REQUIRED,
+        iso=_rect(127.02, 37.50, 127.07, 37.54),
+    )
+    gym = _resolved(
+        "Gym",
+        lat=37.51,
+        lon=127.03,
+        priority=Priority.PREFERRED,
+        iso=_rect(127.02, 37.50, 127.04, 37.52),
+    )
+    intersection = _rect(127.02, 37.50, 127.05, 37.53)
+    candidates = [_candidate(1, matched_preferred=("Gym",)), _candidate(2)]
 
     fmap = build_map(
-        isochrone_geojson=iso,
-        destination=dest,
+        resolved_constraints=(work, school, gym),
+        required_intersection_geojson=intersection,
         candidates=candidates,
         cluster_threshold=30,
     )
@@ -69,16 +134,56 @@ def test_build_map_overlays_isochrone_destination_and_sparse_candidates() -> Non
     geojson_layers = [c for c in children if isinstance(c, folium.GeoJson)]
     markers = [c for c in children if isinstance(c, folium.Marker)]
     clusters = [c for c in children if isinstance(c, MarkerCluster)]
+    layer_controls = [c for c in children if isinstance(c, folium.LayerControl)]
 
-    assert len(geojson_layers) == 1
+    # 3 individual isochrones + 1 active required intersection
+    assert len(geojson_layers) == 4
+    layer_names = {layer.layer_name for layer in geojson_layers}
+    assert "Required Intersection" in layer_names
+    assert any("Work" in name for name in layer_names)
+    assert any("School" in name for name in layer_names)
+    assert any("Gym" in name for name in layer_names)
     assert len(clusters) == 0
-    # 1 destination marker + 2 candidate markers
-    assert len(markers) == 3
-    assert tuple(fmap.location) == (dest.lat, dest.lon)
+    # 3 destination markers + 2 candidate markers
+    assert len(markers) == 5
+    assert len(layer_controls) == 1
+
+
+def test_build_map_renders_individual_isochrones_when_required_intersection_is_empty() -> None:
+    west = _resolved(
+        "West",
+        lat=37.50,
+        lon=126.85,
+        priority=Priority.REQUIRED,
+        iso=_rect(126.80, 37.49, 126.90, 37.52),
+    )
+    east = _resolved(
+        "East",
+        lat=37.54,
+        lon=127.15,
+        priority=Priority.REQUIRED,
+        iso=_rect(127.10, 37.52, 127.20, 37.56),
+    )
+
+    fmap = build_map(
+        resolved_constraints=(west, east),
+        required_intersection_geojson=None,
+        candidates=(),
+    )
+
+    children = list(fmap._children.values())
+    geojson_layers = [c for c in children if isinstance(c, folium.GeoJson)]
+    markers = [c for c in children if isinstance(c, folium.Marker)]
+
+    assert len(geojson_layers) == 2
+    assert all(layer.layer_name != "Required Intersection" for layer in geojson_layers)
+    assert len(markers) == 2
+    # Viewport centers on mean of destinations: (37.52, 127.00)
+    assert tuple(fmap.location) == pytest.approx((37.52, 127.0))
 
 
 def test_build_map_clusters_dense_candidates_and_renders_all() -> None:
-    candidates = [_candidate(i) for i in range(1, 36)]  # tooMany count — all clustered & rendered
+    candidates = [_candidate(i) for i in range(1, 36)]
 
     fmap = build_map(candidates=candidates, cluster_threshold=30)
 

@@ -4,10 +4,10 @@
 
 **Blocked by:** 05 (Single-POI Commute & Budget Search Rendered on the Map)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Multiple `required` `CommuteConstraint`s are intersected via `shapely`, and only `Candidate`s inside the intersection are returned.
-- [ ] When `required` isochrones do not intersect, the pipeline returns `0` candidates and classifies the result as `SearchOutcome.tooFew` without crashing or querying an invalid geometry.
-- [ ] Adding a `preferred` `CommuteConstraint` never removes any `Candidate` from the result set and improves the ranking of `Candidate`s that satisfy it.
-- [ ] The map overlays individual commute isochrones alongside the active `required` intersection and resulting `Candidate` points.
-- [ ] Automated tests verify intersection geometry, empty-intersection handling, and `preferred`-constraint non-filtering/ranking.
+- [x] Multiple `required` `CommuteConstraint`s are intersected via `shapely`, and only `Candidate`s inside the intersection are returned.
+- [x] When `required` isochrones do not intersect, the pipeline returns `0` candidates and classifies the result as `SearchOutcome.tooFew` without crashing or querying an invalid geometry.
+- [x] Adding a `preferred` `CommuteConstraint` never removes any `Candidate` from the result set and improves the ranking of `Candidate`s that satisfy it.
+- [x] The map overlays individual commute isochrones alongside the active `required` intersection and resulting `Candidate` points.
+- [x] Automated tests verify intersection geometry, empty-intersection handling, and `preferred`-constraint non-filtering/ranking.

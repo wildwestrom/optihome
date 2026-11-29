@@ -1,4 +1,4 @@
-"""Tests for SinglePoiSearchService orchestration without live network calls."""
+"""Tests for multi-POI SearchService orchestration without live network calls."""
 
 from __future__ import annotations
 
@@ -6,15 +6,18 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
+from shapely.geometry import Point, shape
 
-from optihome.app.search import DestinationNotFoundError, SinglePoiSearchService
+from optihome.app.search import DestinationNotFoundError, SearchService
 from optihome.domain import (
     Budget,
+    CommuteConstraint,
     Deal,
     GeocodedLocation,
     GeoPoint,
     HousingType,
     Precision,
+    Priority,
     SearchCriteria,
     SearchOutcome,
     Transaction,
@@ -22,17 +25,32 @@ from optihome.domain import (
 )
 
 
+def _rect(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> dict[str, Any]:
+    return {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [min_lon, min_lat],
+                [max_lon, min_lat],
+                [max_lon, max_lat],
+                [min_lon, max_lat],
+                [min_lon, min_lat],
+            ]
+        ],
+    }
+
+
 class _StubGeocoder:
-    def __init__(self, location: GeocodedLocation | None) -> None:
-        self._location = location
+    def __init__(self, locations: Mapping[str, GeocodedLocation | None]) -> None:
+        self._locations = dict(locations)
 
     def geocode(self, query: str) -> GeocodedLocation | None:
-        return self._location
+        return self._locations.get(query)
 
 
 class _StubIsochroneProvider:
-    def __init__(self, geometry: dict[str, Any]) -> None:
-        self._geometry = geometry
+    def __init__(self, polygons_by_point: Mapping[tuple[float, float], dict[str, Any]]) -> None:
+        self._polygons = dict(polygons_by_point)
 
     def get_isochrone(
         self,
@@ -40,12 +58,16 @@ class _StubIsochroneProvider:
         max_travel_minutes: int,
         transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
     ) -> dict[str, Any]:
-        return self._geometry
+        return self._polygons[(point.lat, point.lon)]
 
 
-class _StubHousingRepo:
-    def __init__(self, transactions: list[Transaction]) -> None:
-        self._transactions = transactions
+class _SpatialStubHousingRepo:
+    """In-memory repository stub that filters transactions by the queried GeoJSON polygon."""
+
+    def __init__(self, transactions: Sequence[Transaction], *, forbid_calls: bool = False) -> None:
+        self._transactions = list(transactions)
+        self._forbid_calls = forbid_calls
+        self.queried_areas: list[Mapping[str, Any]] = []
 
     def query_transactions_in_area(
         self,
@@ -54,10 +76,20 @@ class _StubHousingRepo:
         housing_types: Sequence[HousingType] | None = None,
         deals: Sequence[Deal] | None = None,
     ) -> list[Transaction]:
-        return list(self._transactions)
+        if self._forbid_calls:
+            raise AssertionError("query_transactions_in_area must not be called for empty area")
+        self.queried_areas.append(area_geojson)
+        area = shape(area_geojson)
+        return [tx for tx in self._transactions if area.covers(Point(tx.lon, tx.lat))]
 
 
-def _sample_tx(location_id: int, amount: int = 30_000) -> Transaction:
+def _sample_tx(
+    location_id: int,
+    *,
+    lon: float = 127.03,
+    lat: float = 37.50,
+    amount: int = 30_000,
+) -> Transaction:
     return Transaction(
         housing_type=HousingType.APARTMENT,
         deal=Deal.JEONSE,
@@ -66,8 +98,8 @@ def _sample_tx(location_id: int, amount: int = 30_000) -> Transaction:
         floor_space=59.0,
         location_id=location_id,
         precision=Precision.JIBUN,
-        lat=37.50 + location_id * 0.001,
-        lon=127.03,
+        lat=lat,
+        lon=lon,
         sigungu="서울특별시 강남구 역삼동",
         jibun=str(location_id),
         road=f"테헤란로 {location_id}",
@@ -76,57 +108,244 @@ def _sample_tx(location_id: int, amount: int = 30_000) -> Transaction:
     )
 
 
-def test_single_poi_search_returns_candidates_isochrone_and_outcome() -> None:
+def test_single_required_constraint_search_returns_candidates_and_outcome() -> None:
     dest = GeocodedLocation(
         query="서울특별시 강남구 테헤란로 152",
-        lat=37.5000263,
-        lon=127.0365456,
+        lat=37.50,
+        lon=127.03,
         road_address="서울특별시 강남구 테헤란로 152",
     )
-    iso: dict[str, Any] = {
-        "type": "Polygon",
-        "coordinates": [[[127.0, 37.49], [127.06, 37.49], [127.06, 37.52], [127.0, 37.49]]],
-    }
+    iso = _rect(127.00, 37.49, 127.06, 37.53)
     txs = [
-        _sample_tx(1, amount=25_000),
-        _sample_tx(1, amount=28_000),  # duplicate key -> merged into loc 1
-        _sample_tx(2, amount=30_000),
-        _sample_tx(3, amount=35_000),
-        _sample_tx(4, amount=90_000),  # over budget -> excluded
+        _sample_tx(1, lon=127.02, lat=37.50, amount=25_000),
+        _sample_tx(1, lon=127.02, lat=37.50, amount=28_000),  # duplicate key -> merged
+        _sample_tx(2, lon=127.03, lat=37.51, amount=30_000),
+        _sample_tx(3, lon=127.04, lat=37.52, amount=35_000),
+        _sample_tx(4, lon=127.04, lat=37.52, amount=90_000),  # over budget -> excluded
     ]
-    service = SinglePoiSearchService(
-        geocoder=_StubGeocoder(dest),
-        isochrone_provider=_StubIsochroneProvider(iso),
-        housing_repo=_StubHousingRepo(txs),
+    service = SearchService(
+        geocoder=_StubGeocoder({dest.query: dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=_SpatialStubHousingRepo(txs),
     )
 
     result = service.search(
         SearchCriteria(
-            destination_query="서울특별시 강남구 테헤란로 152",
-            max_travel_minutes=30,
+            commute_constraints=(
+                CommuteConstraint(
+                    label="Work",
+                    destination_query=dest.query,
+                    max_travel_minutes=30,
+                    priority=Priority.REQUIRED,
+                ),
+            ),
             budget=Budget(max_deposit=40_000),
         )
     )
 
-    assert result.destination == dest
-    assert result.isochrone_geojson == iso
+    assert len(result.resolved_constraints) == 1
+    assert result.resolved_constraints[0].destination == dest
+    assert result.required_intersection_geojson is not None
     assert len(result.candidates) == 3
     assert result.total_matching_transactions == 4
     assert result.outcome is SearchOutcome.TARGET_REACHED
 
 
-def test_single_poi_search_raises_when_destination_not_found() -> None:
-    service = SinglePoiSearchService(
-        geocoder=_StubGeocoder(None),
-        isochrone_provider=_StubIsochroneProvider({"type": "Polygon", "coordinates": []}),
-        housing_repo=_StubHousingRepo([]),
+def test_multiple_required_constraints_intersect_before_querying_housing_repo() -> None:
+    work = GeocodedLocation(query="Work Addr", lat=37.51, lon=127.02, road_address="Work Road")
+    school = GeocodedLocation(query="School Addr", lat=37.55, lon=127.06, road_address="School Road")
+
+    # Overlap is lon [127.03, 127.05], lat [37.52, 37.54]
+    work_iso = _rect(127.00, 37.50, 127.05, 37.54)
+    school_iso = _rect(127.03, 37.52, 127.08, 37.56)
+
+    txs = [
+        _sample_tx(1, lon=127.01, lat=37.51),  # work only -> excluded
+        _sample_tx(2, lon=127.07, lat=37.55),  # school only -> excluded
+        _sample_tx(3, lon=127.04, lat=37.53),  # inside intersection -> included
+        _sample_tx(4, lon=127.035, lat=37.525),  # inside intersection -> included
+        _sample_tx(5, lon=127.045, lat=37.535),  # inside intersection -> included
+    ]
+    repo = _SpatialStubHousingRepo(txs)
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work Addr": work, "School Addr": school}),
+        isochrone_provider=_StubIsochroneProvider(
+            {(work.lat, work.lon): work_iso, (school.lat, school.lon): school_iso}
+        ),
+        housing_repo=repo,
+    )
+
+    result = service.search(
+        SearchCriteria(
+            commute_constraints=(
+                CommuteConstraint(
+                    label="Work",
+                    destination_query="Work Addr",
+                    max_travel_minutes=30,
+                    priority=Priority.REQUIRED,
+                ),
+                CommuteConstraint(
+                    label="School",
+                    destination_query="School Addr",
+                    max_travel_minutes=25,
+                    priority=Priority.REQUIRED,
+                ),
+            ),
+            budget=Budget(max_deposit=40_000),
+        )
+    )
+
+    assert len(repo.queried_areas) == 1
+    assert shape(repo.queried_areas[0]).bounds == (127.03, 37.52, 127.05, 37.54)
+    assert result.required_intersection_geojson == repo.queried_areas[0]
+    assert {c.location_id for c in result.candidates} == {3, 4, 5}
+    assert result.outcome is SearchOutcome.TARGET_REACHED
+
+
+def test_empty_required_intersection_returns_zero_candidates_too_few_without_querying_repo() -> None:
+    west = GeocodedLocation(query="West", lat=37.52, lon=126.85)
+    east = GeocodedLocation(query="East", lat=37.52, lon=127.15)
+    west_iso = _rect(126.80, 37.50, 126.90, 37.55)
+    east_iso = _rect(127.10, 37.50, 127.20, 37.55)
+
+    repo = _SpatialStubHousingRepo([], forbid_calls=True)
+    service = SearchService(
+        geocoder=_StubGeocoder({"West": west, "East": east}),
+        isochrone_provider=_StubIsochroneProvider(
+            {(west.lat, west.lon): west_iso, (east.lat, east.lon): east_iso}
+        ),
+        housing_repo=repo,
+    )
+
+    result = service.search(
+        SearchCriteria(
+            commute_constraints=(
+                CommuteConstraint(
+                    label="West Office",
+                    destination_query="West",
+                    max_travel_minutes=20,
+                    priority=Priority.REQUIRED,
+                ),
+                CommuteConstraint(
+                    label="East Office",
+                    destination_query="East",
+                    max_travel_minutes=20,
+                    priority=Priority.REQUIRED,
+                ),
+            ),
+            budget=Budget(),
+        )
+    )
+
+    assert result.required_intersection_geojson is None
+    assert result.candidates == []
+    assert result.total_matching_transactions == 0
+    assert result.outcome is SearchOutcome.TOO_FEW
+    assert len(result.resolved_constraints) == 2
+
+
+def test_preferred_constraint_never_filters_and_improves_ranking() -> None:
+    work = GeocodedLocation(query="Work", lat=37.52, lon=127.03)
+    gym = GeocodedLocation(query="Gym", lat=37.535, lon=127.045)
+    far = GeocodedLocation(query="Far", lat=35.10, lon=129.00)
+
+    work_iso = _rect(127.00, 37.50, 127.06, 37.55)
+    gym_iso = _rect(127.04, 37.53, 127.06, 37.55)
+    far_iso = _rect(128.90, 35.00, 129.10, 35.20)
+
+    txs = [
+        _sample_tx(1, lon=127.01, lat=37.51),  # outside gym
+        _sample_tx(2, lon=127.02, lat=37.52),  # outside gym
+        _sample_tx(3, lon=127.05, lat=37.54),  # inside gym
+    ]
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": work, "Gym": gym, "Far": far}),
+        isochrone_provider=_StubIsochroneProvider(
+            {
+                (work.lat, work.lon): work_iso,
+                (gym.lat, gym.lon): gym_iso,
+                (far.lat, far.lon): far_iso,
+            }
+        ),
+        housing_repo=_SpatialStubHousingRepo(txs),
+    )
+
+    req_work = CommuteConstraint(
+        label="Work",
+        destination_query="Work",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    pref_gym = CommuteConstraint(
+        label="Gym",
+        destination_query="Gym",
+        max_travel_minutes=15,
+        priority=Priority.PREFERRED,
+    )
+    pref_far = CommuteConstraint(
+        label="Far Beach",
+        destination_query="Far",
+        max_travel_minutes=15,
+        priority=Priority.PREFERRED,
+    )
+
+    baseline = service.search(SearchCriteria(commute_constraints=(req_work,), budget=Budget()))
+    with_gym = service.search(
+        SearchCriteria(commute_constraints=(req_work, pref_gym), budget=Budget())
+    )
+    with_disjoint_pref = service.search(
+        SearchCriteria(commute_constraints=(req_work, pref_far), budget=Budget())
+    )
+
+    baseline_ids = {c.location_id for c in baseline.candidates}
+    assert {c.location_id for c in with_gym.candidates} == baseline_ids == {1, 2, 3}
+    assert {c.location_id for c in with_disjoint_pref.candidates} == baseline_ids
+    # Candidate 3 satisfies Gym and must move to rank #1
+    assert with_gym.candidates[0].location_id == 3
+    assert with_gym.candidates[0].matched_preferred == ("Gym",)
+    assert with_gym.candidates[1].matched_preferred == ()
+
+
+def test_search_raises_when_destination_not_found() -> None:
+    service = SearchService(
+        geocoder=_StubGeocoder({}),
+        isochrone_provider=_StubIsochroneProvider({}),
+        housing_repo=_SpatialStubHousingRepo([]),
     )
 
     with pytest.raises(DestinationNotFoundError):
         service.search(
             SearchCriteria(
-                destination_query="존재하지않는주소",
-                max_travel_minutes=30,
+                commute_constraints=(
+                    CommuteConstraint(
+                        label="Work",
+                        destination_query="존재하지않는주소",
+                        max_travel_minutes=30,
+                    ),
+                ),
+                budget=Budget(),
+            )
+        )
+
+
+def test_search_raises_when_no_required_constraints_provided() -> None:
+    service = SearchService(
+        geocoder=_StubGeocoder({}),
+        isochrone_provider=_StubIsochroneProvider({}),
+        housing_repo=_SpatialStubHousingRepo([]),
+    )
+
+    with pytest.raises(ValueError, match="required"):
+        service.search(
+            SearchCriteria(
+                commute_constraints=(
+                    CommuteConstraint(
+                        label="Gym",
+                        destination_query="Some Gym",
+                        max_travel_minutes=15,
+                        priority=Priority.PREFERRED,
+                    ),
+                ),
                 budget=Budget(),
             )
         )

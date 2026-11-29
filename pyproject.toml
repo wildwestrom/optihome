@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "data-layer",
     "folium>=0.19",
+    "shapely>=2.0",
     "streamlit>=1.41",
     "streamlit-folium>=0.24",
 ]
@@ -48,6 +49,8 @@ follow_imports = "silent"
 module = [
     "folium",
     "folium.*",
+    "shapely",
+    "shapely.*",
     "streamlit_folium",
     "streamlit_folium.*",
     "traveltimepy",

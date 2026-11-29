@@ -1,5 +1,10 @@
-"""Concrete adapters for external APIs, caching, and the housing database."""
+"""Concrete adapters for external APIs, caching, GIS geometry, and the housing database."""
 
+from optihome.adapters.geometry import (
+    geojson_centroid,
+    intersect_isochrones,
+    rank_candidates_by_preferred,
+)
 from optihome.adapters.housing_db import HousingDBRepository
 from optihome.adapters.naver_geocoder import NaverGeocoder
 from optihome.adapters.sqlite_cache import (
@@ -20,6 +25,9 @@ __all__ = [
     "NaverGeocoder",
     "SqliteApiCache",
     "TravelTimeIsochroneProvider",
+    "geojson_centroid",
+    "intersect_isochrones",
     "normalize_isochrone_key",
     "normalize_query",
+    "rank_candidates_by_preferred",
 ]

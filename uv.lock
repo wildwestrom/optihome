@@ -1409,6 +1409,7 @@ source = { editable = "." }
 dependencies = [
     { name = "data-layer" },
     { name = "folium" },
+    { name = "shapely" },
     { name = "streamlit" },
     { name = "streamlit-folium" },
 ]
@@ -1424,6 +1425,7 @@ dev = [
 requires-dist = [
     { name = "data-layer", editable = "data_layer" },
     { name = "folium", specifier = ">=0.19" },
+    { name = "shapely", specifier = ">=2.0" },
     { name = "streamlit", specifier = ">=1.41" },
     { name = "streamlit-folium", specifier = ">=0.24" },
 ]
