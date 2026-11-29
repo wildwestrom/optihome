@@ -178,6 +178,55 @@ theorem Candidate.fromTransactions_everyCandidate_isAffordable
       refine ⟨a, rfl, ?_⟩
       simpa [matchesMinFloorSpace, hfs] using hFloor
 
+private lemma insertTransaction_noDuplicateKeys
+    (tx : Transaction) (cs : List Candidate)
+    (hcs : List.Pairwise
+      (fun a b => (a.locationId, a.housingType, a.deal) ≠ (b.locationId, b.housingType, b.deal))
+      cs) :
+    List.Pairwise
+      (fun a b => (a.locationId, a.housingType, a.deal) ≠ (b.locationId, b.housingType, b.deal))
+      (insertTransaction tx cs) := by
+  induction cs with
+  | nil =>
+    simp [insertTransaction]
+  | cons hd tl ih =>
+    rw [List.pairwise_cons] at hcs
+    rcases hcs with ⟨hhd, htl⟩
+    simp only [insertTransaction]
+    split
+    · rw [List.pairwise_cons]
+      exact ⟨hhd, htl⟩
+    · rename_i hne
+      rw [List.pairwise_cons]
+      refine ⟨?_, ih htl⟩
+      intro c hc
+      rcases insertTransaction_mem_key tx tl c hc with ⟨hloc, htype, hdeal⟩ | ⟨c', hc', hloc, htype, hdeal⟩
+      · intro heq
+        simp only [Prod.mk.injEq] at heq
+        rcases heq with ⟨heqLoc, heqType, heqDeal⟩
+        have hlocEq : hd.locationId = tx.locationId := heqLoc.trans hloc.symm
+        have htypeEq : hd.housingType = tx.housingType := heqType.trans htype.symm
+        have hdealEq : hd.deal = tx.deal := heqDeal.trans hdeal.symm
+        apply hne
+        rw [hlocEq, htypeEq, hdealEq]
+        simp only [Bool.and_eq_true, beq_self_eq_true, true_and]
+        cases tx.housingType <;> cases tx.deal <;> decide
+      · intro heq
+        apply hhd c' hc'
+        simp only [Prod.mk.injEq] at heq ⊢
+        exact ⟨heq.1.trans hloc.symm, heq.2.1.trans htype.symm, heq.2.2.trans hdeal.symm⟩
+
+private lemma groupTransactions_noDuplicateKeys
+    (txs : List Transaction) :
+    List.Pairwise
+      (fun a b => (a.locationId, a.housingType, a.deal) ≠ (b.locationId, b.housingType, b.deal))
+      (groupTransactions txs) := by
+  induction txs with
+  | nil =>
+    simp [groupTransactions]
+  | cons tx txs ih =>
+    exact insertTransaction_noDuplicateKeys tx (groupTransactions txs) ih
+
 theorem Candidate.fromTransactions_noDuplicateKeys
     (housingTypes : Option (List HousingType))
     (deals : Option (List Deal))
@@ -186,8 +235,8 @@ theorem Candidate.fromTransactions_noDuplicateKeys
     (transactions : List Transaction) :
     List.Pairwise
       (fun a b => (a.locationId, a.housingType, a.deal) ≠ (b.locationId, b.housingType, b.deal))
-      (Candidate.fromTransactions housingTypes deals budget minFloorSpace transactions) := by
-  sorry
+      (Candidate.fromTransactions housingTypes deals budget minFloorSpace transactions) :=
+  groupTransactions_noDuplicateKeys _
 
 theorem Candidate.fromTransactions_emptyHousingTypes_isEmpty
     (deals : Option (List Deal))
