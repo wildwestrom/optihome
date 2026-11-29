@@ -100,6 +100,47 @@ theorem Candidate.fromTransactions_transactionCount_atLeastOne
       c.transactionCount ≥ 1 :=
   groupTransactions_transactionCount_atLeastOne _
 
+private lemma insertTransaction_mem_key
+    (tx : Transaction) (cs : List Candidate) (c : Candidate)
+    (hc : c ∈ insertTransaction tx cs) :
+    (tx.locationId = c.locationId ∧ tx.housingType = c.housingType ∧ tx.deal = c.deal) ∨
+    ∃ c' ∈ cs, c'.locationId = c.locationId ∧ c'.housingType = c.housingType ∧ c'.deal = c.deal := by
+  induction cs with
+  | nil =>
+    simp only [insertTransaction, List.mem_singleton] at hc
+    subst hc
+    exact Or.inl ⟨rfl, rfl, rfl⟩
+  | cons hd tl ih =>
+    simp only [insertTransaction] at hc
+    split at hc
+    · simp only [List.mem_cons] at hc
+      rcases hc with rfl | htl
+      · exact Or.inr ⟨hd, List.mem_cons_self, rfl, rfl, rfl⟩
+      · exact Or.inr ⟨c, List.mem_cons_of_mem _ htl, rfl, rfl, rfl⟩
+    · simp only [List.mem_cons] at hc
+      rcases hc with rfl | htl
+      · exact Or.inr ⟨c, List.mem_cons_self, rfl, rfl, rfl⟩
+      · rcases ih htl with htx | ⟨c', hc', hkey⟩
+        · exact Or.inl htx
+        · exact Or.inr ⟨c', List.mem_cons_of_mem _ hc', hkey⟩
+
+private lemma groupTransactions_mem_exists_tx
+    (txs : List Transaction) :
+    ∀ c ∈ groupTransactions txs,
+      ∃ tx ∈ txs,
+        tx.locationId = c.locationId ∧
+        tx.housingType = c.housingType ∧
+        tx.deal = c.deal := by
+  induction txs with
+  | nil =>
+    simp [groupTransactions]
+  | cons tx txs ih =>
+    intro c hc
+    rcases insertTransaction_mem_key tx (groupTransactions txs) c hc with htx | ⟨c', hc', hloc, htype, hdeal⟩
+    · exact ⟨tx, List.mem_cons_self, htx⟩
+    · rcases ih c' hc' with ⟨tx', htx', hloc', htype', hdeal'⟩
+      exact ⟨tx', List.mem_cons_of_mem _ htx', hloc'.trans hloc, htype'.trans htype, hdeal'.trans hdeal⟩
+
 theorem Candidate.fromTransactions_everyCandidate_isAffordable
     (housingTypes : Option (List HousingType))
     (deals : Option (List Deal))
@@ -115,7 +156,27 @@ theorem Candidate.fromTransactions_everyCandidate_isAffordable
         (∀ ds, deals = some ds → ds.contains tx.deal = true) ∧
         budget.matches tx = true ∧
         (∀ m, minFloorSpace = some m → ∃ a, tx.floorSpace = some a ∧ m ≤ a) := by
-  sorry
+  intro c hc
+  rcases groupTransactions_mem_exists_tx _ c hc with ⟨tx, htx, hloc, htype, hdeal⟩
+  rw [List.mem_filter] at htx
+  rcases htx with ⟨htxMem, hpred⟩
+  simp only [Bool.and_eq_true] at hpred
+  rcases hpred with ⟨⟨⟨hHousing, hDeal⟩, hBudget⟩, hFloor⟩
+  refine ⟨tx, htxMem, hloc, htype, hdeal, ?_, ?_, hBudget, ?_⟩
+  · intro hs hEq
+    subst hEq
+    simpa [matchesOptionalList] using hHousing
+  · intro ds hEq
+    subst hEq
+    simpa [matchesOptionalList] using hDeal
+  · intro m hEq
+    subst hEq
+    cases hfs : tx.floorSpace with
+    | none =>
+      simp [matchesMinFloorSpace, hfs] at hFloor
+    | some a =>
+      refine ⟨a, rfl, ?_⟩
+      simpa [matchesMinFloorSpace, hfs] using hFloor
 
 theorem Candidate.fromTransactions_noDuplicateKeys
     (housingTypes : Option (List HousingType))
