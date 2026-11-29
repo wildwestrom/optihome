@@ -263,21 +263,32 @@ def run() -> None:
             and state.last_result is not None
             and state.last_result.candidates
         ):
-            render_ranked_results(state.last_result)
+            clicked_ranked_key = render_ranked_results(
+                state.last_result,
+                selected_candidate_key=st.session_state.get("selected_candidate_key"),
+            )
+            if clicked_ranked_key is not None:
+                st.session_state["selected_candidate_key"] = clicked_ranked_key
+                st.rerun()
 
     with map_col:
         if state.last_result is not None:
             _render_result_summary(state.last_result, state.resolved_outcome)
+            rendered_selected_key: CandidateKey | None = st.session_state.get(
+                "selected_candidate_key"
+            )
             map_state = render_map(
                 resolved_constraints=state.last_result.resolved_constraints,
                 required_intersection_geojson=state.last_result.required_intersection_geojson,
                 candidates=state.last_result.candidates,
-                selected_candidate_key=st.session_state.get("selected_candidate_key"),
+                selected_candidate_key=rendered_selected_key,
             )
             selected_candidate = _sync_selected_candidate(
                 map_state,
                 state.last_result.candidates,
             )
+            if st.session_state.get("selected_candidate_key") != rendered_selected_key:
+                st.rerun()
             if selected_candidate is not None:
                 inspection = build_candidate_inspection(
                     selected_candidate,

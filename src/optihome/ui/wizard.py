@@ -10,6 +10,7 @@ from optihome.app.wizard import WizardState
 from optihome.domain import (
     MAX_CANDIDATES,
     Candidate,
+    CandidateKey,
     Deal,
     HousingType,
     QuestionTopic,
@@ -19,6 +20,7 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    candidate_key,
 )
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS
 
@@ -213,8 +215,14 @@ def render_ranked_results(
     *,
     max_display: int = MAX_CANDIDATES,
     max_map_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
-) -> None:
-    """Render ranked candidate listings once ``SearchOutcome.TARGET_REACHED`` is reached."""
+    selected_candidate_key: CandidateKey | None = None,
+) -> CandidateKey | None:
+    """Render ranked candidate listings once ``SearchOutcome.TARGET_REACHED`` is reached.
+
+    Returns the ``CandidateKey`` of the ranked candidate whose Inspect button was
+    clicked on this render, or ``None`` if no ranked candidate was clicked.
+    """
+    clicked_key: CandidateKey | None = None
     with st.container(border=True):
         st.subheader("Ranked Candidates")
         total = len(result.candidates)
@@ -244,8 +252,27 @@ def render_ranked_results(
                 if cand.matched_preferred
                 else ""
             )
-            st.markdown(
-                f"**{rank}. {name}**  \n"
-                f"{cand.address} · {cand.housing_type.value} · {cand.deal.value}  \n"
-                f"{_format_candidate_price(cand)} · {area}{preferred_suffix}"
+            cand_key = candidate_key(cand)
+            is_selected = cand_key == selected_candidate_key
+            btn_key = (
+                f"inspect_ranked_{cand.location_id}_"
+                f"{cand.housing_type.value}_{cand.deal.value}"
             )
+
+            info_col, action_col = st.columns([7, 3], vertical_alignment="center")
+            with info_col:
+                st.markdown(
+                    f"**{rank}. {name}**  \n"
+                    f"{cand.address} · {cand.housing_type.value} · {cand.deal.value}  \n"
+                    f"{_format_candidate_price(cand)} · {area}{preferred_suffix}"
+                )
+            with action_col:
+                if st.button(
+                    "Inspecting" if is_selected else "Inspect",
+                    key=btn_key,
+                    disabled=is_selected,
+                    use_container_width=True,
+                ):
+                    clicked_key = cand_key
+
+    return clicked_key

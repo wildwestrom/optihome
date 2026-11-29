@@ -15,6 +15,7 @@ from traveltime import client as traveltime_client
 from optihome.app.wizard import WizardController
 from optihome.domain import (
     Candidate,
+    CandidateKey,
     CommuteConstraint,
     ConstraintUpdate,
     Deal,
@@ -34,9 +35,11 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    candidate_key,
     classify_outcome,
 )
 from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessor
+from optihome.ui import map as map_ui
 from optihome.ui.inspection import make_on_demand_neighborhood_panel
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS, candidate_marker_tooltip
 
@@ -597,3 +600,163 @@ def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
     assert not at_large.exception
     assert any(f"top {DEFAULT_MAX_MAP_MARKERS:,} shown on map" in c.value for c in at_large.caption)
     assert not any(f"all {total:,} shown on map" in c.value for c in at_large.caption)
+
+
+def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assessor = _StubNeighborhoodAssessor()
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    controller = WizardController(
+        search_service=_StubSearchService(count=5),
+        llm=_StubLLM(
+            [
+                ConstraintUpdate(
+                    commute_constraints=(work,),
+                    budget_max_deposit=50_000,
+                    deals=(Deal.JEONSE,),
+                    housing_types=(HousingType.APARTMENT,),
+                    min_floor_space=59.0,
+                ),
+            ]
+        ),
+        classifier=_StubClassifier(),
+    )
+
+    seen_selected_keys: list[CandidateKey | None] = []
+    real_render_map = map_ui.render_map
+
+    def _spy_render_map(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen_selected_keys.append(kwargs.get("selected_candidate_key"))
+        return real_render_map(*args, **kwargs)
+
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("optihome.ui.map.render_map", _spy_render_map)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["wizard_controller"] = controller
+    at.session_state["neighborhood_assessor"] = assessor
+    at.run(timeout=15)
+
+    at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+    at.button[0].click().run(timeout=15)
+    assert not at.exception
+
+    state = at.session_state["wizard_state"]
+    assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
+    target = state.last_result.candidates[1]
+    target_key = candidate_key(target)
+    btn_key = f"inspect_ranked_{target.location_id}_{target.housing_type.value}_{target.deal.value}"
+
+    inspect_btn = next(b for b in at.button if b.key == btn_key)
+    assert inspect_btn.label == "Inspect"
+    assert not inspect_btn.disabled
+
+    seen_selected_keys.clear()
+    inspect_btn.click().run(timeout=15)
+    assert not at.exception
+
+    # Selected key is stored, passed to render_map, inspection card + Feature 4 panel render
+    assert at.session_state["selected_candidate_key"] == target_key
+    assert seen_selected_keys[-1] == target_key
+    assert any(target.building_name in sh.value for sh in at.subheader)
+    assert any(f"Quiet residential pocket near {target.address}." in md.value for md in at.markdown)
+
+    # Ranked list reflects the selected state with a disabled "Inspecting" button
+    selected_btn = next(b for b in at.button if b.key == btn_key)
+    assert selected_btn.label == "Inspecting"
+    assert selected_btn.disabled
+
+    # Closing the inspection card clears selection, updates render_map, and restores "Inspect"
+    seen_selected_keys.clear()
+    close_btn = next(b for b in at.button if b.label == "Close")
+    close_btn.click().run(timeout=15)
+    assert not at.exception
+
+    assert "selected_candidate_key" not in at.session_state
+    assert seen_selected_keys[-1] is None
+    assert not any(target.building_name in sh.value for sh in at.subheader)
+    restored_btn = next(b for b in at.button if b.key == btn_key)
+    assert restored_btn.label == "Inspect"
+    assert not restored_btn.disabled
+
+
+def test_map_pin_click_immediately_syncs_render_map_highlight_without_looping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    controller = WizardController(
+        search_service=_StubSearchService(count=5),
+        llm=_StubLLM(
+            [
+                ConstraintUpdate(
+                    commute_constraints=(work,),
+                    budget_max_deposit=50_000,
+                    deals=(Deal.JEONSE,),
+                    housing_types=(HousingType.APARTMENT,),
+                    min_floor_space=59.0,
+                ),
+            ]
+        ),
+        classifier=_StubClassifier(),
+    )
+
+    click_payload: dict[str, Any] = {}
+    seen_selected_keys: list[CandidateKey | None] = []
+    real_render_map = map_ui.render_map
+
+    def _spy_render_map(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen_selected_keys.append(kwargs.get("selected_candidate_key"))
+        return real_render_map(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+    monkeypatch.setattr("optihome.ui.map.render_map", _spy_render_map)
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["wizard_controller"] = controller
+    at.run(timeout=15)
+
+    at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+    at.button[0].click().run(timeout=15)
+    assert not at.exception
+
+    selected = at.session_state["wizard_state"].last_result.candidates[0]
+    selected_key = candidate_key(selected)
+    btn_key = (
+        f"inspect_ranked_{selected.location_id}_"
+        f"{selected.housing_type.value}_{selected.deal.value}"
+    )
+
+    seen_selected_keys.clear()
+    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+    click_payload["last_object_clicked_count"] = 1
+    at.run(timeout=15)
+
+    assert not at.exception
+    assert at.session_state["selected_candidate_key"] == selected_key
+    # First render saw None, guarded rerun immediately passed selected_key, and stopped (no loop)
+    assert seen_selected_keys == [None, selected_key]
+    assert any(selected.building_name in sh.value for sh in at.subheader)
+    ranked_btn = next(b for b in at.button if b.key == btn_key)
+    assert ranked_btn.label == "Inspecting"
+    assert ranked_btn.disabled
+
+    # A subsequent rerun with the same click payload does not re-trigger another rerun
+    seen_selected_keys.clear()
+    at.run(timeout=15)
+    assert not at.exception
+    assert seen_selected_keys == [selected_key]
