@@ -14,15 +14,22 @@ from streamlit_folium import st_folium
 from optihome.adapters.geometry import geojson_centroid
 from optihome.domain import (
     Candidate,
-    Deal,
+    CandidateKey,
     Priority,
     ResolvedCommuteConstraint,
+    candidate_key,
 )
 
 DEFAULT_CENTER: tuple[float, float] = (37.5665, 126.9780)
 DEFAULT_ZOOM: int = 11
 DEFAULT_HEIGHT: int = 600
 DEFAULT_CLUSTER_THRESHOLD: int = 30
+_CLICK_COORD_TOLERANCE_DEG: float = 1e-4
+_MAP_RETURNED_OBJECTS: tuple[str, ...] = (
+    "last_object_clicked",
+    "last_object_clicked_count",
+    "last_object_clicked_tooltip",
+)
 
 _REQUIRED_PALETTE: tuple[tuple[str, str], ...] = (
     ("#2563eb", "#1d4ed8"),  # blue
@@ -43,43 +50,101 @@ class MapConfig:
     height: int = DEFAULT_HEIGHT
 
 
-def _format_price(candidate: Candidate) -> str:
-    if candidate.deal is Deal.WOLSE:
-        return (
-            f"{candidate.latest_amount_manwon:,}만원 / "
-            f"월 {candidate.latest_monthly_rent_manwon:,}만원"
-        )
-    return f"{candidate.latest_amount_manwon:,}만원"
-
-
 def _candidate_label(candidate: Candidate) -> str:
     return candidate.building_name or candidate.address or f"Location #{candidate.location_id}"
 
 
+def candidate_marker_tooltip(candidate: Candidate) -> str:
+    """Return the deterministic tooltip text for a ``Candidate`` pin."""
+    label = _candidate_label(candidate)
+    return f"{label} ({candidate.housing_type.value}, {candidate.deal.value})"
+
+
 def _candidate_popup_html(candidate: Candidate) -> str:
     title = html.escape(_candidate_label(candidate))
-    address = html.escape(candidate.address)
-    price = html.escape(_format_price(candidate))
-    area = (
-        f"{candidate.latest_floor_space:.1f} m²"
-        if candidate.latest_floor_space is not None
-        else "N/A"
-    )
-    preferred_line = ""
-    if candidate.matched_preferred:
-        matched_text = html.escape(", ".join(candidate.matched_preferred))
-        preferred_line = f"<br/>Preferred matches: {matched_text}"
+    address_line = f"<br/>{html.escape(candidate.address)}" if candidate.address else ""
     return (
-        f"<div style='min-width:180px'>"
-        f"<strong>{title}</strong><br/>"
-        f"{address}<br/>"
-        f"Type: {html.escape(candidate.housing_type.value)} | Deal: {html.escape(candidate.deal.value)}<br/>"
-        f"Latest: {price}<br/>"
-        f"Floor space: {html.escape(area)}<br/>"
-        f"Transactions: {candidate.transaction_count} | Precision: {html.escape(candidate.precision.value)}"
-        f"{preferred_line}"
+        f"<div style='min-width:160px'>"
+        f"<strong>{title}</strong>{address_line}"
         f"</div>"
     )
+
+
+def _extract_click_coords(map_state: Mapping[str, Any]) -> tuple[float, float] | None:
+    clicked = map_state.get("last_object_clicked")
+    if not isinstance(clicked, Mapping):
+        return None
+    lat = clicked.get("lat")
+    lng = clicked.get("lng")
+    if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+        return float(lat), float(lng)
+    return None
+
+
+def _extract_click_event(
+    map_state: Mapping[str, Any] | None,
+) -> tuple[str | None, tuple[float, float] | None, int | None]:
+    if not map_state:
+        return None, None, None
+    raw_tooltip = map_state.get("last_object_clicked_tooltip")
+    tooltip = raw_tooltip.strip() if isinstance(raw_tooltip, str) and raw_tooltip.strip() else None
+    coords = _extract_click_coords(map_state)
+    raw_count = map_state.get("last_object_clicked_count")
+    count = raw_count if isinstance(raw_count, int) else None
+    return tooltip, coords, count
+
+
+def map_click_signature(
+    map_state: Mapping[str, Any] | None,
+) -> tuple[str | None, float | None, float | None, int | None] | None:
+    """Return a hashable signature for the latest object click in ``map_state``, or ``None``."""
+    tooltip, coords, count = _extract_click_event(map_state)
+    if tooltip is None and coords is None:
+        return None
+    lat, lng = coords if coords is not None else (None, None)
+    return (tooltip, lat, lng, count)
+
+
+def _closest_within_tolerance(
+    candidates: Sequence[Candidate],
+    lat: float,
+    lng: float,
+) -> Candidate | None:
+    best: Candidate | None = None
+    best_dist_sq = _CLICK_COORD_TOLERANCE_DEG**2
+    for cand in candidates:
+        dist_sq = (cand.lat - lat) ** 2 + (cand.lon - lng) ** 2
+        if dist_sq <= best_dist_sq:
+            best_dist_sq = dist_sq
+            best = cand
+    return best
+
+
+def resolve_clicked_candidate(
+    map_state: Mapping[str, Any] | None,
+    candidates: Sequence[Candidate],
+) -> Candidate | None:
+    """Resolve a ``streamlit-folium`` click payload back to the clicked ``Candidate``, if any."""
+    if not map_state or not candidates:
+        return None
+
+    tooltip, coords, _ = _extract_click_event(map_state)
+
+    if tooltip is not None:
+        matches = [c for c in candidates if candidate_marker_tooltip(c) == tooltip]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            if coords is not None:
+                return _closest_within_tolerance(matches, coords[0], coords[1]) or matches[0]
+            return matches[0]
+        # A non-empty tooltip that matches no candidate belongs to a non-candidate marker (e.g., POI).
+        return None
+
+    if coords is not None:
+        return _closest_within_tolerance(candidates, coords[0], coords[1])
+
+    return None
 
 
 def _default_viewport(
@@ -122,6 +187,7 @@ def build_map(
     resolved_constraints: Sequence[ResolvedCommuteConstraint] = (),
     required_intersection_geojson: Mapping[str, Any] | None = None,
     candidates: Sequence[Candidate] = (),
+    selected_candidate_key: CandidateKey | None = None,
     cluster_threshold: int = DEFAULT_CLUSTER_THRESHOLD,
 ) -> folium.Map:
     """Create a Folium map with individual isochrones, required intersection, and candidates."""
@@ -195,12 +261,20 @@ def build_map(
             target = MarkerCluster(name="Candidates").add_to(fmap)
 
         for cand in candidates:
-            label = _candidate_label(cand)
-            pin_color = "green" if cand.matched_preferred else "blue"
+            is_selected = (
+                selected_candidate_key is not None
+                and candidate_key(cand) == selected_candidate_key
+            )
+            if is_selected:
+                pin_color = "purple"
+            elif cand.matched_preferred:
+                pin_color = "green"
+            else:
+                pin_color = "blue"
             folium.Marker(
                 location=[cand.lat, cand.lon],
-                tooltip=f"{label} ({cand.housing_type.value}, {cand.deal.value})",
-                popup=folium.Popup(_candidate_popup_html(cand), max_width=280),
+                tooltip=candidate_marker_tooltip(cand),
+                popup=folium.Popup(_candidate_popup_html(cand), max_width=240),
                 icon=folium.Icon(color=pin_color, icon="home", prefix="fa"),
             ).add_to(target)
 
@@ -216,6 +290,7 @@ def render_map(
     resolved_constraints: Sequence[ResolvedCommuteConstraint] = (),
     required_intersection_geojson: Mapping[str, Any] | None = None,
     candidates: Sequence[Candidate] = (),
+    selected_candidate_key: CandidateKey | None = None,
     cluster_threshold: int = DEFAULT_CLUSTER_THRESHOLD,
     key: str = "optihome_map",
 ) -> dict[str, Any]:
@@ -226,6 +301,7 @@ def render_map(
         resolved_constraints=resolved_constraints,
         required_intersection_geojson=required_intersection_geojson,
         candidates=candidates,
+        selected_candidate_key=selected_candidate_key,
         cluster_threshold=cluster_threshold,
     )
     return dict(
@@ -234,6 +310,7 @@ def render_map(
             key=key,
             height=cfg.height,
             use_container_width=True,
+            returned_objects=list(_MAP_RETURNED_OBJECTS),
         )
         or {}
     )

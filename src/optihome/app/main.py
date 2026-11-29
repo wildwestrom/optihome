@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
+from typing import Any
 
 import streamlit as st
 
@@ -21,12 +23,27 @@ from optihome.app.wizard import WizardController, WizardState
 from optihome.domain import (
     MAX_CANDIDATES,
     MIN_CANDIDATES,
+    Candidate,
+    CandidateKey,
     RelaxationStatus,
     SearchOutcome,
     SearchResult,
+    build_candidate_inspection,
+    candidate_key,
 )
-from optihome.ports import ClassificationError, GeocodingError, IsochroneError, LLMError
-from optihome.ui.map import render_map
+from optihome.ports import (
+    ClassificationError,
+    GeocodingError,
+    IsochroneError,
+    LLMError,
+    NeighborhoodAssessor,
+)
+from optihome.ui.inspection import (
+    NeighborhoodPanelRenderer,
+    make_neighborhood_panel,
+    render_candidate_inspection_card,
+)
+from optihome.ui.map import map_click_signature, render_map, resolve_clicked_candidate
 from optihome.ui.wizard import (
     render_active_constraints,
     render_ranked_results,
@@ -78,6 +95,52 @@ def _get_wizard_state() -> WizardState:
     initial = WizardController.initial_state()
     st.session_state["wizard_state"] = initial
     return initial
+
+
+def _get_neighborhood_panel() -> NeighborhoodPanelRenderer | None:
+    panel = st.session_state.get("neighborhood_panel")
+    if callable(panel):
+        return panel
+    assessor: NeighborhoodAssessor | None = st.session_state.get("neighborhood_assessor")
+    if assessor is not None and hasattr(assessor, "assess"):
+        return make_neighborhood_panel(assessor)
+    return None
+
+
+def _clear_selected_candidate() -> None:
+    st.session_state.pop("selected_candidate_key", None)
+    st.session_state.pop("last_map_click_sig", None)
+
+
+def _find_selected_candidate(
+    candidates: list[Candidate],
+    selected_key: CandidateKey | None,
+) -> Candidate | None:
+    if selected_key is None:
+        return None
+    for cand in candidates:
+        if candidate_key(cand) == selected_key:
+            return cand
+    return None
+
+
+def _sync_selected_candidate(
+    map_state: Mapping[str, Any],
+    candidates: list[Candidate],
+) -> Candidate | None:
+    current_selected_key: CandidateKey | None = st.session_state.get("selected_candidate_key")
+    click_sig = map_click_signature(map_state)
+    if click_sig is not None and click_sig != st.session_state.get("last_map_click_sig"):
+        st.session_state["last_map_click_sig"] = click_sig
+        clicked = resolve_clicked_candidate(map_state, candidates)
+        if clicked is not None:
+            current_selected_key = candidate_key(clicked)
+            st.session_state["selected_candidate_key"] = current_selected_key
+
+    selected_candidate = _find_selected_candidate(candidates, current_selected_key)
+    if selected_candidate is None and current_selected_key is not None:
+        st.session_state.pop("selected_candidate_key", None)
+    return selected_candidate
 
 
 def _render_result_summary(
@@ -134,6 +197,7 @@ def run() -> None:
         if action.reset_clicked:
             _get_active_controller().cancel_relaxation(state)
             st.session_state["wizard_state"] = WizardController.initial_state()
+            _clear_selected_candidate()
             st.rerun()
         elif action.submitted_text is not None:
             controller = _get_active_controller()
@@ -174,11 +238,30 @@ def run() -> None:
     with map_col:
         if state.last_result is not None:
             _render_result_summary(state.last_result, state.resolved_outcome)
-            render_map(
+            map_state = render_map(
                 resolved_constraints=state.last_result.resolved_constraints,
                 required_intersection_geojson=state.last_result.required_intersection_geojson,
                 candidates=state.last_result.candidates,
+                selected_candidate_key=st.session_state.get("selected_candidate_key"),
             )
+            selected_candidate = _sync_selected_candidate(
+                map_state,
+                state.last_result.candidates,
+            )
+            if selected_candidate is not None:
+                inspection = build_candidate_inspection(
+                    selected_candidate,
+                    criteria=state.criteria,
+                    answered_topics=state.answered_topics,
+                )
+                close_clicked = render_candidate_inspection_card(
+                    inspection,
+                    criteria=state.criteria,
+                    neighborhood_panel=_get_neighborhood_panel(),
+                )
+                if close_clicked:
+                    st.session_state.pop("selected_candidate_key", None)
+                    st.rerun()
         else:
             render_map()
 

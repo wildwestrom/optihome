@@ -17,8 +17,16 @@ from optihome.domain import (
     Precision,
     Priority,
     ResolvedCommuteConstraint,
+    candidate_key,
 )
-from optihome.ui.map import DEFAULT_CENTER, DEFAULT_ZOOM, MapConfig, build_map
+from optihome.ui.map import (
+    DEFAULT_CENTER,
+    DEFAULT_ZOOM,
+    MapConfig,
+    build_map,
+    candidate_marker_tooltip,
+    resolve_clicked_candidate,
+)
 
 
 def _rect(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> dict[str, Any]:
@@ -194,3 +202,62 @@ def test_build_map_clusters_dense_candidates_and_renders_all() -> None:
         c for c in clusters[0]._children.values() if isinstance(c, folium.Marker)
     ]
     assert len(cluster_markers) == 35
+
+
+def test_resolve_clicked_candidate_disambiguates_same_location_by_tooltip() -> None:
+    jeonse = _candidate(1)
+    sale = Candidate(
+        location_id=1,
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.SALE,
+        precision=Precision.JIBUN,
+        transaction_count=3,
+        lat=jeonse.lat,
+        lon=jeonse.lon,
+        address=jeonse.address,
+        building_name=jeonse.building_name,
+        latest_amount_manwon=90_000,
+    )
+
+    map_state = {
+        "last_object_clicked": {"lat": sale.lat, "lng": sale.lon},
+        "last_object_clicked_tooltip": candidate_marker_tooltip(sale),
+    }
+
+    assert resolve_clicked_candidate(map_state, [jeonse, sale]) == sale
+
+
+def test_resolve_clicked_candidate_ignores_destination_marker_clicks() -> None:
+    cand = _candidate(1)
+    map_state = {
+        "last_object_clicked": {"lat": cand.lat, "lng": cand.lon},
+        "last_object_clicked_tooltip": "[Required] Work (30m): 서울특별시 강남구 테헤란로 152",
+    }
+
+    assert resolve_clicked_candidate(map_state, [cand]) is None
+
+
+def test_resolve_clicked_candidate_matches_by_coordinates_when_tooltip_missing() -> None:
+    cand1 = _candidate(1)
+    cand2 = _candidate(2)
+    map_state = {
+        "last_object_clicked": {"lat": cand2.lat, "lng": cand2.lon},
+        "last_object_clicked_tooltip": None,
+    }
+
+    assert resolve_clicked_candidate(map_state, [cand1, cand2]) == cand2
+    assert resolve_clicked_candidate({}, [cand1, cand2]) is None
+
+
+def test_build_map_highlights_selected_candidate_and_omits_statistical_popup_clutter() -> None:
+    cand1 = _candidate(1)
+    cand2 = _candidate(2)
+
+    fmap = build_map(
+        candidates=[cand1, cand2],
+        selected_candidate_key=candidate_key(cand2),
+    )
+
+    rendered = fmap.get_root().render()
+    assert "Transactions:" not in rendered
+    assert "purple" in rendered

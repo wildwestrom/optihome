@@ -5,7 +5,9 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
+import pytest
 from housing import HousingDB
 from streamlit.testing.v1 import AppTest
 from traveltime import client as traveltime_client
@@ -18,6 +20,7 @@ from optihome.domain import (
     Deal,
     GeocodedLocation,
     HousingType,
+    NeighborhoodAssessment,
     Precision,
     Priority,
     QuestionTopic,
@@ -33,6 +36,8 @@ from optihome.domain import (
     SearchResult,
     classify_outcome,
 )
+from optihome.ports import NeighborhoodAssessor
+from optihome.ui.map import candidate_marker_tooltip
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "optihome" / "app" / "main.py"
 
@@ -45,8 +50,14 @@ _ISO: dict[str, object] = {
 
 
 class _StubSearchService:
-    def __init__(self, count: int | Sequence[int]) -> None:
+    def __init__(
+        self,
+        count: int | Sequence[int],
+        *,
+        precision: Precision = Precision.JIBUN,
+    ) -> None:
         self._counts = [count] if isinstance(count, int) else list(count)
+        self._precision = precision
 
     def search(self, criteria: SearchCriteria) -> SearchResult:
         current_count = self._counts.pop(0) if len(self._counts) > 1 else self._counts[0]
@@ -68,8 +79,8 @@ class _StubSearchService:
                 location_id=i,
                 housing_type=HousingType.APARTMENT,
                 deal=Deal.JEONSE,
-                precision=Precision.JIBUN,
-                transaction_count=1,
+                precision=self._precision,
+                transaction_count=9,
                 lat=37.50 + i * 0.001,
                 lon=127.03,
                 address=f"서울특별시 강남구 역삼동 {i}",
@@ -85,7 +96,7 @@ class _StubSearchService:
             required_intersection_geojson=dict(_ISO) if current_count > 0 else None,
             candidates=cands,
             outcome=classify_outcome(current_count),
-            total_matching_transactions=current_count,
+            total_matching_transactions=sum(c.transaction_count for c in cands),
         )
 
 
@@ -279,3 +290,121 @@ def test_streamlit_sparse_results_runs_background_relaxation_and_reports_update(
     final_state = at.session_state["wizard_state"]
     assert final_state.resolved_outcome is SearchOutcome.TARGET_REACHED
     assert final_state.pending_relaxation is None
+
+
+class _StubNeighborhoodAssessor:
+    def assess(
+        self,
+        candidate: Candidate,
+        *,
+        criteria: SearchCriteria,
+    ) -> NeighborhoodAssessment:
+        return NeighborhoodAssessment(
+            summary=f"Quiet residential pocket near {candidate.address}.",
+            highlights=("Walkable subway access",),
+            concerns=("Limited street parking",),
+        )
+
+
+def test_clicking_candidate_pin_displays_user_driven_inspection_card_and_precision_caveat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    controller = WizardController(
+        search_service=_StubSearchService(count=15, precision=Precision.DONG),
+        llm=_StubLLM(
+            [
+                ConstraintUpdate(
+                    commute_constraints=(work,),
+                    budget_max_deposit=40_000,
+                )
+            ]
+        ),
+        classifier=_StubClassifier(),
+    )
+
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["wizard_controller"] = controller
+    at.run(timeout=15)
+
+    at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
+    at.button[0].click().run(timeout=15)
+    assert not at.exception
+
+    selected = at.session_state["wizard_state"].last_result.candidates[0]
+    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+    click_payload["last_object_clicked_count"] = 1
+    at.run(timeout=15)
+
+    assert not at.exception
+    assert any(selected.building_name in sh.value for sh in at.subheader)
+    assert any("30,000만원" in md.value for md in at.markdown)
+    assert any("dong" in info.value for info in at.info)
+    # Unrequested attributes (floor space, transaction count) must not appear in the inspection card
+    assert not any("59.5 m²" in md.value for md in at.markdown)
+    assert not any("Transactions" in md.value for md in at.markdown)
+
+    # Closing the card clears selection and does not immediately reopen on the same click payload
+    close_btn = next(b for b in at.button if b.label == "Close")
+    close_btn.click().run(timeout=15)
+    assert not at.exception
+    assert not any(selected.building_name in sh.value for sh in at.subheader)
+
+    # Re-clicking the same pin increments last_object_clicked_count and re-opens the card
+    click_payload["last_object_clicked_count"] = 2
+    at.run(timeout=15)
+    assert not at.exception
+    assert any(selected.building_name in sh.value for sh in at.subheader)
+
+
+def test_inspection_card_renders_pluggable_neighborhood_assessment_seam(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assessor: NeighborhoodAssessor = _StubNeighborhoodAssessor()
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    controller = WizardController(
+        search_service=_StubSearchService(count=4, precision=Precision.JIBUN),
+        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
+        classifier=_StubClassifier(),
+    )
+
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["wizard_controller"] = controller
+    at.session_state["neighborhood_assessor"] = assessor
+    at.run(timeout=15)
+
+    at.text_area[0].input("Work at 테헤란로 152 within 30m")
+    at.button[0].click().run(timeout=15)
+
+    selected = at.session_state["wizard_state"].last_result.candidates[0]
+    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+    at.run(timeout=15)
+
+    assert not at.exception
+    assert any("Quiet residential pocket" in md.value for md in at.markdown)
+    assert any("Walkable subway access" in md.value for md in at.markdown)
+    assert any("Limited street parking" in md.value for md in at.markdown)

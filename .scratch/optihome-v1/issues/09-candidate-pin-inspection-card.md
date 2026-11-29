@@ -4,9 +4,9 @@
 
 **Blocked by:** 05 (Single-POI Commute & Budget Search Rendered on the Map), 07 (Adaptive Guided Wizard with Open-Ended Parsing (Gemini Flash) & Routing (Jev))
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Clicking a `Candidate` pin on the map selects that `Candidate` and displays its detail card in the workspace.
-- [ ] The detail card surfaces only the attributes relevant to the user's answered questions and active constraints (no unrequested statistical summaries).
-- [ ] Approximate geocoding `Precision` values (`dong`, `road`) are clearly noted on the detail card.
-- [ ] A clean interface seam exists for plugging in an optional qualitative neighborhood assessment panel for the selected `Candidate` in a later phase.
+- [x] Clicking a `Candidate` pin on the map selects that `Candidate` and displays its detail card in the workspace.
+- [x] The detail card surfaces only the attributes relevant to the user's answered questions and active constraints (no unrequested statistical summaries).
+- [x] Approximate geocoding `Precision` values (`dong`, `road`) are clearly noted on the detail card.
+- [x] A clean interface seam exists for plugging in an optional qualitative neighborhood assessment panel for the selected `Candidate` in a later phase.
