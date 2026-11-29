@@ -23,21 +23,32 @@ from optihome.adapters import (
     TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
 )
+from optihome.app._diagnostics import call_assessor
 from optihome.app.relaxation import BackgroundRelaxationRunner
 from optihome.app.search import SearchService
 from optihome.app.wizard import WizardController, WizardState, generate_run_id
 from optihome.domain import (
+    AssessmentDiagnostics,
     CandidateInspection,
     CandidateKey,
+    ClassifierCallDiagnostics,
+    ErrorDiagnostics,
+    LLMCallDiagnostics,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
+    RunContext,
+    TurnDiagnostics,
 )
 from optihome.ports import (
+    ClassificationError,
     Classifier,
     Geocoder,
+    GeocodingError,
     HousingRepository,
+    IsochroneError,
     IsochroneProvider,
     LLMClient,
+    LLMError,
     NeighborhoodAssessmentError,
     NeighborhoodAssessor,
 )
@@ -227,6 +238,48 @@ class OptiHomeRuntime:
         """Process one user reply within the current wizard session."""
         return self._wizard_controller.handle_reply(state, user_text)
 
+    def capture_reply_error(self, state: WizardState, exc: BaseException) -> WizardState:
+        """Preserve full exception type and traceback before formatting a UI error message."""
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+        error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
+        llm_calls: tuple[LLMCallDiagnostics, ...] = ()
+        classifier_calls: tuple[ClassifierCallDiagnostics, ...] = ()
+        if isinstance(exc, LLMError) and exc.diagnostics is not None:
+            llm_calls = (replace(exc.diagnostics, error=error_diag),)
+        elif isinstance(exc, ClassificationError) and exc.diagnostics is not None:
+            classifier_calls = (replace(exc.diagnostics, error=error_diag),)
+
+        turn_diag = (
+            TurnDiagnostics(
+                run_id=run_context.run_id,
+                step_number=run_context.step_number,
+                llm_calls=llm_calls,
+                classifier_calls=classifier_calls,
+            )
+            if (llm_calls or classifier_calls)
+            else state.turn_diagnostics
+        )
+        return replace(
+            state,
+            error_message=f"Could not process reply: {exc}",
+            error_diagnostics=error_diag,
+            turn_diagnostics=turn_diag,
+        )
+
+    def submit_reply(self, state: WizardState, user_text: str) -> WizardState:
+        """Process a UI reply, preserving ``ErrorDiagnostics`` on recoverable failures."""
+        try:
+            return self.handle_reply(state, user_text)
+        except (
+            LLMError,
+            ClassificationError,
+            GeocodingError,
+            IsochroneError,
+            FileNotFoundError,
+            ValueError,
+        ) as exc:
+            return self.capture_reply_error(state, exc)
+
     def poll_relaxation(self, state: WizardState) -> WizardState:
         """Poll any in-flight background relaxation job for ``state``."""
         return self._wizard_controller.poll_relaxation(state)
@@ -249,28 +302,60 @@ class OptiHomeRuntime:
         if candidate is None:
             raise ValueError("No candidate is currently selected for neighborhood assessment.")
 
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
         try:
-            assessment = self._neighborhood_assessor.assess(
+            res = call_assessor(
+                self._neighborhood_assessor,
                 candidate,
                 criteria=state.criteria,
+                run_context=run_context,
             )
         except NeighborhoodAssessmentError as exc:
+            error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
             next_assessment = NeighborhoodAssessmentState(
                 status=NeighborhoodAssessmentStatus.FAILED,
                 error=str(exc).strip() or type(exc).__name__,
             )
-        else:
-            if assessment is None:
-                next_assessment = NeighborhoodAssessmentState(
-                    status=NeighborhoodAssessmentStatus.UNAVAILABLE,
+            assessment_diag = (
+                replace(
+                    exc.diagnostics,
+                    outcome=NeighborhoodAssessmentStatus.FAILED,
+                    error=error_diag,
+                    run_id=run_context.run_id,
+                    step_number=run_context.step_number,
                 )
-            else:
-                next_assessment = NeighborhoodAssessmentState(
-                    status=NeighborhoodAssessmentStatus.READY,
-                    assessment=assessment,
+                if exc.diagnostics is not None
+                else AssessmentDiagnostics(
+                    cache_hit=False,
+                    outcome=NeighborhoodAssessmentStatus.FAILED,
+                    error=error_diag,
+                    run_id=run_context.run_id,
+                    step_number=run_context.step_number,
                 )
+            )
+            return replace(
+                state,
+                neighborhood_assessment=next_assessment,
+                assessment_diagnostics=assessment_diag,
+                error_diagnostics=error_diag,
+            )
 
-        return replace(state, neighborhood_assessment=next_assessment)
+        if res.assessment is None:
+            next_assessment = NeighborhoodAssessmentState(
+                status=NeighborhoodAssessmentStatus.UNAVAILABLE,
+            )
+        else:
+            next_assessment = NeighborhoodAssessmentState(
+                status=NeighborhoodAssessmentStatus.READY,
+                assessment=res.assessment,
+            )
+
+        return replace(
+            state,
+            neighborhood_assessment=next_assessment,
+            assessment_diagnostics=res.diagnostics,
+            error_diagnostics=None,
+        )
 
     def shutdown(self, *, wait: bool = True) -> None:
         """Cancel active relaxation jobs and close the background relaxation worker pool."""

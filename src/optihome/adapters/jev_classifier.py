@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from typesafe_sdk import Choice, TypeSafeClient
 
 from optihome.adapters import _env
 from optihome.domain import (
+    ClassificationChoiceDiagnostics,
+    ClassifierCallDiagnostics,
+    ErrorDiagnostics,
     QuestionTopic,
     RelaxationAction,
     RelaxationDecision,
@@ -16,7 +21,11 @@ from optihome.domain import (
     SearchCriteria,
     serialize_domain,
 )
-from optihome.ports import ClassificationError
+from optihome.ports import (
+    ClassificationError,
+    RelaxationClassificationResult,
+    TopicClassificationResult,
+)
 
 DEFAULT_JEV_MODEL: str = "jev-latest"
 
@@ -78,6 +87,35 @@ def _summarize_state(
     )
 
 
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        parsed = float(value)
+        if math.isfinite(parsed):
+            return parsed
+    return None
+
+
+def _extract_choice_diagnostics(
+    question_name: str,
+    choice_obj: Any,
+) -> ClassificationChoiceDiagnostics:
+    selected_value = str(choice_obj.choice)
+    confidence = _as_float(getattr(choice_obj, "confidence", None))
+    raw_probs = getattr(choice_obj, "probabilities", None)
+    probabilities: dict[str, float] = {}
+    if isinstance(raw_probs, Mapping):
+        for key, val in raw_probs.items():
+            parsed_prob = _as_float(val)
+            if parsed_prob is not None:
+                probabilities[str(key)] = parsed_prob
+    return ClassificationChoiceDiagnostics(
+        question=question_name,
+        choice=selected_value,
+        confidence=confidence,
+        probabilities=probabilities,
+    )
+
+
 class JevClassifier:
     """``Classifier`` backed by TypeSafe SDK's Jev model (no heuristic fallback)."""
 
@@ -87,10 +125,17 @@ class JevClassifier:
         api_key: str | None = None,
         model: str = DEFAULT_JEV_MODEL,
         client_factory: Callable[[], Any] | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._explicit_api_key = api_key
         self._model = model
         self._client_factory = client_factory
+        self._clock = clock
+
+    @property
+    def model(self) -> str:
+        """Return the configured Jev model identifier."""
+        return self._model
 
     def _get_client(self) -> Any:
         if self._client_factory is not None:
@@ -100,15 +145,75 @@ class JevClassifier:
             raise ClassificationError("Missing TypeSafe API key (TYPESAFE_API_KEY).")
         return TypeSafeClient(api_key=api_key, model=self._model)
 
-    def choose_next_topic(
+    def _classification_error(
+        self,
+        *,
+        message: str,
+        operation: str,
+        state: dict[str, Any],
+        duration_ms: float,
+        exc: BaseException | None = None,
+        choices: dict[str, ClassificationChoiceDiagnostics] | None = None,
+    ) -> ClassificationError:
+        err_obj = exc if exc is not None else ClassificationError(message)
+        diag = ClassifierCallDiagnostics(
+            operation=operation,
+            model=self._model,
+            input_summary=state,
+            choices=choices if choices is not None else {},
+            duration_ms=duration_ms,
+            error=ErrorDiagnostics.from_exception(err_obj),
+        )
+        return ClassificationError(message, diagnostics=diag)
+
+    def _invoke_system_one(
+        self,
+        *,
+        operation: str,
+        failure_label: str,
+        state: dict[str, Any],
+        questions: dict[str, Any],
+    ) -> tuple[Any, float]:
+        start = self._clock()
+        try:
+            with self._get_client() as client:
+                response = client.system_one(
+                    state=state,
+                    questions=questions,
+                    model=self._model,
+                )
+        except ClassificationError as exc:
+            if exc.diagnostics is not None:
+                raise
+            duration_ms = max(0.0, (self._clock() - start) * 1000.0)
+            raise self._classification_error(
+                message=str(exc),
+                operation=operation,
+                state=state,
+                duration_ms=duration_ms,
+                exc=exc,
+            ) from exc.__cause__
+        except Exception as exc:
+            duration_ms = max(0.0, (self._clock() - start) * 1000.0)
+            raise self._classification_error(
+                message=f"Jev {failure_label} failed: {exc}",
+                operation=operation,
+                state=state,
+                duration_ms=duration_ms,
+                exc=exc,
+            ) from exc
+        duration_ms = max(0.0, (self._clock() - start) * 1000.0)
+        return response, duration_ms
+
+    def choose_next_topic_with_diagnostics(
         self,
         *,
         available_topics: Sequence[QuestionTopic],
         criteria: SearchCriteria,
         candidate_count: int,
         last_user_text: str | None = None,
-    ) -> QuestionTopic:
-        """Select the best next unanswered topic from ``available_topics`` via Jev."""
+    ) -> TopicClassificationResult:
+        """Select the best next topic alongside confidence and per-label probabilities."""
         if not available_topics:
             raise ValueError("available_topics must be non-empty.")
 
@@ -124,42 +229,75 @@ class JevClassifier:
             criteria=criteria_map,
         )
 
-        try:
-            with self._get_client() as client:
-                response = client.system_one(
-                    state=state,
-                    questions={"next_topic": question},
-                    model=self._model,
-                )
-        except ClassificationError:
-            raise
-        except Exception as exc:
-            raise ClassificationError(f"Jev topic classification failed: {exc}") from exc
+        response, duration_ms = self._invoke_system_one(
+            operation="choose_next_topic",
+            failure_label="topic classification",
+            state=state,
+            questions={"next_topic": question},
+        )
 
         try:
-            selected_value = response.choices["next_topic"].choice
+            choice_obj = response.choices["next_topic"]
+            selected_value = choice_obj.choice
+            choice_diag = _extract_choice_diagnostics("next_topic", choice_obj)
         except (AttributeError, KeyError, TypeError) as exc:
-            raise ClassificationError(
-                f"Jev returned unexpected response structure: {exc}"
+            raise self._classification_error(
+                message=f"Jev returned unexpected response structure: {exc}",
+                operation="choose_next_topic",
+                state=state,
+                duration_ms=duration_ms,
+                exc=exc,
             ) from exc
 
+        choices = {"next_topic": choice_diag}
         allowed_by_value = {topic.value: topic for topic in available_topics}
         if selected_value not in allowed_by_value:
-            raise ClassificationError(
-                f"Jev returned topic {selected_value!r} outside available topics "
-                f"{sorted(allowed_by_value)}."
+            raise self._classification_error(
+                message=(
+                    f"Jev returned topic {selected_value!r} outside available topics "
+                    f"{sorted(allowed_by_value)}."
+                ),
+                operation="choose_next_topic",
+                state=state,
+                duration_ms=duration_ms,
+                choices=choices,
             )
-        return allowed_by_value[selected_value]
+        return TopicClassificationResult(
+            topic=allowed_by_value[selected_value],
+            diagnostics=ClassifierCallDiagnostics(
+                operation="choose_next_topic",
+                model=self._model,
+                input_summary=state,
+                choices=choices,
+                duration_ms=duration_ms,
+            ),
+        )
 
-    def choose_relaxation(
+    def choose_next_topic(
+        self,
+        *,
+        available_topics: Sequence[QuestionTopic],
+        criteria: SearchCriteria,
+        candidate_count: int,
+        last_user_text: str | None = None,
+    ) -> QuestionTopic:
+        """Select the best next unanswered topic from ``available_topics`` via Jev."""
+        return self.choose_next_topic_with_diagnostics(
+            available_topics=available_topics,
+            criteria=criteria,
+            candidate_count=candidate_count,
+            last_user_text=last_user_text,
+        ).topic
+
+    def choose_relaxation_with_diagnostics(
         self,
         *,
         available_actions: Sequence[RelaxationAction],
         criteria: SearchCriteria,
         candidate_count: int,
         last_user_text: str | None = None,
-    ) -> RelaxationDecision:
-        """Select the best ``RelaxationAction`` and ``RelaxationMode`` via Jev (no fallback)."""
+    ) -> RelaxationClassificationResult:
+        """Select the best ``RelaxationAction`` and ``RelaxationMode`` with full probabilities."""
         if not available_actions:
             raise ValueError("available_actions must be non-empty.")
 
@@ -186,44 +324,88 @@ class JevClassifier:
             criteria=mode_criteria,
         )
 
-        try:
-            with self._get_client() as client:
-                response = client.system_one(
-                    state=state,
-                    questions={
-                        "relaxation_action": action_question,
-                        "relaxation_mode": mode_question,
-                    },
-                    model=self._model,
-                )
-        except ClassificationError:
-            raise
-        except Exception as exc:
-            raise ClassificationError(f"Jev relaxation classification failed: {exc}") from exc
+        response, duration_ms = self._invoke_system_one(
+            operation="choose_relaxation",
+            failure_label="relaxation classification",
+            state=state,
+            questions={
+                "relaxation_action": action_question,
+                "relaxation_mode": mode_question,
+            },
+        )
 
         try:
-            selected_action = response.choices["relaxation_action"].choice
-            selected_mode = response.choices["relaxation_mode"].choice
+            action_obj = response.choices["relaxation_action"]
+            mode_obj = response.choices["relaxation_mode"]
+            selected_action = action_obj.choice
+            selected_mode = mode_obj.choice
+            action_diag = _extract_choice_diagnostics("relaxation_action", action_obj)
+            mode_diag = _extract_choice_diagnostics("relaxation_mode", mode_obj)
         except (AttributeError, KeyError, TypeError) as exc:
-            raise ClassificationError(
-                f"Jev returned unexpected relaxation response structure: {exc}"
+            raise self._classification_error(
+                message=f"Jev returned unexpected relaxation response structure: {exc}",
+                operation="choose_relaxation",
+                state=state,
+                duration_ms=duration_ms,
+                exc=exc,
             ) from exc
 
+        choices = {
+            "relaxation_action": action_diag,
+            "relaxation_mode": mode_diag,
+        }
         allowed_actions = {action.value: action for action in available_actions}
         if selected_action not in allowed_actions:
-            raise ClassificationError(
-                f"Jev returned relaxation action {selected_action!r} outside available actions "
-                f"{sorted(allowed_actions)}."
+            raise self._classification_error(
+                message=(
+                    f"Jev returned relaxation action {selected_action!r} outside available actions "
+                    f"{sorted(allowed_actions)}."
+                ),
+                operation="choose_relaxation",
+                state=state,
+                duration_ms=duration_ms,
+                choices=choices,
             )
 
         allowed_modes = {mode.value: mode for mode in RelaxationMode}
         if selected_mode not in allowed_modes:
-            raise ClassificationError(
-                f"Jev returned relaxation mode {selected_mode!r} outside valid modes "
-                f"{sorted(allowed_modes)}."
+            raise self._classification_error(
+                message=(
+                    f"Jev returned relaxation mode {selected_mode!r} outside valid modes "
+                    f"{sorted(allowed_modes)}."
+                ),
+                operation="choose_relaxation",
+                state=state,
+                duration_ms=duration_ms,
+                choices=choices,
             )
 
-        return RelaxationDecision(
-            action=allowed_actions[selected_action],
-            mode=allowed_modes[selected_mode],
+        return RelaxationClassificationResult(
+            decision=RelaxationDecision(
+                action=allowed_actions[selected_action],
+                mode=allowed_modes[selected_mode],
+            ),
+            diagnostics=ClassifierCallDiagnostics(
+                operation="choose_relaxation",
+                model=self._model,
+                input_summary=state,
+                choices=choices,
+                duration_ms=duration_ms,
+            ),
         )
+
+    def choose_relaxation(
+        self,
+        *,
+        available_actions: Sequence[RelaxationAction],
+        criteria: SearchCriteria,
+        candidate_count: int,
+        last_user_text: str | None = None,
+    ) -> RelaxationDecision:
+        """Select the best ``RelaxationAction`` and ``RelaxationMode`` via Jev (no fallback)."""
+        return self.choose_relaxation_with_diagnostics(
+            available_actions=available_actions,
+            criteria=criteria,
+            candidate_count=candidate_count,
+            last_user_text=last_user_text,
+        ).decision

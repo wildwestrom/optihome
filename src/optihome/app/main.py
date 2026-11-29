@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import Any
 
 import streamlit as st
@@ -19,12 +18,6 @@ from optihome.domain import (
     SearchOutcome,
     SearchResult,
     candidate_key,
-)
-from optihome.ports import (
-    ClassificationError,
-    GeocodingError,
-    IsochroneError,
-    LLMError,
 )
 from optihome.ui.inspection import render_candidate_inspection_card
 from optihome.ui.map import (
@@ -164,22 +157,10 @@ def run() -> None:
         elif action.submitted_text is not None:
             runtime = _get_active_runtime()
             with st.spinner("Updating your search..."):
-                try:
-                    next_state = runtime.handle_reply(state, action.submitted_text)
-                except (
-                    LLMError,
-                    ClassificationError,
-                    GeocodingError,
-                    IsochroneError,
-                    FileNotFoundError,
-                    ValueError,
-                ) as exc:
-                    st.session_state["wizard_state"] = replace(
-                        state,
-                        error_message=f"Could not process reply: {exc}",
-                    )
-                else:
-                    st.session_state["wizard_state"] = next_state
+                st.session_state["wizard_state"] = runtime.submit_reply(
+                    state,
+                    action.submitted_text,
+                )
             st.rerun()
 
         if state.relaxation_status is RelaxationStatus.RUNNING:

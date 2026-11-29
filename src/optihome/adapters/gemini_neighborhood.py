@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from optihome.adapters._gemini import DEFAULT_GEMINI_MODEL, GeminiClient
+from optihome.adapters._gemini import DEFAULT_GEMINI_MODEL, GeminiClient, GeminiError
 from optihome.domain import (
+    AssessmentDiagnostics,
     Candidate,
+    DroppedFieldDiagnostic,
+    ErrorDiagnostics,
     NeighborhoodAssessment,
+    NeighborhoodAssessmentStatus,
     SearchCriteria,
 )
-from optihome.ports import NeighborhoodAssessmentError
+from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessmentResult
 
 _ASSESSMENT_SYSTEM_INSTRUCTION = """You are OptiHome's South Korean neighborhood and housing trade-off analyst.
 Given a selected housing candidate and the user's active search criteria, produce a concise, grounded qualitative neighborhood assessment in JSON.
@@ -45,6 +49,49 @@ class _NeighborhoodAssessmentSchema(BaseModel):
     )
 
 
+def _collect_non_blank(
+    items: Sequence[str],
+    *,
+    field_name: str,
+    dropped: list[DroppedFieldDiagnostic],
+) -> tuple[str, ...]:
+    kept: list[str] = []
+    for idx, item in enumerate(items):
+        cleaned = item.strip()
+        if cleaned:
+            kept.append(cleaned)
+        else:
+            dropped.append(
+                DroppedFieldDiagnostic(
+                    field=f"{field_name}[{idx}]",
+                    raw_value=item,
+                    reason="blank_item",
+                )
+            )
+    return tuple(kept)
+
+
+def _with_assessment_diagnostics(
+    exc: NeighborhoodAssessmentError,
+) -> NeighborhoodAssessmentError:
+    if exc.diagnostics is not None:
+        return exc
+    cause = exc.__cause__
+    if not isinstance(cause, GeminiError):
+        return exc
+    return NeighborhoodAssessmentError(
+        str(exc),
+        diagnostics=AssessmentDiagnostics(
+            cache_hit=False,
+            outcome=NeighborhoodAssessmentStatus.FAILED,
+            model=cause.model,
+            raw_text=cause.raw_text,
+            duration_ms=cause.duration_ms,
+            error=ErrorDiagnostics.from_exception(exc),
+        ),
+    )
+
+
 class GeminiNeighborhoodAssessor:
     """``NeighborhoodAssessor`` backed by Google Gemini (``google-genai``)."""
 
@@ -62,6 +109,73 @@ class GeminiNeighborhoodAssessor:
             error_factory=NeighborhoodAssessmentError,
         )
 
+    @property
+    def model(self) -> str:
+        """Return the configured Gemini model identifier."""
+        return self._gemini.model
+
+    def assess_with_diagnostics(
+        self,
+        candidate: Candidate,
+        *,
+        criteria: SearchCriteria,
+    ) -> NeighborhoodAssessmentResult:
+        """Generate a ``NeighborhoodAssessment`` alongside raw output and dropped-field diagnostics."""
+        try:
+            response = self._gemini.generate_json(
+                schema=_NeighborhoodAssessmentSchema,
+                system_instruction=_ASSESSMENT_SYSTEM_INSTRUCTION,
+                payload={"candidate": candidate, "user_criteria": criteria},
+                operation="neighborhood assessment",
+                temperature=0.2,
+            )
+        except NeighborhoodAssessmentError as exc:
+            raise _with_assessment_diagnostics(exc) from exc.__cause__
+        parsed = response.parsed
+        summary = parsed.summary.strip()
+        if not summary:
+            msg = "Gemini returned a neighborhood assessment with an empty summary."
+            gemini_err = GeminiError(
+                msg,
+                model=response.model,
+                operation="neighborhood assessment",
+                duration_ms=response.duration_ms,
+                raw_text=response.raw_text,
+                prompt_payload=response.prompt_payload,
+            )
+            diag = AssessmentDiagnostics(
+                cache_hit=False,
+                outcome=NeighborhoodAssessmentStatus.FAILED,
+                model=response.model,
+                raw_text=response.raw_text,
+                duration_ms=response.duration_ms,
+                error=ErrorDiagnostics.from_exception(gemini_err),
+            )
+            raise NeighborhoodAssessmentError(msg, diagnostics=diag) from gemini_err
+
+        dropped: list[DroppedFieldDiagnostic] = []
+        highlights = _collect_non_blank(
+            parsed.highlights, field_name="highlights", dropped=dropped
+        )
+        concerns = _collect_non_blank(parsed.concerns, field_name="concerns", dropped=dropped)
+
+        assessment = NeighborhoodAssessment(
+            summary=summary,
+            highlights=highlights,
+            concerns=concerns,
+        )
+        return NeighborhoodAssessmentResult(
+            assessment=assessment,
+            diagnostics=AssessmentDiagnostics(
+                cache_hit=False,
+                outcome=NeighborhoodAssessmentStatus.READY,
+                model=response.model,
+                raw_text=response.raw_text,
+                dropped_fields=tuple(dropped),
+                duration_ms=response.duration_ms,
+            ),
+        )
+
     def assess(
         self,
         candidate: Candidate,
@@ -69,24 +183,6 @@ class GeminiNeighborhoodAssessor:
         criteria: SearchCriteria,
     ) -> NeighborhoodAssessment:
         """Generate a qualitative ``NeighborhoodAssessment`` for ``candidate`` via Gemini."""
-        response = self._gemini.generate_json(
-            schema=_NeighborhoodAssessmentSchema,
-            system_instruction=_ASSESSMENT_SYSTEM_INSTRUCTION,
-            payload={"candidate": candidate, "user_criteria": criteria},
-            operation="neighborhood assessment",
-            temperature=0.2,
-        )
-        parsed = response.parsed
-        summary = parsed.summary.strip()
-        if not summary:
-            raise NeighborhoodAssessmentError(
-                "Gemini returned a neighborhood assessment with an empty summary."
-            )
-
-        highlights = tuple(item.strip() for item in parsed.highlights if item.strip())
-        concerns = tuple(item.strip() for item in parsed.concerns if item.strip())
-        return NeighborhoodAssessment(
-            summary=summary,
-            highlights=highlights,
-            concerns=concerns,
-        )
+        res = self.assess_with_diagnostics(candidate, criteria=criteria)
+        assert res.assessment is not None
+        return res.assessment

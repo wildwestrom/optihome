@@ -11,6 +11,7 @@ from housing import HousingDB, HousingInfo
 from housing import Precision as DataPrecision
 
 from optihome.domain import Deal, HousingType, Precision, Transaction
+from optihome.ports import HousingQueryResult
 
 
 def _stable_location_id(sigungu: str, jibun: str, road: str) -> int:
@@ -50,6 +51,31 @@ class HousingDBRepository:
     def __init__(self, db_path: str | Path | None = None) -> None:
         self._db = HousingDB(str(db_path) if db_path is not None else None)
 
+    def query_transactions_with_diagnostics(
+        self,
+        area_geojson: Mapping[str, Any],
+        *,
+        housing_types: Sequence[HousingType] | None = None,
+        deals: Sequence[Deal] | None = None,
+    ) -> HousingQueryResult:
+        """Return geocoded transactions inside a polygon with raw and ``data_layer`` ``none`` counts."""
+        ht_arg = None if housing_types is None else [ht.value for ht in housing_types]
+        deal_arg = None if deals is None else [d.value for d in deals]
+        rows = self._db.get_prices(area_geojson, housing_types=ht_arg, deals=deal_arg)
+        out: list[Transaction] = []
+        excluded_precision_none = 0
+        for row in rows:
+            tx = _to_domain_transaction(row)
+            if tx is None:
+                excluded_precision_none += 1
+            else:
+                out.append(tx)
+        return HousingQueryResult(
+            transactions=out,
+            raw_record_count=len(rows),
+            excluded_precision_none=excluded_precision_none,
+        )
+
     def query_transactions_in_area(
         self,
         area_geojson: Mapping[str, Any],
@@ -58,12 +84,8 @@ class HousingDBRepository:
         deals: Sequence[Deal] | None = None,
     ) -> list[Transaction]:
         """Return geocoded transactions inside a GeoJSON Polygon/MultiPolygon."""
-        ht_arg = None if housing_types is None else [ht.value for ht in housing_types]
-        deal_arg = None if deals is None else [d.value for d in deals]
-        rows = self._db.get_prices(area_geojson, housing_types=ht_arg, deals=deal_arg)
-        out: list[Transaction] = []
-        for row in rows:
-            tx = _to_domain_transaction(row)
-            if tx is not None:
-                out.append(tx)
-        return out
+        return self.query_transactions_with_diagnostics(
+            area_geojson,
+            housing_types=housing_types,
+            deals=deals,
+        ).transactions

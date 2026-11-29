@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import assert_never
 
+from optihome.domain.diagnostics import ClassifierCallDiagnostics
 from optihome.domain.models import (
     Budget,
     CommuteConstraint,
@@ -71,6 +72,10 @@ class RelaxationAttempt:
     result: SearchResult
     original_count: int
     additional_candidates: int
+    run_id: str | None = None
+    step_number: int | None = None
+    classifier_calls: tuple[ClassifierCallDiagnostics, ...] = ()
+    duration_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

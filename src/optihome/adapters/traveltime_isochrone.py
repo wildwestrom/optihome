@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -16,8 +17,13 @@ from traveltimepy.requests.time_map import (
 )
 
 from optihome.adapters._traveltime import get_traveltime_client, response_to_dict
-from optihome.domain import GeoPoint, TransportMode
-from optihome.ports import IsochroneError
+from optihome.domain import (
+    GeoPoint,
+    IsochroneDiagnostics,
+    TransportMode,
+    summarize_geojson,
+)
+from optihome.ports import IsochroneError, IsochroneLookupResult
 
 KST = timezone(timedelta(hours=9))
 
@@ -57,20 +63,23 @@ class TravelTimeIsochroneProvider:
         client_factory: Callable[[], Any] | None = None,
         *,
         arrival_time_factory: Callable[[], datetime] | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._client_factory = client_factory
         self._arrival_time_factory = arrival_time_factory or _next_monday_morning_kst
+        self._clock = clock
 
-    def get_isochrone(
+    def get_isochrone_with_diagnostics(
         self,
         point: GeoPoint,
         max_travel_minutes: int,
         transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
-    ) -> dict[str, Any]:
-        """Fetch a GeoJSON Polygon/MultiPolygon isochrone from TravelTime."""
+    ) -> IsochroneLookupResult:
+        """Fetch a GeoJSON Polygon/MultiPolygon isochrone with summarized geometry metrics."""
         if max_travel_minutes <= 0:
             raise IsochroneError("max_travel_minutes must be positive.")
 
+        start = self._clock()
         client = get_traveltime_client(
             client_factory=self._client_factory,
             error_factory=IsochroneError,
@@ -99,4 +108,29 @@ class TravelTimeIsochroneProvider:
             "MultiPolygon",
         ):
             raise IsochroneError("TravelTime API returned an invalid GeoJSON geometry.")
-        return dict(geometry)
+        geom_dict = dict(geometry)
+        return IsochroneLookupResult(
+            geometry=geom_dict,
+            diagnostics=IsochroneDiagnostics(
+                destination_label="",
+                destination_query="",
+                max_travel_minutes=int(max_travel_minutes),
+                transport_mode=transport_mode,
+                cache_hit=False,
+                geometry_summary=summarize_geojson(geom_dict),
+                duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+            ),
+        )
+
+    def get_isochrone(
+        self,
+        point: GeoPoint,
+        max_travel_minutes: int,
+        transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
+    ) -> dict[str, Any]:
+        """Fetch a GeoJSON Polygon/MultiPolygon isochrone from TravelTime."""
+        return self.get_isochrone_with_diagnostics(
+            point=point,
+            max_travel_minutes=max_travel_minutes,
+            transport_mode=transport_mode,
+        ).geometry

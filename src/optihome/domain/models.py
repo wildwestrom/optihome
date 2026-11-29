@@ -8,6 +8,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from optihome.domain.diagnostics import (
+    FilterCascadeCounts,
+    FilterDimensionCounts,
+    SearchDiagnostics,
+    TransactionFunnel,
+)
+
 MIN_CANDIDATES: int = 3
 MAX_CANDIDATES: int = 10
 
@@ -150,6 +157,14 @@ def _matches_min_floor_space(
 
 
 @dataclass(frozen=True, slots=True)
+class TransactionFilterResult:
+    """Grouped ``Candidate`` list paired with the full ``TransactionFunnel``."""
+
+    candidates: list[Candidate]
+    funnel: TransactionFunnel
+
+
+@dataclass(frozen=True, slots=True)
 class Candidate:
     """A deduplicated geocoded location for a single (location_id, housing_type, deal)."""
 
@@ -169,15 +184,18 @@ class Candidate:
     matched_preferred: tuple[str, ...] = ()
 
     @classmethod
-    def from_transactions(
+    def from_transactions_with_diagnostics(
         cls,
         housing_types: Sequence[HousingType] | None,
         deals: Sequence[Deal] | None,
         budget: Budget,
         min_floor_space: float | None,
         transactions: Iterable[Transaction],
-    ) -> list[Candidate]:
-        """Filter transactions then group surviving ones by (location_id, housing_type, deal).
+        *,
+        raw_record_count: int | None = None,
+        excluded_precision_none: int = 0,
+    ) -> TransactionFilterResult:
+        """Filter transactions, group into candidates, and capture full funnel counts.
 
         Follows ``Spec.Candidate.fromTransactions``:
         - ``housing_types is None`` allows all; an empty sequence ``[]`` matches none.
@@ -189,21 +207,47 @@ class Candidate:
         allowed_housing = None if housing_types is None else frozenset(housing_types)
         allowed_deals = None if deals is None else frozenset(deals)
 
-        if (allowed_housing is not None and not allowed_housing) or (
-            allowed_deals is not None and not allowed_deals
-        ):
-            return []
+        geocoded_count = 0
+        after_housing = 0
+        after_deal = 0
+        after_budget = 0
+        after_floor = 0
+
+        ind_fail_housing = 0
+        ind_fail_deal = 0
+        ind_fail_budget = 0
+        ind_fail_floor = 0
 
         groups: dict[tuple[int, HousingType, Deal], list[Transaction]] = {}
         for tx in transactions:
-            if allowed_housing is not None and tx.housing_type not in allowed_housing:
+            geocoded_count += 1
+            housing_ok = allowed_housing is None or tx.housing_type in allowed_housing
+            deal_ok = allowed_deals is None or tx.deal in allowed_deals
+            budget_ok = budget.matches(tx)
+            floor_ok = _matches_min_floor_space(min_floor_space, tx.floor_space)
+
+            if not housing_ok:
+                ind_fail_housing += 1
+            if not deal_ok:
+                ind_fail_deal += 1
+            if not budget_ok:
+                ind_fail_budget += 1
+            if not floor_ok:
+                ind_fail_floor += 1
+
+            if not housing_ok:
                 continue
-            if allowed_deals is not None and tx.deal not in allowed_deals:
+            after_housing += 1
+            if not deal_ok:
                 continue
-            if not budget.matches(tx):
+            after_deal += 1
+            if not budget_ok:
                 continue
-            if not _matches_min_floor_space(min_floor_space, tx.floor_space):
+            after_budget += 1
+            if not floor_ok:
                 continue
+            after_floor += 1
+
             key = (tx.location_id, tx.housing_type, tx.deal)
             groups.setdefault(key, []).append(tx)
 
@@ -228,7 +272,51 @@ class Candidate:
                     latest_contract_date=rep.contract_date,
                 )
             )
-        return candidates
+
+        raw_count = (
+            raw_record_count
+            if raw_record_count is not None
+            else geocoded_count + excluded_precision_none
+        )
+        funnel = TransactionFunnel(
+            raw_record_count=raw_count,
+            excluded_precision_none=excluded_precision_none,
+            geocoded_count=geocoded_count,
+            sequential_cascade=FilterCascadeCounts(
+                input_count=geocoded_count,
+                after_housing_type=after_housing,
+                after_deal=after_deal,
+                after_budget=after_budget,
+                after_floor_space=after_floor,
+            ),
+            independent_failures=FilterDimensionCounts(
+                housing_type=ind_fail_housing,
+                deal=ind_fail_deal,
+                budget=ind_fail_budget,
+                floor_space=ind_fail_floor,
+            ),
+            surviving_transaction_count=after_floor,
+            candidate_count=len(candidates),
+        )
+        return TransactionFilterResult(candidates=candidates, funnel=funnel)
+
+    @classmethod
+    def from_transactions(
+        cls,
+        housing_types: Sequence[HousingType] | None,
+        deals: Sequence[Deal] | None,
+        budget: Budget,
+        min_floor_space: float | None,
+        transactions: Iterable[Transaction],
+    ) -> list[Candidate]:
+        """Filter transactions then group surviving ones by (location_id, housing_type, deal)."""
+        return cls.from_transactions_with_diagnostics(
+            housing_types=housing_types,
+            deals=deals,
+            budget=budget,
+            min_floor_space=min_floor_space,
+            transactions=transactions,
+        ).candidates
 
 
 def classify_outcome(
@@ -308,3 +396,4 @@ class SearchResult:
     candidates: list[Candidate]
     outcome: SearchOutcome
     total_matching_transactions: int
+    diagnostics: SearchDiagnostics | None = None

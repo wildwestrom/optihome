@@ -12,7 +12,7 @@ from google.genai import types as genai_types
 from pydantic import BaseModel, ValidationError
 
 from optihome.adapters import _env
-from optihome.domain import canonical_json
+from optihome.domain import canonical_json, serialize_domain
 
 DEFAULT_GEMINI_MODEL: str = "gemini-4-hydrogen"
 
@@ -30,12 +30,14 @@ class GeminiError(RuntimeError):
         operation: str,
         duration_ms: float,
         raw_text: str | None = None,
+        prompt_payload: Any = None,
     ) -> None:
         super().__init__(message)
         self.model = model
         self.operation = operation
         self.duration_ms = duration_ms
         self.raw_text = raw_text
+        self.prompt_payload = prompt_payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +48,7 @@ class GeminiJsonResponse(Generic[_SchemaT]):
     raw_text: str
     model: str
     duration_ms: float
+    prompt_payload: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +59,7 @@ class GeminiTextResponse:
     raw_text: str
     model: str
     duration_ms: float
+    prompt_payload: Any = None
 
 
 class GeminiClient:
@@ -91,6 +95,7 @@ class GeminiClient:
         operation: str,
         duration_ms: float,
         raw_text: str | None = None,
+        prompt_payload: Any = None,
         cause: BaseException | None = None,
     ) -> GeminiError:
         gemini_error = GeminiError(
@@ -99,6 +104,7 @@ class GeminiClient:
             operation=operation,
             duration_ms=duration_ms,
             raw_text=raw_text,
+            prompt_payload=prompt_payload,
         )
         if cause is not None:
             gemini_error.__cause__ = cause
@@ -111,6 +117,7 @@ class GeminiClient:
         operation: str,
         duration_ms: float,
         raw_text: str | None = None,
+        prompt_payload: Any = None,
         cause: BaseException | None = None,
     ) -> NoReturn:
         gemini_error = self._make_gemini_error(
@@ -118,13 +125,14 @@ class GeminiClient:
             operation=operation,
             duration_ms=duration_ms,
             raw_text=raw_text,
+            prompt_payload=prompt_payload,
             cause=cause,
         )
         if self._error_factory is None:
             raise gemini_error from cause
         raise self._error_factory(message) from gemini_error
 
-    def _get_client(self, *, operation: str) -> Any:
+    def _get_client(self, *, operation: str, prompt_payload: Any = None) -> Any:
         if self._client_factory is not None:
             return self._client_factory()
         api_key = _env.resolve_env_value("GEMINI_API_KEY", self._explicit_api_key)
@@ -133,6 +141,7 @@ class GeminiClient:
                 "Missing Gemini API key (GEMINI_API_KEY).",
                 operation=operation,
                 duration_ms=0.0,
+                prompt_payload=prompt_payload,
             )
         return genai.Client(api_key=api_key)
 
@@ -144,10 +153,11 @@ class GeminiClient:
         operation: str,
         temperature: float,
         response_schema: type[BaseModel] | None = None,
-    ) -> tuple[str, float]:
+    ) -> tuple[str, float, Any]:
         start = self._clock()
-        client = self._get_client(operation=operation)
-        contents = canonical_json(payload)
+        serialized_payload = serialize_domain(payload)
+        client = self._get_client(operation=operation, prompt_payload=serialized_payload)
+        contents = canonical_json(serialized_payload)
         if response_schema is not None:
             config = genai_types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -168,17 +178,15 @@ class GeminiClient:
                 config=config,
             )
             raw_value = getattr(response, "text", None)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - always re-raises wrapped domain error
             duration_ms = self._elapsed_ms(start)
-            gemini_error = self._make_gemini_error(
+            self._raise_error(
                 f"Gemini {operation} failed: {exc}",
                 operation=operation,
                 duration_ms=duration_ms,
+                prompt_payload=serialized_payload,
                 cause=exc,
             )
-            if self._error_factory is None:
-                raise gemini_error from exc
-            raise self._error_factory(str(gemini_error)) from gemini_error
 
         duration_ms = self._elapsed_ms(start)
         raw_text = raw_value if isinstance(raw_value, str) else ""
@@ -188,8 +196,9 @@ class GeminiClient:
                 operation=operation,
                 duration_ms=duration_ms,
                 raw_text=raw_text,
+                prompt_payload=serialized_payload,
             )
-        return raw_text, duration_ms
+        return raw_text, duration_ms, serialized_payload
 
     def generate_json(
         self,
@@ -201,7 +210,7 @@ class GeminiClient:
         temperature: float = 0.0,
     ) -> GeminiJsonResponse[_SchemaT]:
         """Generate structured JSON, capture raw text before validation, and parse ``schema``."""
-        raw_text, duration_ms = self._invoke(
+        raw_text, duration_ms, serialized_payload = self._invoke(
             system_instruction=system_instruction,
             payload=payload,
             operation=operation,
@@ -216,6 +225,7 @@ class GeminiClient:
                 operation=operation,
                 duration_ms=duration_ms,
                 raw_text=raw_text,
+                prompt_payload=serialized_payload,
                 cause=exc,
             )
         return GeminiJsonResponse(
@@ -223,6 +233,7 @@ class GeminiClient:
             raw_text=raw_text,
             model=self._model,
             duration_ms=duration_ms,
+            prompt_payload=serialized_payload,
         )
 
     def generate_text(
@@ -234,7 +245,7 @@ class GeminiClient:
         temperature: float = 0.3,
     ) -> GeminiTextResponse:
         """Generate a plain-text Gemini response with latency timing and error wrapping."""
-        raw_text, duration_ms = self._invoke(
+        raw_text, duration_ms, serialized_payload = self._invoke(
             system_instruction=system_instruction,
             payload=payload,
             operation=operation,
@@ -245,4 +256,5 @@ class GeminiClient:
             raw_text=raw_text,
             model=self._model,
             duration_ms=duration_ms,
+            prompt_payload=serialized_payload,
         )

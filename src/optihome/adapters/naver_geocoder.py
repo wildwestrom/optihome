@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -11,7 +12,7 @@ from typing import Any
 
 from optihome.adapters import _env
 from optihome.domain import GeocodedLocation
-from optihome.ports import GeocodingError
+from optihome.ports import GeocodeLookupResult, GeocodingError
 
 NAVER_GEOCODE_URL = "https://maps.apigw.ntruss.com/map-geocode/v2/geocode"
 
@@ -39,22 +40,28 @@ def _default_http_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
 class NaverGeocoder:
     """``Geocoder`` backed by Naver Cloud Platform Maps Geocoding API."""
 
+    provider_name = "naver"
+
     def __init__(
         self,
         client_id: str | None = None,
         client_secret: str | None = None,
         *,
         http_get: HttpGetJson | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._explicit_client_id = client_id
         self._explicit_client_secret = client_secret
         self._http_get = http_get or _default_http_get
+        self._clock = clock
 
-    def geocode(self, query: str) -> GeocodedLocation | None:
-        """Geocode ``query`` via Naver Geocoder, returning ``None`` if no address matches."""
+    def geocode_with_diagnostics(self, query: str) -> GeocodeLookupResult:
+        """Geocode ``query`` via Naver Geocoder and return provider diagnostics."""
         cleaned = query.strip()
         if not cleaned:
-            return None
+            return GeocodeLookupResult.empty()
+
+        start = self._clock()
         client_id, client_secret = _env.resolve_env_values(
             ("X-NCP-APIGW-API-KEY-ID", self._explicit_client_id),
             ("X-NCP-APIGW-API-KEY", self._explicit_client_secret),
@@ -78,8 +85,13 @@ class NaverGeocoder:
             raise GeocodingError(f"Naver Geocoder error: {msg}")
 
         addresses = payload.get("addresses") or []
+        duration_ms = max(0.0, (self._clock() - start) * 1000.0)
         if not addresses:
-            return None
+            return GeocodeLookupResult.not_found(
+                query=cleaned,
+                duration_ms=duration_ms,
+                attempted_providers=(self.provider_name,),
+            )
 
         first = addresses[0]
         try:
@@ -88,10 +100,23 @@ class NaverGeocoder:
         except (KeyError, TypeError, ValueError) as exc:
             raise GeocodingError("Naver Geocoder response missing coordinates") from exc
 
-        return GeocodedLocation(
+        location = GeocodedLocation(
             query=cleaned,
             lat=lat,
             lon=lon,
             road_address=str(first.get("roadAddress") or ""),
             jibun_address=str(first.get("jibunAddress") or ""),
         )
+        return GeocodeLookupResult.matched(
+            location,
+            query=cleaned,
+            provider=self.provider_name,
+            provider_role="primary",
+            cache_hit=False,
+            duration_ms=duration_ms,
+            attempted_providers=(self.provider_name,),
+        )
+
+    def geocode(self, query: str) -> GeocodedLocation | None:
+        """Geocode ``query`` via Naver Geocoder, returning ``None`` if no address matches."""
+        return self.geocode_with_diagnostics(query).location

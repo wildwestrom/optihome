@@ -5,24 +5,38 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field, replace
 
+from optihome.app._diagnostics import (
+    call_classifier_topic,
+    call_llm_generate_prompt,
+    call_llm_parse_constraints,
+    call_llm_parse_relaxation_reply,
+    run_search_with_context,
+)
 from optihome.app.relaxation import BackgroundRelaxationRunner, SearchRunner
 from optihome.app.search import DestinationNotFoundError
 from optihome.domain import (
     NARROWING_TOPICS,
+    AssessmentDiagnostics,
     Budget,
     Candidate,
     CandidateInspection,
     CandidateKey,
+    ClassifierCallDiagnostics,
     ConstraintUpdate,
+    ErrorDiagnostics,
+    LLMCallDiagnostics,
     NeighborhoodAssessmentState,
     QuestionTopic,
     RelaxationAction,
     RelaxationAttempt,
+    RelaxationDiagnostics,
     RelaxationMode,
     RelaxationStatus,
+    RunContext,
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    TurnDiagnostics,
     apply_relaxation_action,
     build_candidate_inspection,
     find_candidate_by_key,
@@ -68,6 +82,11 @@ class WizardState:
     neighborhood_assessment: NeighborhoodAssessmentState = field(
         default_factory=NeighborhoodAssessmentState
     )
+    turn_diagnostics: TurnDiagnostics | None = None
+    error_diagnostics: ErrorDiagnostics | None = None
+    relaxation_error_diagnostics: ErrorDiagnostics | None = None
+    relaxation_diagnostics: RelaxationDiagnostics | None = None
+    assessment_diagnostics: AssessmentDiagnostics | None = None
 
 
 def _reconcile_inspection_state(
@@ -75,15 +94,19 @@ def _reconcile_inspection_state(
     *,
     next_criteria: SearchCriteria,
     next_result: SearchResult | None,
-) -> tuple[CandidateKey | None, NeighborhoodAssessmentState]:
+) -> tuple[CandidateKey | None, NeighborhoodAssessmentState, AssessmentDiagnostics | None]:
     """Keep selected candidate and neighborhood assessment consistent after criteria/result updates."""
     if state.selected_candidate_key is None or next_result is None:
-        return None, NeighborhoodAssessmentState()
+        return None, NeighborhoodAssessmentState(), None
     if find_candidate_by_key(next_result.candidates, state.selected_candidate_key) is None:
-        return None, NeighborhoodAssessmentState()
+        return None, NeighborhoodAssessmentState(), None
     if next_criteria != state.criteria:
-        return state.selected_candidate_key, NeighborhoodAssessmentState()
-    return state.selected_candidate_key, state.neighborhood_assessment
+        return state.selected_candidate_key, NeighborhoodAssessmentState(), None
+    return (
+        state.selected_candidate_key,
+        state.neighborhood_assessment,
+        state.assessment_diagnostics,
+    )
 
 
 class WizardController:
@@ -141,16 +164,26 @@ class WizardController:
         selected_key: CandidateKey | None,
     ) -> WizardState:
         """Select a ``Candidate`` for inspection or clear the current selection."""
+        clear_failed_err = (
+            state.assessment_diagnostics is not None
+            and state.assessment_diagnostics.error is not None
+        )
+        next_error_diag = None if clear_failed_err else state.error_diagnostics
+
         if selected_key is None:
             if (
                 state.selected_candidate_key is None
                 and state.neighborhood_assessment == NeighborhoodAssessmentState()
+                and state.assessment_diagnostics is None
+                and not clear_failed_err
             ):
                 return state
             return replace(
                 state,
                 selected_candidate_key=None,
                 neighborhood_assessment=NeighborhoodAssessmentState(),
+                assessment_diagnostics=None,
+                error_diagnostics=next_error_diag,
             )
 
         candidates = state.last_result.candidates if state.last_result is not None else ()
@@ -166,6 +199,8 @@ class WizardController:
             state,
             selected_candidate_key=selected_key,
             neighborhood_assessment=NeighborhoodAssessmentState(),
+            assessment_diagnostics=None,
+            error_diagnostics=next_error_diag,
         )
 
     def inspect_candidate(self, state: WizardState) -> CandidateInspection | None:
@@ -186,12 +221,14 @@ class WizardController:
         result: SearchResult,
         locked_actions: frozenset[RelaxationAction],
         last_user_text: str | None,
+        run_context: RunContext,
     ) -> tuple[RelaxationStatus, int | None]:
         job_id = self._relaxation_runner.start(
             criteria=criteria,
             original_result=result,
             locked_actions=locked_actions,
             last_user_text=last_user_text,
+            run_context=run_context,
         )
         if job_id is None:
             return RelaxationStatus.IDLE, None
@@ -213,6 +250,10 @@ class WizardController:
                 relaxation_job_id=None,
             )
 
+        poll_ctx = RunContext(
+            run_id=job_result.run_id or state.run_id,
+            step_number=job_result.step_number or state.step_number,
+        )
         if job_result.error is not None or job_result.attempt is None:
             return replace(
                 state,
@@ -220,6 +261,14 @@ class WizardController:
                 relaxation_job_id=None,
                 relaxation_error=job_result.error
                 or "Background relaxation could not produce additional candidates.",
+                relaxation_error_diagnostics=job_result.error_diagnostics,
+                relaxation_diagnostics=RelaxationDiagnostics(
+                    run_id=poll_ctx.run_id,
+                    step_number=poll_ctx.step_number,
+                    classifier_calls=job_result.classifier_calls,
+                    duration_ms=job_result.duration_ms,
+                    error=job_result.error_diagnostics,
+                ),
             )
 
         attempt = job_result.attempt
@@ -233,14 +282,15 @@ class WizardController:
         else:
             next_criteria = state.criteria
             next_result = state.last_result
-        next_selected_key, next_assessment = _reconcile_inspection_state(
+        next_selected_key, next_assessment, next_assess_diag = _reconcile_inspection_state(
             state,
             next_criteria=next_criteria,
             next_result=next_result,
         )
 
         try:
-            prompt = self._llm.generate_prompt(
+            prompt_res = call_llm_generate_prompt(
+                self._llm,
                 topic=None,
                 outcome=SearchOutcome.TOO_FEW,
                 criteria=next_criteria,
@@ -249,24 +299,58 @@ class WizardController:
                 relaxation=attempt,
             )
         except LLMError as exc:
+            err_diag = ErrorDiagnostics.from_exception(exc, run_context=poll_ctx)
+            failed_prompt_diag = (
+                replace(exc.diagnostics, error=err_diag)
+                if exc.diagnostics is not None
+                else LLMCallDiagnostics(
+                    operation="generate_prompt",
+                    model=getattr(self._llm, "model", type(self._llm).__name__),
+                    prompt_payload=None,
+                    raw_text=None,
+                    parsed_output=None,
+                    duration_ms=0.0,
+                    error=err_diag,
+                )
+            )
             return replace(
                 state,
                 relaxation_status=RelaxationStatus.FAILED,
                 relaxation_job_id=None,
                 relaxation_error=f"Could not summarize relaxation update: {exc}",
+                relaxation_error_diagnostics=err_diag,
+                relaxation_diagnostics=RelaxationDiagnostics(
+                    run_id=poll_ctx.run_id,
+                    step_number=poll_ctx.step_number,
+                    classifier_calls=attempt.classifier_calls,
+                    prompt_call=failed_prompt_diag,
+                    search_diagnostics=attempt.result.diagnostics,
+                    duration_ms=attempt.duration_ms,
+                    error=err_diag,
+                ),
             )
 
         return replace(
             state,
             criteria=next_criteria,
-            current_prompt=prompt,
+            current_prompt=prompt_res.value,
             last_result=next_result,
             relaxation_status=RelaxationStatus.READY,
             relaxation_job_id=None,
             pending_relaxation=attempt,
             relaxation_error=None,
+            relaxation_error_diagnostics=None,
+            relaxation_diagnostics=RelaxationDiagnostics(
+                run_id=poll_ctx.run_id,
+                step_number=poll_ctx.step_number,
+                classifier_calls=attempt.classifier_calls,
+                prompt_call=prompt_res.diagnostics,
+                search_diagnostics=attempt.result.diagnostics,
+                duration_ms=attempt.duration_ms,
+            ),
             selected_candidate_key=next_selected_key,
             neighborhood_assessment=next_assessment,
+            assessment_diagnostics=next_assess_diag,
         )
 
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
@@ -284,18 +368,25 @@ class WizardController:
         """
         cleaned = user_text.strip()
         if not cleaned:
-            return replace(state, error_message="Please enter a reply to continue.")
+            return replace(
+                state,
+                error_message="Please enter a reply to continue.",
+                error_diagnostics=None,
+            )
 
         if state.resolved_outcome is SearchOutcome.TOO_FEW:
             return self._handle_relaxation_reply(state, cleaned)
 
         self._relaxation_runner.cancel(state.relaxation_job_id)
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
 
-        update = self._llm.parse_constraints(
+        parse_res = call_llm_parse_constraints(
+            self._llm,
             cleaned,
             current_criteria=state.criteria,
             current_topic=state.current_topic,
         )
+        update = parse_res.value
         new_criteria = merge_criteria(state.criteria, update)
         populated = topics_populated_by(update, new_criteria)
         answered = set(state.answered_topics) | set(populated)
@@ -307,7 +398,8 @@ class WizardController:
             answered.add(state.current_topic)
 
         if not has_required_commute:
-            prompt = self._llm.generate_prompt(
+            prompt_res = call_llm_generate_prompt(
+                self._llm,
                 topic=QuestionTopic.COMMUTE,
                 outcome=None,
                 criteria=new_criteria,
@@ -318,7 +410,7 @@ class WizardController:
                 criteria=new_criteria,
                 answered_topics=frozenset(answered),
                 current_topic=QuestionTopic.COMMUTE,
-                current_prompt=prompt,
+                current_prompt=prompt_res.value,
                 step_number=state.step_number + 1,
                 last_result=state.last_result,
                 resolved_outcome=None,
@@ -326,11 +418,21 @@ class WizardController:
                 last_user_text=cleaned,
                 error_message=None,
                 locked_relaxations=state.locked_relaxations,
+                turn_diagnostics=TurnDiagnostics(
+                    run_id=state.run_id,
+                    step_number=state.step_number,
+                    llm_calls=(parse_res.diagnostics, prompt_res.diagnostics),
+                ),
             )
 
         try:
-            result = self._search_service.search(new_criteria)
+            result = run_search_with_context(
+                self._search_service,
+                new_criteria,
+                run_context=run_context,
+            )
         except DestinationNotFoundError as exc:
+            err_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
             non_commute_update = replace(update, commute_constraints=())
             preserved_criteria = merge_criteria(state.criteria, non_commute_update)
             preserved_answered = set(state.answered_topics) | set(
@@ -341,7 +443,7 @@ class WizardController:
                 if preserved_criteria.has_required_commute
                 else QuestionTopic.COMMUTE
             )
-            next_selected_key, next_assessment = _reconcile_inspection_state(
+            next_selected_key, next_assessment, next_assess_diag = _reconcile_inspection_state(
                 state,
                 next_criteria=preserved_criteria,
                 next_result=state.last_result,
@@ -360,27 +462,39 @@ class WizardController:
                 locked_relaxations=state.locked_relaxations,
                 selected_candidate_key=next_selected_key,
                 neighborhood_assessment=next_assessment,
+                turn_diagnostics=TurnDiagnostics(
+                    run_id=state.run_id,
+                    step_number=state.step_number,
+                    llm_calls=(parse_res.diagnostics,),
+                ),
+                error_diagnostics=err_diag,
+                assessment_diagnostics=next_assess_diag,
             )
 
         return self._finalize_search_turn(
             state=state,
+            run_context=run_context,
             new_criteria=new_criteria,
             answered=frozenset(answered),
             result=result,
             cleaned_user_text=cleaned,
             locked_relaxations=state.locked_relaxations,
             bg_excluded_actions=state.locked_relaxations,
+            initial_llm_calls=(parse_res.diagnostics,),
         )
 
     def _handle_relaxation_reply(self, state: WizardState, cleaned: str) -> WizardState:
         self._relaxation_runner.cancel(state.relaxation_job_id)
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
 
-        feedback = self._llm.parse_relaxation_reply(
+        feedback_res = call_llm_parse_relaxation_reply(
+            self._llm,
             cleaned,
             current_criteria=state.criteria,
             pending_relaxation=state.pending_relaxation,
             locked_actions=state.locked_relaxations,
         )
+        feedback = feedback_res.value
 
         locked = (set(state.locked_relaxations) | set(feedback.lock_actions)) - set(
             feedback.willing_actions
@@ -421,8 +535,13 @@ class WizardController:
             result = attempt.result
         else:
             try:
-                result = self._search_service.search(new_criteria)
+                result = run_search_with_context(
+                    self._search_service,
+                    new_criteria,
+                    run_context=run_context,
+                )
             except DestinationNotFoundError as exc:
+                err_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
                 return replace(
                     state,
                     relaxation_job_id=None,
@@ -431,41 +550,55 @@ class WizardController:
                     else RelaxationStatus.IDLE,
                     last_user_text=cleaned,
                     error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
+                    error_diagnostics=err_diag,
+                    turn_diagnostics=TurnDiagnostics(
+                        run_id=state.run_id,
+                        step_number=state.step_number,
+                        llm_calls=(feedback_res.diagnostics,),
+                    ),
                 )
 
         locked_frozen = frozenset(locked)
         bg_excluded = locked_frozen | frozenset(feedback.revert_actions)
         return self._finalize_search_turn(
             state=state,
+            run_context=run_context,
             new_criteria=new_criteria,
             answered=frozenset(answered),
             result=result,
             cleaned_user_text=cleaned,
             locked_relaxations=locked_frozen,
             bg_excluded_actions=bg_excluded,
+            initial_llm_calls=(feedback_res.diagnostics,),
         )
 
     def _finalize_search_turn(
         self,
         *,
         state: WizardState,
+        run_context: RunContext,
         new_criteria: SearchCriteria,
         answered: frozenset[QuestionTopic],
         result: SearchResult,
         cleaned_user_text: str,
         locked_relaxations: frozenset[RelaxationAction],
         bg_excluded_actions: frozenset[RelaxationAction],
+        initial_llm_calls: tuple[LLMCallDiagnostics, ...] = (),
     ) -> WizardState:
         unanswered = [topic for topic in NARROWING_TOPICS if topic not in answered]
         resolved = resolve_outcome(result.outcome, has_unanswered_topics=bool(unanswered))
+        classifier_calls: list[ClassifierCallDiagnostics] = []
 
         if resolved is SearchOutcome.TOO_MANY:
-            next_topic: QuestionTopic | None = self._classifier.choose_next_topic(
+            topic_res = call_classifier_topic(
+                self._classifier,
                 available_topics=unanswered,
                 criteria=new_criteria,
                 candidate_count=len(result.candidates),
                 last_user_text=cleaned_user_text,
             )
+            next_topic: QuestionTopic | None = topic_res.topic
+            classifier_calls.append(topic_res.diagnostics)
             relax_status = RelaxationStatus.IDLE
             relax_job_id: int | None = None
         elif resolved is SearchOutcome.TOO_FEW:
@@ -475,13 +608,15 @@ class WizardController:
                 result=result,
                 locked_actions=bg_excluded_actions,
                 last_user_text=cleaned_user_text,
+                run_context=run_context,
             )
         else:
             next_topic = None
             relax_status = RelaxationStatus.IDLE
             relax_job_id = None
 
-        prompt = self._llm.generate_prompt(
+        prompt_res = call_llm_generate_prompt(
+            self._llm,
             topic=next_topic,
             outcome=resolved,
             criteria=new_criteria,
@@ -493,7 +628,7 @@ class WizardController:
             criteria=new_criteria,
             answered_topics=answered,
             current_topic=next_topic,
-            current_prompt=prompt,
+            current_prompt=prompt_res.value,
             step_number=state.step_number + 1,
             last_result=result,
             resolved_outcome=resolved,
@@ -505,4 +640,11 @@ class WizardController:
             relaxation_job_id=relax_job_id,
             pending_relaxation=None,
             relaxation_error=None,
+            turn_diagnostics=TurnDiagnostics(
+                run_id=run_context.run_id,
+                step_number=run_context.step_number,
+                llm_calls=(*initial_llm_calls, prompt_res.diagnostics),
+                classifier_calls=tuple(classifier_calls),
+                search_diagnostics=result.diagnostics,
+            ),
         )

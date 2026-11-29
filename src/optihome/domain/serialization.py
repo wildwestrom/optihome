@@ -8,6 +8,24 @@ from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any, overload
 
+from optihome.domain.diagnostics import (
+    AssessmentDiagnostics,
+    ClassificationChoiceDiagnostics,
+    ClassifierCallDiagnostics,
+    DroppedFieldDiagnostic,
+    ErrorDiagnostics,
+    FilterCascadeCounts,
+    FilterDimensionCounts,
+    GeocodeDiagnostics,
+    GeoJsonSummary,
+    IsochroneDiagnostics,
+    LLMCallDiagnostics,
+    RelaxationDiagnostics,
+    RunContext,
+    SearchDiagnostics,
+    TransactionFunnel,
+    TurnDiagnostics,
+)
 from optihome.domain.inspection import precision_caveat
 from optihome.domain.models import (
     Budget,
@@ -127,26 +145,275 @@ def _serialize_relaxation_attempt(attempt: RelaxationAttempt) -> dict[str, Any]:
     }
 
 
+def _serialize_run_context(ctx: RunContext) -> dict[str, Any]:
+    return {
+        "run_id": ctx.run_id,
+        "step_number": int(ctx.step_number),
+    }
+
+
+def _serialize_error_diagnostics(err: ErrorDiagnostics) -> dict[str, Any]:
+    return {
+        "error_type": err.error_type,
+        "error_module": err.error_module,
+        "message": err.message,
+        "traceback": err.traceback,
+        "cause_type": err.cause_type,
+        "cause_message": err.cause_message,
+        "run_id": err.run_id,
+        "step_number": err.step_number,
+    }
+
+
+def _serialize_geojson_summary(summary: GeoJsonSummary) -> dict[str, Any]:
+    bbox = (
+        [_finite_float(coord, ndigits=6) for coord in summary.bbox]
+        if summary.bbox is not None
+        else None
+    )
+    return {
+        "geometry_type": summary.geometry_type,
+        "polygon_count": int(summary.polygon_count),
+        "ring_count": int(summary.ring_count),
+        "vertex_count": int(summary.vertex_count),
+        "bbox": bbox,
+    }
+
+
+def _serialize_filter_dimension_counts(counts: FilterDimensionCounts) -> dict[str, Any]:
+    return {
+        "housing_type": int(counts.housing_type),
+        "deal": int(counts.deal),
+        "budget": int(counts.budget),
+        "floor_space": int(counts.floor_space),
+    }
+
+
+def _serialize_filter_cascade_counts(cascade: FilterCascadeCounts) -> dict[str, Any]:
+    return {
+        "input_count": int(cascade.input_count),
+        "after_housing_type": int(cascade.after_housing_type),
+        "after_deal": int(cascade.after_deal),
+        "after_budget": int(cascade.after_budget),
+        "after_floor_space": int(cascade.after_floor_space),
+        "dropped": _serialize_filter_dimension_counts(cascade.dropped),
+    }
+
+
+def _serialize_transaction_funnel(funnel: TransactionFunnel) -> dict[str, Any]:
+    return {
+        "raw_record_count": int(funnel.raw_record_count),
+        "excluded_precision_none": int(funnel.excluded_precision_none),
+        "geocoded_count": int(funnel.geocoded_count),
+        "sequential_cascade": _serialize_filter_cascade_counts(funnel.sequential_cascade),
+        "independent_failures": _serialize_filter_dimension_counts(funnel.independent_failures),
+        "surviving_transaction_count": int(funnel.surviving_transaction_count),
+        "candidate_count": int(funnel.candidate_count),
+    }
+
+
+def _serialize_dropped_field(dropped: DroppedFieldDiagnostic) -> dict[str, Any]:
+    return {
+        "field": dropped.field,
+        "raw_value": serialize_domain(dropped.raw_value),
+        "reason": dropped.reason,
+    }
+
+
+def _serialize_llm_call_diagnostics(call: LLMCallDiagnostics) -> dict[str, Any]:
+    return {
+        "operation": call.operation,
+        "model": call.model,
+        "prompt_payload": serialize_domain(call.prompt_payload),
+        "raw_text": call.raw_text,
+        "parsed_output": serialize_domain(call.parsed_output),
+        "dropped_fields": [_serialize_dropped_field(item) for item in call.dropped_fields],
+        "duration_ms": _finite_float(call.duration_ms, ndigits=3),
+        "error": _serialize_error_diagnostics(call.error) if call.error is not None else None,
+    }
+
+
+def _serialize_classification_choice(choice: ClassificationChoiceDiagnostics) -> dict[str, Any]:
+    return {
+        "question": choice.question,
+        "choice": choice.choice,
+        "confidence": _optional_finite_float(choice.confidence),
+        "probabilities": {
+            key: _finite_float(prob) for key, prob in sorted(choice.probabilities.items())
+        },
+    }
+
+
+def _serialize_classifier_call_diagnostics(call: ClassifierCallDiagnostics) -> dict[str, Any]:
+    return {
+        "operation": call.operation,
+        "model": call.model,
+        "input_summary": serialize_domain(call.input_summary),
+        "choices": {
+            key: _serialize_classification_choice(choice)
+            for key, choice in sorted(call.choices.items())
+        },
+        "duration_ms": _finite_float(call.duration_ms, ndigits=3),
+        "error": _serialize_error_diagnostics(call.error) if call.error is not None else None,
+    }
+
+
+def _serialize_geocode_diagnostics(diag: GeocodeDiagnostics) -> dict[str, Any]:
+    return {
+        "query": diag.query,
+        "provider": diag.provider,
+        "provider_role": diag.provider_role,
+        "cache_hit": bool(diag.cache_hit),
+        "found": bool(diag.found),
+        "lat": _finite_float(diag.lat, ndigits=6) if diag.lat is not None else None,
+        "lon": _finite_float(diag.lon, ndigits=6) if diag.lon is not None else None,
+        "duration_ms": _finite_float(diag.duration_ms, ndigits=3),
+        "attempted_providers": list(diag.attempted_providers),
+    }
+
+
+def _serialize_isochrone_diagnostics(diag: IsochroneDiagnostics) -> dict[str, Any]:
+    return {
+        "destination_label": diag.destination_label,
+        "destination_query": diag.destination_query,
+        "max_travel_minutes": int(diag.max_travel_minutes),
+        "transport_mode": serialize_domain(diag.transport_mode),
+        "cache_hit": bool(diag.cache_hit),
+        "geometry_summary": (
+            _serialize_geojson_summary(diag.geometry_summary)
+            if diag.geometry_summary is not None
+            else None
+        ),
+        "duration_ms": _finite_float(diag.duration_ms, ndigits=3),
+    }
+
+
+def _serialize_search_diagnostics(diag: SearchDiagnostics) -> dict[str, Any]:
+    return {
+        "run_id": diag.run_id,
+        "step_number": diag.step_number,
+        "geocodes": [_serialize_geocode_diagnostics(g) for g in diag.geocodes],
+        "isochrones": [_serialize_isochrone_diagnostics(i) for i in diag.isochrones],
+        "intersection_summary": (
+            _serialize_geojson_summary(diag.intersection_summary)
+            if diag.intersection_summary is not None
+            else None
+        ),
+        "filter_funnel": _serialize_transaction_funnel(diag.filter_funnel),
+        "outcome": serialize_domain(diag.outcome),
+        "candidate_count": int(diag.candidate_count),
+        "duration_ms": _finite_float(diag.duration_ms, ndigits=3),
+    }
+
+
+def _serialize_assessment_diagnostics(diag: AssessmentDiagnostics) -> dict[str, Any]:
+    return {
+        "cache_hit": bool(diag.cache_hit),
+        "outcome": serialize_domain(diag.outcome),
+        "model": diag.model,
+        "raw_text": diag.raw_text,
+        "dropped_fields": [_serialize_dropped_field(item) for item in diag.dropped_fields],
+        "duration_ms": _finite_float(diag.duration_ms, ndigits=3),
+        "error": _serialize_error_diagnostics(diag.error) if diag.error is not None else None,
+        "run_id": diag.run_id,
+        "step_number": diag.step_number,
+    }
+
+
+def _serialize_relaxation_diagnostics(diag: RelaxationDiagnostics) -> dict[str, Any]:
+    return {
+        "run_id": diag.run_id,
+        "step_number": diag.step_number,
+        "classifier_calls": [
+            _serialize_classifier_call_diagnostics(c) for c in diag.classifier_calls
+        ],
+        "prompt_call": (
+            _serialize_llm_call_diagnostics(diag.prompt_call)
+            if diag.prompt_call is not None
+            else None
+        ),
+        "search_diagnostics": (
+            _serialize_search_diagnostics(diag.search_diagnostics)
+            if diag.search_diagnostics is not None
+            else None
+        ),
+        "duration_ms": (
+            _finite_float(diag.duration_ms, ndigits=3)
+            if diag.duration_ms is not None
+            else None
+        ),
+        "error": _serialize_error_diagnostics(diag.error) if diag.error is not None else None,
+    }
+
+
+def _serialize_turn_diagnostics(diag: TurnDiagnostics) -> dict[str, Any]:
+    return {
+        "run_id": diag.run_id,
+        "step_number": int(diag.step_number),
+        "llm_calls": [_serialize_llm_call_diagnostics(c) for c in diag.llm_calls],
+        "classifier_calls": [
+            _serialize_classifier_call_diagnostics(c) for c in diag.classifier_calls
+        ],
+        "search_diagnostics": (
+            _serialize_search_diagnostics(diag.search_diagnostics)
+            if diag.search_diagnostics is not None
+            else None
+        ),
+    }
+
+
 _DomainSerializer = Callable[[Any], dict[str, Any]]
 _SERIALIZERS: dict[type[Any], _DomainSerializer] = {
+    AssessmentDiagnostics: _serialize_assessment_diagnostics,
     Budget: _serialize_budget,
     Candidate: _serialize_candidate,
+    ClassificationChoiceDiagnostics: _serialize_classification_choice,
+    ClassifierCallDiagnostics: _serialize_classifier_call_diagnostics,
     CommuteConstraint: _serialize_commute_constraint,
+    DroppedFieldDiagnostic: _serialize_dropped_field,
+    ErrorDiagnostics: _serialize_error_diagnostics,
+    FilterCascadeCounts: _serialize_filter_cascade_counts,
+    FilterDimensionCounts: _serialize_filter_dimension_counts,
+    GeoJsonSummary: _serialize_geojson_summary,
     GeoPoint: _serialize_geo_point,
+    GeocodeDiagnostics: _serialize_geocode_diagnostics,
+    IsochroneDiagnostics: _serialize_isochrone_diagnostics,
+    LLMCallDiagnostics: _serialize_llm_call_diagnostics,
     RelaxationAttempt: _serialize_relaxation_attempt,
+    RelaxationDiagnostics: _serialize_relaxation_diagnostics,
+    RunContext: _serialize_run_context,
     SearchCriteria: _serialize_search_criteria,
+    SearchDiagnostics: _serialize_search_diagnostics,
+    TransactionFunnel: _serialize_transaction_funnel,
+    TurnDiagnostics: _serialize_turn_diagnostics,
 }
 
 
 @overload
 def serialize_domain(
     value: (
-        Budget
+        AssessmentDiagnostics
+        | Budget
         | Candidate
+        | ClassificationChoiceDiagnostics
+        | ClassifierCallDiagnostics
         | CommuteConstraint
+        | DroppedFieldDiagnostic
+        | ErrorDiagnostics
+        | FilterCascadeCounts
+        | FilterDimensionCounts
+        | GeoJsonSummary
         | GeoPoint
+        | GeocodeDiagnostics
+        | IsochroneDiagnostics
+        | LLMCallDiagnostics
         | RelaxationAttempt
+        | RelaxationDiagnostics
+        | RunContext
         | SearchCriteria
+        | SearchDiagnostics
+        | TransactionFunnel
+        | TurnDiagnostics
     ),
 ) -> dict[str, Any]: ...
 

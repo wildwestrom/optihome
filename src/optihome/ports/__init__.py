@@ -1,25 +1,60 @@
 """Port interfaces (hexagonal boundaries) for external services and persistence."""
 
-from optihome.ports.classifier import ClassificationError, Classifier
-from optihome.ports.geocoder import Geocoder, GeocodingError
-from optihome.ports.housing import HousingRepository
-from optihome.ports.isochrone import IsochroneError, IsochroneProvider
-from optihome.ports.llm import LLMClient, LLMError
+from optihome.ports.classifier import (
+    ClassificationError,
+    Classifier,
+    DiagnosticClassifier,
+    RelaxationClassificationResult,
+    TopicClassificationResult,
+)
+from optihome.ports.geocoder import (
+    DiagnosticGeocoder,
+    GeocodeLookupResult,
+    Geocoder,
+    GeocodingError,
+)
+from optihome.ports.housing import (
+    DiagnosticHousingRepository,
+    HousingQueryResult,
+    HousingRepository,
+)
+from optihome.ports.isochrone import (
+    DiagnosticIsochroneProvider,
+    IsochroneError,
+    IsochroneLookupResult,
+    IsochroneProvider,
+)
+from optihome.ports.llm import DiagnosticLLMClient, LLMCallResult, LLMClient, LLMError
 from optihome.ports.neighborhood import (
+    DiagnosticNeighborhoodAssessor,
     NeighborhoodAssessmentError,
+    NeighborhoodAssessmentResult,
     NeighborhoodAssessor,
 )
 
 __all__ = [
     "ClassificationError",
     "Classifier",
+    "DiagnosticClassifier",
+    "DiagnosticGeocoder",
+    "DiagnosticHousingRepository",
+    "DiagnosticIsochroneProvider",
+    "DiagnosticLLMClient",
+    "DiagnosticNeighborhoodAssessor",
+    "GeocodeLookupResult",
     "Geocoder",
     "GeocodingError",
+    "HousingQueryResult",
     "HousingRepository",
     "IsochroneError",
+    "IsochroneLookupResult",
     "IsochroneProvider",
+    "LLMCallResult",
     "LLMClient",
     "LLMError",
     "NeighborhoodAssessmentError",
+    "NeighborhoodAssessmentResult",
     "NeighborhoodAssessor",
+    "RelaxationClassificationResult",
+    "TopicClassificationResult",
 ]
