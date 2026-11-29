@@ -244,6 +244,17 @@ def classify_outcome(
     return SearchOutcome.TOO_MANY
 
 
+def resolve_outcome(outcome: SearchOutcome, has_unanswered_topics: bool) -> SearchOutcome:
+    """Resolve a numeric search outcome against whether unanswered narrowing topics remain.
+
+    Mirrors ``Spec.Outcome.resolveOutcome``: ``TOO_MANY`` falls back to ``TARGET_REACHED``
+    once no unanswered topics remain.
+    """
+    if outcome is SearchOutcome.TOO_MANY and not has_unanswered_topics:
+        return SearchOutcome.TARGET_REACHED
+    return outcome
+
+
 @dataclass(frozen=True, slots=True)
 class CommuteConstraint:
     """A commute requirement to a destination within a maximum travel time."""
@@ -281,6 +292,11 @@ class SearchCriteria:
     housing_types: tuple[HousingType, ...] | None = None
     deals: tuple[Deal, ...] | None = None
     min_floor_space: float | None = None
+
+    @property
+    def has_required_commute(self) -> bool:
+        """Return whether at least one required ``CommuteConstraint`` is present."""
+        return any(c.priority is Priority.REQUIRED for c in self.commute_constraints)
 
 
 @dataclass(frozen=True, slots=True)

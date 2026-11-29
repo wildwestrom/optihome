@@ -4,10 +4,10 @@
 
 **Blocked by:** 05 (Single-POI Commute & Budget Search Rendered on the Map)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The UI presents a guided wizard step card alongside the persistent map rather than a scrolling chat transcript, accepting open-ended text input.
-- [ ] A single free-text user reply that mentions multiple constraints (e.g., workplace, budget, deal type, and floor space) populates all mentioned fields in one turn via `LLMClient` (Gemini Flash).
-- [ ] When `SearchOutcome` is `tooMany` and unanswered topics remain, `Classifier` (TypeSafe SDK / Jev) chooses the next question topic and Gemini Flash generates the focused wizard prompt for it.
-- [ ] When `SearchOutcome` is `tooMany` and all topics are exhausted, `resolveOutcome` transitions to `targetReached` and displays the ranked results while keeping all points visible on the map.
-- [ ] The map and active constraints update live after every wizard step, with automated tests covering the turn state machine using mocked `LLMClient` and `Classifier` implementations.
+- [x] The UI presents a guided wizard step card alongside the persistent map rather than a scrolling chat transcript, accepting open-ended text input.
+- [x] A single free-text user reply that mentions multiple constraints (e.g., workplace, budget, deal type, and floor space) populates all mentioned fields in one turn via `LLMClient` (Gemini Flash).
+- [x] When `SearchOutcome` is `tooMany` and unanswered topics remain, `Classifier` (TypeSafe SDK / Jev) chooses the next question topic and Gemini Flash generates the focused wizard prompt for it.
+- [x] When `SearchOutcome` is `tooMany` and all topics are exhausted, `resolveOutcome` transitions to `targetReached` and displays the ranked results while keeping all points visible on the map.
+- [x] The map and active constraints update live after every wizard step, with automated tests covering the turn state machine using mocked `LLMClient` and `Classifier` implementations.

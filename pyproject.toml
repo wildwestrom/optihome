@@ -6,9 +6,11 @@ requires-python = ">=3.11"
 dependencies = [
     "data-layer",
     "folium>=0.19",
+    "google-genai>=3.6.1",
     "shapely>=2.0",
     "streamlit>=1.41",
     "streamlit-folium>=0.24",
+    "typesafe-sdk>=0.7.6",
 ]
 
 [dependency-groups]

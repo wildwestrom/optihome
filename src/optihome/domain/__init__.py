@@ -19,20 +19,31 @@ from optihome.domain.models import (
     Transaction,
     TransportMode,
     classify_outcome,
+    resolve_outcome,
+)
+from optihome.domain.wizard import (
+    NARROWING_TOPICS,
+    ConstraintUpdate,
+    QuestionTopic,
+    merge_criteria,
+    topics_populated_by,
 )
 
 __all__ = [
     "MAX_CANDIDATES",
     "MIN_CANDIDATES",
+    "NARROWING_TOPICS",
     "Budget",
     "Candidate",
     "CommuteConstraint",
+    "ConstraintUpdate",
     "Deal",
     "GeoPoint",
     "GeocodedLocation",
     "HousingType",
     "Precision",
     "Priority",
+    "QuestionTopic",
     "ResolvedCommuteConstraint",
     "SearchCriteria",
     "SearchOutcome",
@@ -40,4 +51,7 @@ __all__ = [
     "Transaction",
     "TransportMode",
     "classify_outcome",
+    "merge_criteria",
+    "resolve_outcome",
+    "topics_populated_by",
 ]

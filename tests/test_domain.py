@@ -9,12 +9,21 @@ from optihome.domain import (
     MIN_CANDIDATES,
     Budget,
     Candidate,
+    CommuteConstraint,
+    ConstraintUpdate,
     Deal,
     HousingType,
     Precision,
+    Priority,
+    QuestionTopic,
+    SearchCriteria,
     SearchOutcome,
     Transaction,
+    TransportMode,
     classify_outcome,
+    merge_criteria,
+    resolve_outcome,
+    topics_populated_by,
 )
 
 
@@ -166,3 +175,96 @@ def test_classify_outcome() -> None:
     assert classify_outcome(3) is SearchOutcome.TARGET_REACHED
     assert classify_outcome(10) is SearchOutcome.TARGET_REACHED
     assert classify_outcome(11) is SearchOutcome.TOO_MANY
+
+
+def test_resolve_outcome_matches_lean_spec() -> None:
+    # resolveOutcome_tooMany_exhausted_is_targetReached
+    assert resolve_outcome(SearchOutcome.TOO_MANY, False) is SearchOutcome.TARGET_REACHED
+
+    # resolveOutcome_withUnansweredTopics_unchanged
+    for outcome in SearchOutcome:
+        assert resolve_outcome(outcome, True) is outcome
+
+    # resolveOutcome_neverTooMany_whenExhausted
+    assert resolve_outcome(SearchOutcome.TOO_FEW, False) is SearchOutcome.TOO_FEW
+    assert resolve_outcome(SearchOutcome.TARGET_REACHED, False) is SearchOutcome.TARGET_REACHED
+
+
+def test_merge_criteria_and_topics_populated_in_single_update() -> None:
+    base = SearchCriteria(commute_constraints=(), budget=Budget())
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+        transport_mode=TransportMode.PUBLIC_TRANSPORT,
+    )
+    update = ConstraintUpdate(
+        commute_constraints=(work,),
+        budget_max_deposit=50_000,
+        deals=(Deal.JEONSE,),
+        housing_types=(HousingType.APARTMENT,),
+        min_floor_space=59.0,
+    )
+
+    merged = merge_criteria(base, update)
+    assert merged.commute_constraints == (work,)
+    assert merged.budget == Budget(max_sale=None, max_deposit=50_000, max_monthly_rent=None)
+    assert merged.deals == (Deal.JEONSE,)
+    assert merged.housing_types == (HousingType.APARTMENT,)
+    assert merged.min_floor_space == 59.0
+
+    populated = topics_populated_by(update, merged)
+    assert populated == frozenset(
+        {
+            QuestionTopic.COMMUTE,
+            QuestionTopic.BUDGET,
+            QuestionTopic.DEAL,
+            QuestionTopic.HOUSING_TYPE,
+            QuestionTopic.FLOOR_SPACE,
+        }
+    )
+
+
+def test_merge_criteria_updates_existing_commute_and_supports_clearing() -> None:
+    work_30 = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    current = SearchCriteria(
+        commute_constraints=(work_30,),
+        budget=Budget(max_deposit=30_000, max_monthly_rent=100),
+        housing_types=(HousingType.APARTMENT,),
+        deals=(Deal.WOLSE,),
+        min_floor_space=50.0,
+    )
+    work_45 = CommuteConstraint(
+        label="work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=45,
+        priority=Priority.REQUIRED,
+    )
+    gym = CommuteConstraint(
+        label="Gym",
+        destination_query="서울특별시 송파구 올림픽로 300",
+        max_travel_minutes=20,
+        priority=Priority.PREFERRED,
+    )
+    update = ConstraintUpdate(
+        commute_constraints=(work_45, gym),
+        budget_max_deposit=40_000,
+        clear_housing_types=True,
+        clear_min_floor_space=True,
+    )
+
+    merged = merge_criteria(current, update)
+    assert len(merged.commute_constraints) == 2
+    assert merged.commute_constraints[0].max_travel_minutes == 45
+    assert merged.commute_constraints[1] == gym
+    assert merged.budget == Budget(max_sale=None, max_deposit=40_000, max_monthly_rent=100)
+    assert merged.housing_types is None
+    assert merged.deals == (Deal.WOLSE,)
+    assert merged.min_floor_space is None
+    assert QuestionTopic.EXTRA_COMMUTE in topics_populated_by(update, merged)

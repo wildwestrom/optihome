@@ -1,20 +1,31 @@
-"""Starter wizard form capturing multi-POI commute constraints, budget, and housing filters."""
+"""Focused single-step adaptive guided wizard UI components."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import streamlit as st
 
+from optihome.app.wizard import WizardState
 from optihome.domain import (
-    Budget,
-    CommuteConstraint,
+    MAX_CANDIDATES,
+    Candidate,
     Deal,
     HousingType,
-    Priority,
+    QuestionTopic,
     SearchCriteria,
-    TransportMode,
+    SearchOutcome,
+    SearchResult,
 )
 
-MAX_COMMUTE_CONSTRAINTS: int = 5
+_TOPIC_TITLES: dict[QuestionTopic, str] = {
+    QuestionTopic.COMMUTE: "Commute Destination",
+    QuestionTopic.BUDGET: "Budget Limits",
+    QuestionTopic.DEAL: "Deal Type",
+    QuestionTopic.HOUSING_TYPE: "Housing Type",
+    QuestionTopic.FLOOR_SPACE: "Minimum Floor Space",
+    QuestionTopic.EXTRA_COMMUTE: "Additional Destinations",
+}
 
 _HOUSING_LABELS: dict[HousingType, str] = {
     HousingType.APARTMENT: "Apartment (아파트)",
@@ -29,148 +40,146 @@ _DEAL_LABELS: dict[Deal, str] = {
     Deal.WOLSE: "Wolse (월세)",
 }
 
-_TRANSPORT_LABELS: dict[TransportMode, str] = {
-    TransportMode.PUBLIC_TRANSPORT: "Public Transport",
-    TransportMode.DRIVING: "Driving",
-    TransportMode.WALKING: "Walking",
-    TransportMode.CYCLING: "Cycling",
-}
 
-_PRIORITY_LABELS: dict[Priority, str] = {
-    Priority.REQUIRED: "Required (must be reachable)",
-    Priority.PREFERRED: "Preferred (ranking only)",
-}
+@dataclass(frozen=True, slots=True)
+class WizardAction:
+    """User action emitted by the guided wizard step card."""
+
+    submitted_text: str | None = None
+    reset_clicked: bool = False
 
 
-def _optional_positive_int(value: int) -> int | None:
-    return value if value > 0 else None
+def _step_heading(state: WizardState) -> str:
+    if state.resolved_outcome is SearchOutcome.TARGET_REACHED:
+        return f"Step {state.step_number} · Results Ready"
+    if state.resolved_outcome is SearchOutcome.TOO_FEW:
+        return f"Step {state.step_number} · Sparse Results"
+    if state.current_topic is not None:
+        return f"Step {state.step_number} · {_TOPIC_TITLES[state.current_topic]}"
+    return f"Step {state.step_number}"
 
 
-def render_starter_wizard() -> SearchCriteria | None:
-    """Render the multi-POI search form in the sidebar and return ``SearchCriteria`` on submit."""
-    with st.sidebar:
-        st.header("Commute & Budget Search")
+def _format_candidate_price(candidate: Candidate) -> str:
+    if candidate.deal is Deal.WOLSE:
+        return (
+            f"{candidate.latest_amount_manwon:,}만원 / "
+            f"월 {candidate.latest_monthly_rent_manwon:,}만원"
+        )
+    return f"{candidate.latest_amount_manwon:,}만원"
 
-        count = int(st.session_state.setdefault("commute_constraint_count", 1))
-        add_col, remove_col = st.columns(2)
-        if add_col.button(
-            "+ Add destination",
-            disabled=count >= MAX_COMMUTE_CONSTRAINTS,
-            use_container_width=True,
-        ):
-            st.session_state["commute_constraint_count"] = min(count + 1, MAX_COMMUTE_CONSTRAINTS)
-            count = int(st.session_state["commute_constraint_count"])
-        if remove_col.button(
-            "- Remove last",
-            disabled=count <= 1,
-            use_container_width=True,
-        ):
-            st.session_state["commute_constraint_count"] = max(count - 1, 1)
-            count = int(st.session_state["commute_constraint_count"])
 
-        with st.form("multi_poi_search_form"):
-            draft_constraints: list[CommuteConstraint] = []
-            for idx in range(count):
-                st.subheader(f"Commute #{idx + 1}")
-                default_label = "Work" if idx == 0 else f"Destination {idx + 1}"
-                label = st.text_input(
-                    "Label",
-                    value=default_label,
-                    key=f"commute_label_{idx}",
-                )
-                destination = st.text_input(
-                    "Destination address",
-                    placeholder="e.g. 서울특별시 강남구 테헤란로 152",
-                    help="Enter a road or jibun address geocodable by Naver Maps.",
-                    key=f"commute_dest_{idx}",
-                )
-                priority = st.selectbox(
-                    "Priority",
-                    options=list(Priority),
-                    index=0 if idx == 0 else 1,
-                    format_func=lambda p: _PRIORITY_LABELS[p],
-                    key=f"commute_priority_{idx}",
-                )
-                max_travel_minutes = st.slider(
-                    "Max commute time (minutes)",
-                    min_value=5,
-                    max_value=90,
-                    value=30,
-                    step=5,
-                    key=f"commute_minutes_{idx}",
-                )
-                transport_mode = st.selectbox(
-                    "Transport mode",
-                    options=list(TransportMode),
-                    format_func=lambda m: _TRANSPORT_LABELS[m],
-                    key=f"commute_mode_{idx}",
-                )
-                query = destination.strip()
-                draft_constraints.append(
-                    CommuteConstraint(
-                        label=label.strip() or query,
-                        destination_query=query,
-                        max_travel_minutes=int(max_travel_minutes),
-                        priority=priority or Priority.REQUIRED,
-                        transport_mode=transport_mode or TransportMode.PUBLIC_TRANSPORT,
-                    )
-                )
+def render_wizard_card(state: WizardState) -> WizardAction:
+    """Render the single-step guided wizard card with open-ended text input."""
+    with st.container(border=True):
+        st.caption(_step_heading(state))
+        st.markdown(state.current_prompt)
 
-            st.subheader("Budget caps (만원, 0 = no limit)")
-            max_sale = st.number_input(
-                "Max sale price (매매)",
-                min_value=0,
-                value=0,
-                step=5_000,
+        if state.error_message:
+            st.error(state.error_message)
+
+        button_label = (
+            "Update search"
+            if state.resolved_outcome in (SearchOutcome.TARGET_REACHED, SearchOutcome.TOO_FEW)
+            else "Continue"
+        )
+        with st.form("wizard_step_form", clear_on_submit=True):
+            reply = st.text_area(
+                "Your reply",
+                placeholder=(
+                    "e.g. I work at 서울특별시 강남구 테헤란로 152 within 30 minutes, "
+                    "jeonse apartment under 5억, at least 59m²"
+                ),
+                height=96,
+                label_visibility="collapsed",
             )
-            max_deposit = st.number_input(
-                "Max deposit (전세 / 월세 보증금)",
-                min_value=0,
-                value=30_000,
-                step=5_000,
-            )
-            max_monthly_rent = st.number_input(
-                "Max monthly rent (월세)",
-                min_value=0,
-                value=100,
-                step=10,
+            submitted = st.form_submit_button(
+                button_label,
+                type="primary",
+                use_container_width=True,
             )
 
-            st.subheader("Optional housing filters")
-            selected_housing = st.multiselect(
-                "Housing types (leave blank for all)",
-                options=list(HousingType),
-                format_func=lambda ht: _HOUSING_LABELS[ht],
-            )
-            selected_deals = st.multiselect(
-                "Deal types (leave blank for all)",
-                options=list(Deal),
-                format_func=lambda d: _DEAL_LABELS[d],
-            )
-            use_min_floor_space = st.checkbox("Set minimum floor space (m²)", value=False)
-            min_floor_space_val = st.number_input(
-                "Min floor space (m²)",
-                min_value=0.0,
-                value=33.0,
-                step=5.0,
-                disabled=not use_min_floor_space,
-            )
+        reset_clicked = st.button("Start over", use_container_width=True)
 
-            submitted = st.form_submit_button("Search", type="primary", use_container_width=True)
-
-    if not submitted:
-        return None
-
-    constraints = [c for c in draft_constraints if c.destination_query]
-
-    return SearchCriteria(
-        commute_constraints=tuple(constraints),
-        budget=Budget(
-            max_sale=_optional_positive_int(int(max_sale)),
-            max_deposit=_optional_positive_int(int(max_deposit)),
-            max_monthly_rent=_optional_positive_int(int(max_monthly_rent)),
-        ),
-        housing_types=tuple(selected_housing) if selected_housing else None,
-        deals=tuple(selected_deals) if selected_deals else None,
-        min_floor_space=float(min_floor_space_val) if use_min_floor_space else None,
+    return WizardAction(
+        submitted_text=reply if submitted else None,
+        reset_clicked=reset_clicked,
     )
+
+
+def render_active_constraints(criteria: SearchCriteria) -> None:
+    """Render a live summary card of all currently active search constraints."""
+    with st.container(border=True):
+        st.subheader("Active Constraints")
+
+        if criteria.commute_constraints:
+            commute_lines = [
+                f"- **[{c.priority.value.title()}] {c.label}**: {c.destination_query} "
+                f"({c.max_travel_minutes}m, {c.transport_mode.value.replace('_', ' ')})"
+                for c in criteria.commute_constraints
+            ]
+            st.markdown("**Commute**\n" + "\n".join(commute_lines))
+        else:
+            st.markdown("**Commute:** _Not set yet_")
+
+        budget_parts: list[str] = []
+        if criteria.budget.max_sale is not None:
+            budget_parts.append(f"Sale ≤ {criteria.budget.max_sale:,}만원")
+        if criteria.budget.max_deposit is not None:
+            budget_parts.append(f"Deposit ≤ {criteria.budget.max_deposit:,}만원")
+        if criteria.budget.max_monthly_rent is not None:
+            budget_parts.append(f"Monthly rent ≤ {criteria.budget.max_monthly_rent:,}만원")
+        budget_text = " · ".join(budget_parts) if budget_parts else "_No limit_"
+        st.markdown(f"**Budget:** {budget_text}")
+
+        deals_text = (
+            ", ".join(_DEAL_LABELS[d] for d in criteria.deals)
+            if criteria.deals is not None
+            else "_Any_"
+        )
+        housing_text = (
+            ", ".join(_HOUSING_LABELS[h] for h in criteria.housing_types)
+            if criteria.housing_types is not None
+            else "_Any_"
+        )
+        floor_text = (
+            f"≥ {criteria.min_floor_space:.1f} m²"
+            if criteria.min_floor_space is not None
+            else "_Any_"
+        )
+        st.markdown(
+            f"**Deal:** {deals_text}  \n"
+            f"**Housing:** {housing_text}  \n"
+            f"**Floor space:** {floor_text}"
+        )
+
+
+def render_ranked_results(
+    result: SearchResult,
+    *,
+    max_display: int = MAX_CANDIDATES,
+) -> None:
+    """Render ranked candidate listings once ``SearchOutcome.TARGET_REACHED`` is reached."""
+    with st.container(border=True):
+        st.subheader("Ranked Candidates")
+        total = len(result.candidates)
+        if total > max_display:
+            st.caption(
+                f"Showing top {max_display} ranked candidates out of {total:,} "
+                f"(all {total:,} shown on map)."
+            )
+        else:
+            st.caption(f"Showing all {total:,} ranked candidates.")
+
+        for rank, cand in enumerate(result.candidates[:max_display], start=1):
+            name = cand.building_name or cand.address or f"Location #{cand.location_id}"
+            area = f"{cand.latest_floor_space:.1f} m²" if cand.latest_floor_space else "N/A"
+            preferred_suffix = (
+                f" · Preferred: {', '.join(cand.matched_preferred)}"
+                if cand.matched_preferred
+                else ""
+            )
+            st.markdown(
+                f"**{rank}. {name}**  \n"
+                f"{cand.address} · {cand.housing_type.value} · {cand.deal.value}  \n"
+                f"{_format_candidate_price(cand)} · {area}{preferred_suffix}"
+            )
