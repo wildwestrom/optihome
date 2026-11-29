@@ -1,0 +1,9 @@
+name = "Spec"
+version = "0.1.0"
+defaultTargets = ["Spec"]
+
+[leanOptions]
+linter.missingDocs = true
+
+[[lean_lib]]
+name = "Spec"
