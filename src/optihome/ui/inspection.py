@@ -9,10 +9,14 @@ import streamlit as st
 from optihome.domain import (
     Candidate,
     CandidateInspection,
+    CandidateKey,
     NeighborhoodAssessment,
     SearchCriteria,
+    candidate_key,
 )
 from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessor
+
+_ASSESSMENT_SESSION_KEY = "_neighborhood_assessments"
 
 
 class NeighborhoodPanelRenderer(Protocol):
@@ -35,7 +39,7 @@ def render_neighborhood_assessment(assessment: NeighborhoodAssessment) -> None:
 
 
 def make_neighborhood_panel(assessor: NeighborhoodAssessor) -> NeighborhoodPanelRenderer:
-    """Adapt a ``NeighborhoodAssessor`` port into a ``NeighborhoodPanelRenderer``."""
+    """Adapt a ``NeighborhoodAssessor`` port into an eager ``NeighborhoodPanelRenderer``."""
 
     def _render(candidate: Candidate, *, criteria: SearchCriteria) -> None:
         try:
@@ -45,6 +49,60 @@ def make_neighborhood_panel(assessor: NeighborhoodAssessor) -> NeighborhoodPanel
             return
         if assessment is not None:
             render_neighborhood_assessment(assessment)
+
+    return _render
+
+
+def _get_session_assessment_cache() -> dict[
+    tuple[CandidateKey, SearchCriteria],
+    NeighborhoodAssessment | None,
+]:
+    cache = st.session_state.get(_ASSESSMENT_SESSION_KEY)
+    if not isinstance(cache, dict):
+        cache = {}
+        st.session_state[_ASSESSMENT_SESSION_KEY] = cache
+    return cache
+
+
+def make_on_demand_neighborhood_panel(
+    assessor: NeighborhoodAssessor,
+) -> NeighborhoodPanelRenderer:
+    """Adapt a ``NeighborhoodAssessor`` into an on-demand ``NeighborhoodPanelRenderer``.
+
+    Pin selection stays instant: the panel displays a button until the user requests an
+    assessment for ``(candidate_key(candidate), criteria)``, then caches the result in
+    ``st.session_state`` for the remainder of the session.
+    """
+
+    def _render(candidate: Candidate, *, criteria: SearchCriteria) -> None:
+        key = candidate_key(candidate)
+        cache_key = (key, criteria)
+        cache = _get_session_assessment_cache()
+
+        if cache_key in cache:
+            cached = cache[cache_key]
+            if cached is not None:
+                render_neighborhood_assessment(cached)
+            else:
+                st.info("No neighborhood assessment available for this candidate.")
+            return
+
+        btn_key = (
+            f"generate_neighborhood_assessment_"
+            f"{candidate.location_id}_{candidate.housing_type.value}_{candidate.deal.value}"
+        )
+        if st.button("Generate neighborhood assessment", key=btn_key):
+            with st.spinner("Generating neighborhood assessment..."):
+                try:
+                    assessment = assessor.assess(candidate, criteria=criteria)
+                except NeighborhoodAssessmentError as exc:
+                    st.warning(f"Neighborhood assessment unavailable: {exc}")
+                    return
+            cache[cache_key] = assessment
+            if assessment is not None:
+                render_neighborhood_assessment(assessment)
+            else:
+                st.info("No neighborhood assessment available for this candidate.")
 
     return _render
 

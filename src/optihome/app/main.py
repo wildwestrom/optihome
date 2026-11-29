@@ -11,8 +11,10 @@ import streamlit as st
 from optihome.adapters import (
     CachedGeocoder,
     CachedIsochroneProvider,
+    CachedNeighborhoodAssessor,
     FallbackGeocoder,
     GeminiLLMClient,
+    GeminiNeighborhoodAssessor,
     HousingDBRepository,
     JevClassifier,
     NaverGeocoder,
@@ -43,6 +45,7 @@ from optihome.ports import (
 from optihome.ui.inspection import (
     NeighborhoodPanelRenderer,
     make_neighborhood_panel,
+    make_on_demand_neighborhood_panel,
     render_candidate_inspection_card,
 )
 from optihome.ui.map import map_click_signature, render_map, resolve_clicked_candidate
@@ -86,6 +89,15 @@ def get_wizard_controller() -> WizardController:
     )
 
 
+@st.cache_resource
+def get_neighborhood_assessor() -> NeighborhoodAssessor:
+    """Construct and cache the default Gemini-backed neighborhood assessor."""
+    return CachedNeighborhoodAssessor(
+        inner=GeminiNeighborhoodAssessor(),
+        cache=SqliteApiCache(),
+    )
+
+
 def _get_active_controller() -> WizardController:
     injected = st.session_state.get("wizard_controller")
     if isinstance(injected, WizardController):
@@ -102,14 +114,14 @@ def _get_wizard_state() -> WizardState:
     return initial
 
 
-def _get_neighborhood_panel() -> NeighborhoodPanelRenderer | None:
+def _get_neighborhood_panel() -> NeighborhoodPanelRenderer:
     panel = st.session_state.get("neighborhood_panel")
     if callable(panel):
         return panel
     assessor: NeighborhoodAssessor | None = st.session_state.get("neighborhood_assessor")
     if assessor is not None and hasattr(assessor, "assess"):
         return make_neighborhood_panel(assessor)
-    return None
+    return make_on_demand_neighborhood_panel(get_neighborhood_assessor())
 
 
 def _clear_selected_candidate() -> None:

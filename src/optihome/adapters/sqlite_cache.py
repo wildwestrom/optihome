@@ -1,4 +1,4 @@
-"""Local SQLite cache and caching decorators for external geocoding and isochrone APIs."""
+"""Local SQLite cache and caching decorators for external APIs."""
 
 from __future__ import annotations
 
@@ -9,8 +9,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from optihome.domain import GeocodedLocation, GeoPoint, TransportMode
-from optihome.ports import Geocoder, IsochroneProvider
+from optihome.domain import (
+    Candidate,
+    GeocodedLocation,
+    GeoPoint,
+    NeighborhoodAssessment,
+    SearchCriteria,
+    TransportMode,
+)
+from optihome.ports import Geocoder, IsochroneProvider, NeighborhoodAssessor
 
 DEFAULT_CACHE_PATH = Path(".cache/optihome_api_cache.sqlite")
 
@@ -43,6 +50,51 @@ def normalize_isochrone_key(
         "transport_mode": transport_mode.value,
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def normalize_neighborhood_key(
+    candidate: Candidate,
+    criteria: SearchCriteria,
+) -> str:
+    """Normalize candidate identity and active criteria into a deterministic cache key."""
+    commutes = sorted(
+        (
+            normalize_query(c.label),
+            normalize_query(c.destination_query),
+            int(c.max_travel_minutes),
+            c.priority.value,
+            c.transport_mode.value,
+        )
+        for c in criteria.commute_constraints
+    )
+    payload = {
+        "candidate": {
+            "location_id": int(candidate.location_id),
+            "housing_type": candidate.housing_type.value,
+            "deal": candidate.deal.value,
+            "precision": candidate.precision.value,
+            "address": normalize_query(candidate.address),
+            "building_name": normalize_query(candidate.building_name or ""),
+        },
+        "criteria": {
+            "commutes": commutes,
+            "budget": {
+                "max_sale": criteria.budget.max_sale,
+                "max_deposit": criteria.budget.max_deposit,
+                "max_monthly_rent": criteria.budget.max_monthly_rent,
+            },
+            "housing_types": sorted(h.value for h in criteria.housing_types)
+            if criteria.housing_types is not None
+            else None,
+            "deals": sorted(d.value for d in criteria.deals)
+            if criteria.deals is not None
+            else None,
+            "min_floor_space": round(criteria.min_floor_space, 2)
+            if criteria.min_floor_space is not None
+            else None,
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 class SqliteApiCache:
@@ -157,3 +209,54 @@ class CachedIsochroneProvider:
         )
         self._cache.set(self.NAMESPACE, key, geometry)
         return geometry
+
+
+class CachedNeighborhoodAssessor:
+    """``NeighborhoodAssessor`` decorator that caches assessments in ``SqliteApiCache``."""
+
+    NAMESPACE = "neighborhood_assessment"
+
+    def __init__(self, inner: NeighborhoodAssessor, cache: SqliteApiCache) -> None:
+        self._inner = inner
+        self._cache = cache
+
+    def assess(
+        self,
+        candidate: Candidate,
+        *,
+        criteria: SearchCriteria,
+    ) -> NeighborhoodAssessment | None:
+        """Return cached ``NeighborhoodAssessment`` for ``(candidate, criteria)``, or call ``inner``."""
+        key = normalize_neighborhood_key(candidate, criteria)
+        cached = self._cache.get(self.NAMESPACE, key)
+        if isinstance(cached, dict) and isinstance(cached.get("summary"), str):
+            raw_highlights = cached.get("highlights", ())
+            raw_concerns = cached.get("concerns", ())
+            highlights = (
+                tuple(str(item) for item in raw_highlights)
+                if isinstance(raw_highlights, list)
+                else ()
+            )
+            concerns = (
+                tuple(str(item) for item in raw_concerns)
+                if isinstance(raw_concerns, list)
+                else ()
+            )
+            return NeighborhoodAssessment(
+                summary=cached["summary"],
+                highlights=highlights,
+                concerns=concerns,
+            )
+
+        result = self._inner.assess(candidate, criteria=criteria)
+        if result is not None:
+            self._cache.set(
+                self.NAMESPACE,
+                key,
+                {
+                    "summary": result.summary,
+                    "highlights": list(result.highlights),
+                    "concerns": list(result.concerns),
+                },
+            )
+        return result

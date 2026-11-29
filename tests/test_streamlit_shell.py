@@ -36,7 +36,8 @@ from optihome.domain import (
     SearchResult,
     classify_outcome,
 )
-from optihome.ports import NeighborhoodAssessor
+from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessor
+from optihome.ui.inspection import make_on_demand_neighborhood_panel
 from optihome.ui.map import candidate_marker_tooltip
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "optihome" / "app" / "main.py"
@@ -408,3 +409,124 @@ def test_inspection_card_renders_pluggable_neighborhood_assessment_seam(
     assert any("Quiet residential pocket" in md.value for md in at.markdown)
     assert any("Walkable subway access" in md.value for md in at.markdown)
     assert any("Limited street parking" in md.value for md in at.markdown)
+
+
+class _CountingNeighborhoodAssessor:
+    def __init__(self, *, error: Exception | None = None) -> None:
+        self.calls: list[int] = []
+        self._error = error
+
+    def assess(
+        self,
+        candidate: Candidate,
+        *,
+        criteria: SearchCriteria,
+    ) -> NeighborhoodAssessment:
+        self.calls.append(candidate.location_id)
+        if self._error is not None:
+            raise self._error
+        return NeighborhoodAssessment(
+            summary=f"On-demand report for {candidate.address}.",
+            highlights=("Close to Line 2 subway",),
+            concerns=("Busy main avenue nearby",),
+        )
+
+
+def test_on_demand_neighborhood_panel_keeps_pin_click_instant_and_caches_in_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assessor = _CountingNeighborhoodAssessor()
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    controller = WizardController(
+        search_service=_StubSearchService(count=4, precision=Precision.JIBUN),
+        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
+        classifier=_StubClassifier(),
+    )
+
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["wizard_controller"] = controller
+    at.session_state["neighborhood_panel"] = make_on_demand_neighborhood_panel(assessor)
+    at.run(timeout=15)
+
+    at.text_area[0].input("Work at 테헤란로 152 within 30m")
+    at.button[0].click().run(timeout=15)
+
+    selected = at.session_state["wizard_state"].last_result.candidates[0]
+    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+    at.run(timeout=15)
+
+    # Pin selection is instant: assessor has not been called yet, button is shown
+    assert not at.exception
+    assert assessor.calls == []
+    gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+
+    # Clicking the button fetches once and displays the assessment
+    gen_btn.click().run(timeout=15)
+    assert not at.exception
+    assert assessor.calls == [selected.location_id]
+    assert any("On-demand report for" in md.value for md in at.markdown)
+    assert any("Close to Line 2 subway" in md.value for md in at.markdown)
+    assert any("Busy main avenue nearby" in md.value for md in at.markdown)
+
+    # Subsequent reruns serve from session_state cache without calling assessor again
+    at.run(timeout=15)
+    assert not at.exception
+    assert assessor.calls == [selected.location_id]
+    assert any("On-demand report for" in md.value for md in at.markdown)
+
+
+def test_on_demand_neighborhood_panel_degrades_gracefully_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failing_assessor = _CountingNeighborhoodAssessor(
+        error=NeighborhoodAssessmentError("Gemini temporarily unavailable")
+    )
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    controller = WizardController(
+        search_service=_StubSearchService(count=4, precision=Precision.JIBUN),
+        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
+        classifier=_StubClassifier(),
+    )
+
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["wizard_controller"] = controller
+    at.session_state["neighborhood_panel"] = make_on_demand_neighborhood_panel(failing_assessor)
+    at.run(timeout=15)
+
+    at.text_area[0].input("Work at 테헤란로 152 within 30m")
+    at.button[0].click().run(timeout=15)
+
+    selected = at.session_state["wizard_state"].last_result.candidates[0]
+    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+    at.run(timeout=15)
+
+    gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+    gen_btn.click().run(timeout=15)
+
+    assert not at.exception
+    assert len(failing_assessor.calls) == 1
+    assert any("Gemini temporarily unavailable" in w.value for w in at.warning)
