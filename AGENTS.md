@@ -19,7 +19,9 @@ Lean spec in `spec/`; ADRs in `docs/adr/`. See `docs/agents/domain.md`.
 API stuff in `.env`
 
 Variables:
-- Client ID: `X-NCP-APIGW-API-KEY-ID`
-- Client Secret: `X-NCP-APIGW-API-KEY`
+- Naver Client ID: `X-NCP-APIGW-API-KEY-ID`
+- Naver Client Secret: `X-NCP-APIGW-API-KEY`
 - TypeSafe AI: `TYPESAFE_API_KEY`
 - Gemini: `GEMINI_API_KEY`
+- TravelTime Application ID: `TRAVELTIME_APP_ID`
+- TravelTime API Key: `TRAVELTIME_API_KEY`
