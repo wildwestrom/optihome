@@ -10,7 +10,11 @@ from optihome.app.search import DestinationNotFoundError
 from optihome.domain import (
     NARROWING_TOPICS,
     Budget,
+    Candidate,
+    CandidateInspection,
+    CandidateKey,
     ConstraintUpdate,
+    NeighborhoodAssessmentState,
     QuestionTopic,
     RelaxationAction,
     RelaxationAttempt,
@@ -20,6 +24,8 @@ from optihome.domain import (
     SearchOutcome,
     SearchResult,
     apply_relaxation_action,
+    build_candidate_inspection,
+    find_candidate_by_key,
     merge_criteria,
     resolve_outcome,
     revert_relaxation_actions,
@@ -58,6 +64,26 @@ class WizardState:
     relaxation_job_id: int | None = None
     pending_relaxation: RelaxationAttempt | None = None
     relaxation_error: str | None = None
+    selected_candidate_key: CandidateKey | None = None
+    neighborhood_assessment: NeighborhoodAssessmentState = field(
+        default_factory=NeighborhoodAssessmentState
+    )
+
+
+def _reconcile_inspection_state(
+    state: WizardState,
+    *,
+    next_criteria: SearchCriteria,
+    next_result: SearchResult | None,
+) -> tuple[CandidateKey | None, NeighborhoodAssessmentState]:
+    """Keep selected candidate and neighborhood assessment consistent after criteria/result updates."""
+    if state.selected_candidate_key is None or next_result is None:
+        return None, NeighborhoodAssessmentState()
+    if find_candidate_by_key(next_result.candidates, state.selected_candidate_key) is None:
+        return None, NeighborhoodAssessmentState()
+    if next_criteria != state.criteria:
+        return state.selected_candidate_key, NeighborhoodAssessmentState()
+    return state.selected_candidate_key, state.neighborhood_assessment
 
 
 class WizardController:
@@ -98,6 +124,60 @@ class WizardController:
     def cancel_relaxation(self, state: WizardState) -> None:
         """Cancel any in-flight background relaxation associated with ``state``."""
         self._relaxation_runner.cancel(state.relaxation_job_id)
+
+    @staticmethod
+    def selected_candidate(state: WizardState) -> Candidate | None:
+        """Return the currently selected ``Candidate`` from ``state.last_result``, if any."""
+        if state.selected_candidate_key is None or state.last_result is None:
+            return None
+        return find_candidate_by_key(
+            state.last_result.candidates,
+            state.selected_candidate_key,
+        )
+
+    def select_candidate(
+        self,
+        state: WizardState,
+        selected_key: CandidateKey | None,
+    ) -> WizardState:
+        """Select a ``Candidate`` for inspection or clear the current selection."""
+        if selected_key is None:
+            if (
+                state.selected_candidate_key is None
+                and state.neighborhood_assessment == NeighborhoodAssessmentState()
+            ):
+                return state
+            return replace(
+                state,
+                selected_candidate_key=None,
+                neighborhood_assessment=NeighborhoodAssessmentState(),
+            )
+
+        candidates = state.last_result.candidates if state.last_result is not None else ()
+        if find_candidate_by_key(candidates, selected_key) is None:
+            raise ValueError(
+                f"Candidate {selected_key!r} is not present in the current search results."
+            )
+
+        if selected_key == state.selected_candidate_key:
+            return state
+
+        return replace(
+            state,
+            selected_candidate_key=selected_key,
+            neighborhood_assessment=NeighborhoodAssessmentState(),
+        )
+
+    def inspect_candidate(self, state: WizardState) -> CandidateInspection | None:
+        """Build the user-driven ``CandidateInspection`` view for the selected candidate."""
+        candidate = self.selected_candidate(state)
+        if candidate is None:
+            return None
+        return build_candidate_inspection(
+            candidate,
+            criteria=state.criteria,
+            answered_topics=state.answered_topics,
+        )
 
     def _start_background_relaxation(
         self,
@@ -153,6 +233,11 @@ class WizardController:
         else:
             next_criteria = state.criteria
             next_result = state.last_result
+        next_selected_key, next_assessment = _reconcile_inspection_state(
+            state,
+            next_criteria=next_criteria,
+            next_result=next_result,
+        )
 
         try:
             prompt = self._llm.generate_prompt(
@@ -180,6 +265,8 @@ class WizardController:
             relaxation_job_id=None,
             pending_relaxation=attempt,
             relaxation_error=None,
+            selected_candidate_key=next_selected_key,
+            neighborhood_assessment=next_assessment,
         )
 
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
@@ -254,6 +341,11 @@ class WizardController:
                 if preserved_criteria.has_required_commute
                 else QuestionTopic.COMMUTE
             )
+            next_selected_key, next_assessment = _reconcile_inspection_state(
+                state,
+                next_criteria=preserved_criteria,
+                next_result=state.last_result,
+            )
             return WizardState(
                 criteria=preserved_criteria,
                 answered_topics=frozenset(preserved_answered),
@@ -266,6 +358,8 @@ class WizardController:
                 last_user_text=cleaned,
                 error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
                 locked_relaxations=state.locked_relaxations,
+                selected_candidate_key=next_selected_key,
+                neighborhood_assessment=next_assessment,
             )
 
         return self._finalize_search_turn(

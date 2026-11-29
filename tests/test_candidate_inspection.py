@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import pytest
+
 from optihome.domain import (
     Budget,
     Candidate,
     CommuteConstraint,
     Deal,
     HousingType,
+    NeighborhoodAssessment,
+    NeighborhoodAssessmentState,
+    NeighborhoodAssessmentStatus,
     Precision,
     Priority,
     QuestionTopic,
     SearchCriteria,
     build_candidate_inspection,
+    candidate_key,
+    find_candidate_by_key,
     precision_caveat,
 )
 
@@ -211,3 +218,40 @@ def test_inspection_reports_above_budget_and_below_floor_space_when_relaxed_cand
     by_key = {attr.key: attr for attr in inspection.attributes}
     assert by_key["price"].constraint_note == "above ≤ 30,000만원"
     assert by_key["floor_space"].constraint_note == "below ≥ 60.0 m²"
+
+
+def test_find_candidate_by_key_matches_compound_key_or_returns_none() -> None:
+    apt_jeonse = _sample_candidate(
+        location_id=101,
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.JEONSE,
+    )
+    apt_sale = _sample_candidate(
+        location_id=101,
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.SALE,
+    )
+    candidates = [apt_jeonse, apt_sale]
+
+    assert find_candidate_by_key(candidates, None) is None
+    assert find_candidate_by_key(candidates, candidate_key(apt_sale)) is apt_sale
+    assert (
+        find_candidate_by_key(candidates, (101, HousingType.OFFICETEL, Deal.JEONSE)) is None
+    )
+
+
+def test_neighborhood_assessment_state_defaults_and_validates_ready_invariant() -> None:
+    idle = NeighborhoodAssessmentState()
+    assert idle.status is NeighborhoodAssessmentStatus.IDLE
+    assert idle.assessment is None
+    assert idle.error is None
+
+    assessment = NeighborhoodAssessment(summary="Quiet residential pocket.")
+    ready = NeighborhoodAssessmentState(
+        status=NeighborhoodAssessmentStatus.READY,
+        assessment=assessment,
+    )
+    assert ready.assessment == assessment
+
+    with pytest.raises(ValueError, match="assessment"):
+        NeighborhoodAssessmentState(status=NeighborhoodAssessmentStatus.READY, assessment=None)

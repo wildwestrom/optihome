@@ -6,8 +6,11 @@ from optihome.domain.inspection import (
     CommuteFitItem,
     InspectionAttribute,
     NeighborhoodAssessment,
+    NeighborhoodAssessmentState,
+    NeighborhoodAssessmentStatus,
     build_candidate_inspection,
     candidate_key,
+    find_candidate_by_key,
     precision_caveat,
 )
 from optihome.domain.models import (
@@ -67,6 +70,8 @@ __all__ = [
     "HousingType",
     "InspectionAttribute",
     "NeighborhoodAssessment",
+    "NeighborhoodAssessmentState",
+    "NeighborhoodAssessmentStatus",
     "Precision",
     "Priority",
     "QuestionTopic",
@@ -87,6 +92,7 @@ __all__ = [
     "build_candidate_inspection",
     "candidate_key",
     "classify_outcome",
+    "find_candidate_by_key",
     "merge_criteria",
     "precision_caveat",
     "resolve_outcome",

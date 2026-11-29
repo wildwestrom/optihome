@@ -4,9 +4,9 @@
 
 **Blocked by:** 01 (Extract a Single Runtime Composition Module)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] The `Candidate` inspection UI no longer imports the neighborhood assessor port or executes external calls inside a render function.
-- [ ] Requesting a neighborhood assessment returns a user action to app orchestration, which invokes the assessor, handles `NeighborhoodAssessmentError`, and passes the resulting assessment or error state back for display.
-- [ ] The duplicate UI session-state assessment cache and test-only eager panel factory are removed in favor of the single cache and orchestration seam.
-- [ ] Both production and tests cross the same app orchestration interface for `Candidate` inspection and neighborhood assessment, with all tests passing.
+- [x] The `Candidate` inspection UI no longer imports the neighborhood assessor port or executes external calls inside a render function.
+- [x] Requesting a neighborhood assessment returns a user action to app orchestration, which invokes the assessor, handles `NeighborhoodAssessmentError`, and passes the resulting assessment or error state back for display.
+- [x] The duplicate UI session-state assessment cache and test-only eager panel factory are removed in favor of the single cache and orchestration seam.
+- [x] Both production and tests cross the same app orchestration interface for `Candidate` inspection and neighborhood assessment, with all tests passing.

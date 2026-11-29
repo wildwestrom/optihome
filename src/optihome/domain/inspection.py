@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from optihome.domain.models import (
     Budget,
@@ -51,6 +53,19 @@ def candidate_key(candidate: Candidate) -> CandidateKey:
     return (candidate.location_id, candidate.housing_type, candidate.deal)
 
 
+def find_candidate_by_key(
+    candidates: Sequence[Candidate],
+    selected_key: CandidateKey | None,
+) -> Candidate | None:
+    """Return the candidate matching ``selected_key`` in ``candidates``, or ``None``."""
+    if selected_key is None:
+        return None
+    for cand in candidates:
+        if candidate_key(cand) == selected_key:
+            return cand
+    return None
+
+
 def precision_caveat(precision: Precision) -> str | None:
     """Return a subtle caveat string when geocoding ``Precision`` is approximate, else ``None``."""
     return _PRECISION_CAVEATS.get(precision)
@@ -84,6 +99,30 @@ class NeighborhoodAssessment:
     summary: str
     highlights: tuple[str, ...] = ()
     concerns: tuple[str, ...] = ()
+
+
+class NeighborhoodAssessmentStatus(StrEnum):
+    """Lifecycle status of qualitative neighborhood assessment for the selected Candidate."""
+
+    IDLE = "idle"
+    READY = "ready"
+    UNAVAILABLE = "unavailable"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class NeighborhoodAssessmentState:
+    """Display state for an on-demand qualitative neighborhood assessment."""
+
+    status: NeighborhoodAssessmentStatus = NeighborhoodAssessmentStatus.IDLE
+    assessment: NeighborhoodAssessment | None = None
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status is NeighborhoodAssessmentStatus.READY and self.assessment is None:
+            raise ValueError(
+                "NeighborhoodAssessmentState with READY status requires a non-None assessment."
+            )
 
 
 @dataclass(frozen=True, slots=True)

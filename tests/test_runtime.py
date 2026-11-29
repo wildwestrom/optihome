@@ -35,6 +35,8 @@ from optihome.domain import (
     GeoPoint,
     HousingType,
     NeighborhoodAssessment,
+    NeighborhoodAssessmentState,
+    NeighborhoodAssessmentStatus,
     Precision,
     Priority,
     QuestionTopic,
@@ -48,7 +50,9 @@ from optihome.domain import (
     SearchOutcome,
     Transaction,
     TransportMode,
+    candidate_key,
 )
+from optihome.ports import NeighborhoodAssessmentError
 
 _ISO: dict[str, Any] = {
     "type": "Polygon",
@@ -114,16 +118,26 @@ class _StaticHousingRepo:
 
 
 class _CountingNeighborhoodAssessor:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        results: Sequence[NeighborhoodAssessment | None | Exception] = (),
+    ) -> None:
         self.calls: list[int] = []
+        self._results = list(results)
 
     def assess(
         self,
         candidate: Candidate,
         *,
         criteria: SearchCriteria,
-    ) -> NeighborhoodAssessment:
+    ) -> NeighborhoodAssessment | None:
         self.calls.append(candidate.location_id)
+        if self._results:
+            outcome = self._results.pop(0) if len(self._results) > 1 else self._results[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
         return NeighborhoodAssessment(
             summary=f"Well-connected neighborhood around {candidate.address}.",
             highlights=("Close to transit",),
@@ -288,10 +302,14 @@ def test_runtime_wires_single_shared_sqlite_cache_across_all_cached_adapters(
         assert state.last_result is not None
         assert len(state.last_result.candidates) == 5
 
-        assessment = runtime.assess_neighborhood(
-            state.last_result.candidates[0],
-            criteria=state.criteria,
-        )
+        chosen_key = candidate_key(state.last_result.candidates[0])
+        state = runtime.select_candidate(state, chosen_key)
+        assert runtime.inspect_candidate(state) is not None
+        assert assessor.calls == []
+
+        state = runtime.assess_neighborhood(state)
+        assert state.neighborhood_assessment.status is NeighborhoodAssessmentStatus.READY
+        assessment = state.neighborhood_assessment.assessment
         assert assessment is not None
         assert len(geocoder.calls) == 1
         assert len(isochrone.calls) == 1
@@ -318,8 +336,10 @@ def test_runtime_wires_single_shared_sqlite_cache_across_all_cached_adapters(
     ) as runtime2:
         s2 = runtime2.handle_reply(runtime2.initial_state(), "Work at 테헤란로 152 within 30m")
         assert s2.last_result is not None
-        a2 = runtime2.assess_neighborhood(s2.last_result.candidates[0], criteria=s2.criteria)
-        assert a2 == assessment
+        s2 = runtime2.select_candidate(s2, candidate_key(s2.last_result.candidates[0]))
+        s2 = runtime2.assess_neighborhood(s2)
+        assert s2.neighborhood_assessment.status is NeighborhoodAssessmentStatus.READY
+        assert s2.neighborhood_assessment.assessment == assessment
         assert cold_geocoder.calls == []
         assert cold_isochrone.calls == []
         assert cold_assessor.calls == []
@@ -572,20 +592,42 @@ def test_headless_runtime_full_multi_turn_search_relaxation_inspection_and_reset
         assert len(state.last_result.candidates) == 4
         assert state.run_id == initial_run_id
 
-        # Neighborhood inspection flows through the same runtime and shared cache
+        # Neighborhood inspection and assessment flow through the same runtime and shared cache
         chosen = state.last_result.candidates[0]
-        assessment = runtime.assess_neighborhood(chosen, criteria=state.criteria)
+        chosen_key = candidate_key(chosen)
+        state = runtime.select_candidate(state, chosen_key)
+        assert state.selected_candidate_key == chosen_key
+        assert state.neighborhood_assessment.status is NeighborhoodAssessmentStatus.IDLE
+        inspection = runtime.inspect_candidate(state)
+        assert inspection is not None
+        assert inspection.candidate == chosen
+        assert len(assessor.calls) == 0
+
+        state = runtime.assess_neighborhood(state)
+        assert state.neighborhood_assessment.status is NeighborhoodAssessmentStatus.READY
+        assessment = state.neighborhood_assessment.assessment
         assert assessment is not None
         assert "역삼동" in assessment.summary
-        assert runtime.assess_neighborhood(chosen, criteria=state.criteria) == assessment
         assert len(assessor.calls) == 1
 
-        # "Start over" resets state and rotates run_id
+        # Closing and re-selecting resets UI state cleanly, then re-assessment hits SqliteApiCache
+        state = runtime.select_candidate(state, None)
+        assert state.selected_candidate_key is None
+        assert state.neighborhood_assessment == NeighborhoodAssessmentState()
+        state = runtime.select_candidate(state, chosen_key)
+        assert state.neighborhood_assessment.status is NeighborhoodAssessmentStatus.IDLE
+        state = runtime.assess_neighborhood(state)
+        assert state.neighborhood_assessment.assessment == assessment
+        assert len(assessor.calls) == 1
+
+        # "Start over" resets state, clears inspection, and rotates run_id
         reset_state = runtime.reset_session(state)
         assert reset_state.step_number == 1
         assert reset_state.last_result is None
         assert reset_state.resolved_outcome is None
         assert reset_state.criteria.commute_constraints == ()
+        assert reset_state.selected_candidate_key is None
+        assert reset_state.neighborhood_assessment == NeighborhoodAssessmentState()
         assert reset_state.run_id
         assert reset_state.run_id != initial_run_id
 
@@ -684,5 +726,158 @@ def test_runtime_initial_state_rejects_blank_run_id(tmp_path: Path) -> None:
         pytest.raises(ValueError, match="run_id"),
     ):
         runtime.initial_state(run_id="   ")
+
+
+def test_runtime_candidate_selection_and_error_retry_and_unavailable(tmp_path: Path) -> None:
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    geo = GeocodedLocation(
+        query="서울특별시 강남구 테헤란로 152",
+        lat=37.50002,
+        lon=127.03654,
+        road_address="서울특별시 강남구 테헤란로 152",
+    )
+    recovered = NeighborhoodAssessment(
+        summary="Recovered assessment after transient outage.",
+        highlights=("Near subway",),
+        concerns=("Street noise",),
+    )
+    assessor = _CountingNeighborhoodAssessor(
+        results=[
+            NeighborhoodAssessmentError("Gemini rate limit"),
+            recovered,
+            None,
+        ]
+    )
+
+    with OptiHomeRuntime(
+        cache_path=tmp_path / "inspection_cache.sqlite",
+        geocoder=_CountingGeocoder({"서울특별시 강남구 테헤란로 152": geo}),
+        isochrone_provider=_CountingIsochroneProvider({(37.50002, 127.03654, 30): _ISO}),
+        housing_repo=_StaticHousingRepo(_sample_transactions(4)),
+        llm=_ScriptedLLM(updates=[ConstraintUpdate(commute_constraints=(work,))]),
+        classifier=_ScriptedClassifier(),
+        neighborhood_assessor=assessor,
+    ) as runtime:
+        state = runtime.initial_state()
+        assert runtime.inspect_candidate(state) is None
+        with pytest.raises(ValueError, match="selected"):
+            runtime.assess_neighborhood(state)
+
+        state = runtime.handle_reply(state, "Work at 테헤란로 152 within 30m")
+        assert state.last_result is not None
+        first_key = candidate_key(state.last_result.candidates[0])
+        second_key = candidate_key(state.last_result.candidates[1])
+
+        with pytest.raises(ValueError, match="not present"):
+            runtime.select_candidate(state, (9999, HousingType.VILLA, Deal.SALE))
+
+        # Select first candidate -> IDLE, no assessor call
+        state = runtime.select_candidate(state, first_key)
+        assert assessor.calls == []
+
+        # Failure is captured cleanly and not cached
+        failed_state = runtime.assess_neighborhood(state)
+        assert failed_state.neighborhood_assessment == NeighborhoodAssessmentState(
+            status=NeighborhoodAssessmentStatus.FAILED,
+            assessment=None,
+            error="Gemini rate limit",
+        )
+        assert len(assessor.calls) == 1
+
+        # Re-selecting the exact same key is idempotent (preserves current display state)
+        assert runtime.select_candidate(failed_state, first_key) is failed_state
+
+        # Retry succeeds and caches the recovered assessment
+        ready_state = runtime.assess_neighborhood(failed_state)
+        assert ready_state.neighborhood_assessment == NeighborhoodAssessmentState(
+            status=NeighborhoodAssessmentStatus.READY,
+            assessment=recovered,
+            error=None,
+        )
+        assert len(assessor.calls) == 2
+
+        # Switching to a second candidate resets assessment back to IDLE; None -> UNAVAILABLE
+        second_state = runtime.select_candidate(ready_state, second_key)
+        assert second_state.neighborhood_assessment == NeighborhoodAssessmentState()
+        unavailable_state = runtime.assess_neighborhood(second_state)
+        assert unavailable_state.neighborhood_assessment == NeighborhoodAssessmentState(
+            status=NeighborhoodAssessmentStatus.UNAVAILABLE,
+            assessment=None,
+            error=None,
+        )
+        assert len(assessor.calls) == 3
+
+        # Returning to first candidate still hits SqliteApiCache without invoking inner assessor
+        reselected_first = runtime.select_candidate(unavailable_state, first_key)
+        cached_first = runtime.assess_neighborhood(reselected_first)
+        assert cached_first.neighborhood_assessment.assessment == recovered
+        assert len(assessor.calls) == 3
+
+
+def test_runtime_invalidates_assessment_when_relaxation_updates_criteria(
+    tmp_path: Path,
+) -> None:
+    db_path = _build_temp_housing_db(tmp_path / "housing.sqlite")
+    geo = GeocodedLocation(
+        query="서울특별시 강남구 테헤란로 152",
+        lat=37.50002,
+        lon=127.03654,
+        road_address="서울특별시 강남구 테헤란로 152",
+    )
+    work_10 = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=10,
+        priority=Priority.REQUIRED,
+    )
+    gate = threading.Event()
+    started = threading.Event()
+    assessor = _CountingNeighborhoodAssessor()
+
+    with OptiHomeRuntime(
+        cache_path=tmp_path / "relax_invalid_cache.sqlite",
+        housing_db_path=db_path,
+        geocoder=_CountingGeocoder({"서울특별시 강남구 테헤란로 152": geo}),
+        isochrone_provider=_CountingIsochroneProvider(
+            {
+                (37.50002, 127.03654, 10): _rect_poly(127.014, 127.016),  # 1 candidate (id=1)
+                (37.50002, 127.03654, 25): _rect_poly(127.014, 127.028),  # 4 candidates (ids 1..4)
+            }
+        ),
+        llm=_ScriptedLLM(updates=[ConstraintUpdate(commute_constraints=(work_10,))]),
+        classifier=_ScriptedClassifier(
+            decisions=[
+                RelaxationDecision(
+                    action=RelaxationAction.EXPAND_COMMUTE,
+                    mode=RelaxationMode.AUTO_APPLY,
+                )
+            ],
+            started_event=started,
+            gate=gate,
+        ),
+        neighborhood_assessor=assessor,
+    ) as runtime:
+        state = runtime.handle_reply(runtime.initial_state(), "Work within 10m")
+        assert state.relaxation_status is RelaxationStatus.RUNNING
+        assert started.wait(timeout=3.0)
+        assert state.last_result is not None
+        chosen_key = candidate_key(state.last_result.candidates[0])
+        state = runtime.select_candidate(state, chosen_key)
+        state = runtime.assess_neighborhood(state)
+        assert state.neighborhood_assessment.status is NeighborhoodAssessmentStatus.READY
+
+        # Let background relaxation complete with AUTO_APPLY (criteria changes 10m -> 25m)
+        gate.set()
+        settled = _poll_until_settled(runtime, state)
+        assert settled.relaxation_status is RelaxationStatus.READY
+        # Candidate 1 is still in results, so selection stays valid,
+        # but criteria changed so stale neighborhood assessment must be cleared to IDLE.
+        assert settled.selected_candidate_key == chosen_key
+        assert settled.neighborhood_assessment == NeighborhoodAssessmentState()
 
 

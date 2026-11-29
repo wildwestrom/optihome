@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 from housing import HousingDB
+from shapely.geometry import Point, shape
 from streamlit.testing.v1 import AppTest
 from traveltime import client as traveltime_client
 
 from optihome.app.runtime import OptiHomeRuntime
-from optihome.app.wizard import WizardController
 from optihome.domain import (
     Candidate,
     CandidateKey,
@@ -25,6 +25,7 @@ from optihome.domain import (
     GeoPoint,
     HousingType,
     NeighborhoodAssessment,
+    NeighborhoodAssessmentStatus,
     Precision,
     Priority,
     QuestionTopic,
@@ -34,21 +35,21 @@ from optihome.domain import (
     RelaxationFeedback,
     RelaxationMode,
     RelaxationStatus,
-    ResolvedCommuteConstraint,
     SearchCriteria,
     SearchOutcome,
-    SearchResult,
     Transaction,
     TransportMode,
     candidate_key,
-    classify_outcome,
 )
-from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessor
+from optihome.ports import NeighborhoodAssessmentError
+from optihome.ui import inspection as inspection_ui
 from optihome.ui import map as map_ui
-from optihome.ui.inspection import make_on_demand_neighborhood_panel
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS, candidate_marker_tooltip
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "optihome" / "app" / "main.py"
+INSPECTION_UI_PATH = (
+    Path(__file__).resolve().parents[1] / "src" / "optihome" / "ui" / "inspection.py"
+)
 
 _ISO: dict[str, object] = {
     "type": "Polygon",
@@ -58,55 +59,142 @@ _ISO: dict[str, object] = {
 }
 
 
-class _StubSearchService:
+def _rect_poly(min_lon: float, max_lon: float) -> dict[str, Any]:
+    return {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [min_lon, 37.49],
+                [max_lon, 37.49],
+                [max_lon, 37.52],
+                [min_lon, 37.52],
+                [min_lon, 37.49],
+            ]
+        ],
+    }
+
+
+class _LocalGeocoder:
+    def geocode(self, query: str) -> GeocodedLocation | None:
+        return GeocodedLocation(
+            query=query,
+            lat=37.5000263,
+            lon=127.0365456,
+            road_address="서울특별시 강남구 테헤란로 152",
+        )
+
+
+class _LocalIsochroneProvider:
+    def __init__(self, polygons_by_minutes: Mapping[int, dict[str, Any]] | None = None) -> None:
+        self._polygons = dict(polygons_by_minutes or {})
+
+    def get_isochrone(
+        self,
+        point: GeoPoint,
+        max_travel_minutes: int,
+        transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
+    ) -> dict[str, Any]:
+        return dict(self._polygons.get(max_travel_minutes, _ISO))
+
+
+class _LocalHousingRepo:
+    def __init__(self, transactions: Sequence[Transaction]) -> None:
+        self._transactions = list(transactions)
+
+    def query_transactions_in_area(
+        self,
+        area_geojson: Mapping[str, Any],
+        *,
+        housing_types: Sequence[HousingType] | None = None,
+        deals: Sequence[Deal] | None = None,
+    ) -> list[Transaction]:
+        polygon = shape(dict(area_geojson))
+        return [
+            tx
+            for tx in self._transactions
+            if polygon.contains(Point(tx.lon, tx.lat))
+            and (housing_types is None or tx.housing_type in housing_types)
+            and (deals is None or tx.deal in deals)
+        ]
+
+
+def _sample_transactions(
+    count: int,
+    *,
+    precision: Precision = Precision.JIBUN,
+) -> list[Transaction]:
+    # Space longitudes inside _ISO ([127.0, 127.06]); lon for i=1 is 127.015, i>=2 increases by 0.0001.
+    return [
+        Transaction(
+            housing_type=HousingType.APARTMENT,
+            deal=Deal.JEONSE,
+            amount_manwon=30_000,
+            monthly_rent_manwon=0,
+            floor_space=59.5,
+            location_id=i,
+            precision=precision,
+            lat=37.505,
+            lon=127.015 + (i - 1) * 0.0001,
+            sigungu="서울특별시 강남구 역삼동",
+            jibun=f"{i}",
+            road=f"테헤란로 {i}",
+            building_name=f"테스트아파트 {i}",
+            contract_date="2026-10-15",
+        )
+        for i in range(1, count + 1)
+    ]
+
+
+class _CountingNeighborhoodAssessor:
     def __init__(
         self,
-        count: int | Sequence[int],
         *,
-        precision: Precision = Precision.JIBUN,
+        results: Sequence[NeighborhoodAssessment | None | Exception] = (),
     ) -> None:
-        self._counts = [count] if isinstance(count, int) else list(count)
-        self._precision = precision
+        self.calls: list[int] = []
+        self._results = list(results)
 
-    def search(self, criteria: SearchCriteria) -> SearchResult:
-        current_count = self._counts.pop(0) if len(self._counts) > 1 else self._counts[0]
-        resolved = tuple(
-            ResolvedCommuteConstraint(
-                constraint=c,
-                destination=GeocodedLocation(
-                    query=c.destination_query,
-                    lat=37.5000263,
-                    lon=127.0365456,
-                    road_address="서울특별시 강남구 테헤란로 152",
-                ),
-                isochrone_geojson=dict(_ISO),
-            )
-            for c in criteria.commute_constraints
+    def assess(
+        self,
+        candidate: Candidate,
+        *,
+        criteria: SearchCriteria,
+    ) -> NeighborhoodAssessment | None:
+        self.calls.append(candidate.location_id)
+        if self._results:
+            outcome = self._results.pop(0) if len(self._results) > 1 else self._results[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        return NeighborhoodAssessment(
+            summary=f"On-demand report for {candidate.address}.",
+            highlights=("Close to Line 2 subway",),
+            concerns=("Busy main avenue nearby",),
         )
-        cands = [
-            Candidate(
-                location_id=i,
-                housing_type=HousingType.APARTMENT,
-                deal=Deal.JEONSE,
-                precision=self._precision,
-                transaction_count=9,
-                lat=37.50 + i * 0.001,
-                lon=127.03,
-                address=f"서울특별시 강남구 역삼동 {i}",
-                building_name=f"테스트아파트 {i}",
-                latest_amount_manwon=30_000,
-                latest_floor_space=59.5,
-                latest_contract_date="2026-10-15",
-            )
-            for i in range(1, current_count + 1)
-        ]
-        return SearchResult(
-            resolved_constraints=resolved,
-            required_intersection_geojson=dict(_ISO) if current_count > 0 else None,
-            candidates=cands,
-            outcome=classify_outcome(current_count),
-            total_matching_transactions=sum(c.transaction_count for c in cands),
-        )
+
+
+def _make_test_runtime(
+    tmp_path: Path,
+    *,
+    candidate_count: int = 5,
+    precision: Precision = Precision.JIBUN,
+    updates: Sequence[ConstraintUpdate] = (),
+    feedbacks: Sequence[RelaxationFeedback] = (),
+    polygons_by_minutes: Mapping[int, dict[str, Any]] | None = None,
+    assessor: _CountingNeighborhoodAssessor | None = None,
+    cache_name: str = "shell_cache.sqlite",
+) -> OptiHomeRuntime:
+    return OptiHomeRuntime(
+        cache_path=tmp_path / cache_name,
+        geocoder=_LocalGeocoder(),
+        isochrone_provider=_LocalIsochroneProvider(polygons_by_minutes),
+        housing_repo=_LocalHousingRepo(
+            _sample_transactions(candidate_count, precision=precision)
+        ),
+        llm=_StubLLM(updates=updates, feedbacks=feedbacks),
+        classifier=_StubClassifier(),
+        neighborhood_assessor=assessor or _CountingNeighborhoodAssessor(),
+    )
 
 
 class _StubLLM:
@@ -202,120 +290,114 @@ def test_streamlit_shell_boots_with_guided_wizard_card_and_no_chat_log() -> None
     assert len(at.chat_message) == 0
 
 
-def test_guided_wizard_updates_constraints_map_and_ranked_results_live() -> None:
+def test_guided_wizard_updates_constraints_map_and_ranked_results_live(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
     work = CommuteConstraint(
         label="Work",
         destination_query="서울특별시 강남구 테헤란로 152",
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService(count=15),
-        llm=_StubLLM(
-            [
-                ConstraintUpdate(
-                    commute_constraints=(work,),
-                    budget_max_deposit=50_000,
-                    deals=(Deal.JEONSE,),
-                    housing_types=(HousingType.APARTMENT,),
-                    min_floor_space=59.0,
-                ),
-                ConstraintUpdate(),  # Exhaust EXTRA_COMMUTE -> TARGET_REACHED
-            ]
-        ),
-        classifier=_StubClassifier(),
-    )
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=15,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=50_000,
+                deals=(Deal.JEONSE,),
+                housing_types=(HousingType.APARTMENT,),
+                min_floor_space=59.0,
+            ),
+            ConstraintUpdate(),  # Exhaust EXTRA_COMMUTE -> TARGET_REACHED
+        ],
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+        assert not at.exception
 
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.run(timeout=15)
-    assert not at.exception
+        # Turn 1: multi-constraint open-ended reply
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+        at.button[0].click().run(timeout=15)
 
-    # Turn 1: multi-constraint open-ended reply
-    at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
-    at.button[0].click().run(timeout=15)
+        assert not at.exception
+        assert any(m.label == "Candidates" and m.value == "15" for m in at.metric)
+        assert any("Next step prompt for extra_commute" in md.value for md in at.markdown)
+        assert any("50,000만원" in md.value for md in at.markdown)
 
-    assert not at.exception
-    assert any(m.label == "Candidates" and m.value == "15" for m in at.metric)
-    assert any("Next step prompt for extra_commute" in md.value for md in at.markdown)
-    assert any("50,000만원" in md.value for md in at.markdown)
+        # Turn 2: exhaust last topic -> resolveOutcome transitions TOO_MANY -> TARGET_REACHED
+        at.text_area[0].input("No other destinations")
+        at.button[0].click().run(timeout=15)
 
-    # Turn 2: exhaust last topic -> resolveOutcome transitions TOO_MANY -> TARGET_REACHED
-    at.text_area[0].input("No other destinations")
-    at.button[0].click().run(timeout=15)
-
-    assert not at.exception
-    state = at.session_state["wizard_state"]
-    assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
-    assert len(state.last_result.candidates) == 15
-    assert any("테스트아파트 1" in md.value for md in at.markdown)
-    assert any("all 15 shown on map" in c.value for c in at.caption)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
+        assert len(state.last_result.candidates) == 15
+        assert any("테스트아파트 1" in md.value for md in at.markdown)
+        assert any("all 15 shown on map" in c.value for c in at.caption)
 
 
-def test_streamlit_sparse_results_runs_background_relaxation_and_reports_update() -> None:
+def test_streamlit_sparse_results_runs_background_relaxation_and_reports_update(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
     work = CommuteConstraint(
         label="Work",
         destination_query="서울특별시 강남구 테헤란로 152",
         max_travel_minutes=10,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService([1, 6]),
-        llm=_StubLLM(
-            updates=[ConstraintUpdate(commute_constraints=(work,), budget_max_deposit=30_000)],
-            feedbacks=[RelaxationFeedback(accept_relaxed=True)],
-        ),
-        classifier=_StubClassifier(),
-    )
-
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.run(timeout=15)
-
-    at.text_area[0].input("Work at 테헤란로 152 within 10m, deposit 3억")
-    at.button[0].click().run(timeout=15)
-    assert not at.exception
-
-    # Give background thread a brief moment to complete, then rerun so poll_relaxation folds it in
-    deadline = time.monotonic() + 3.0
-    while (
-        at.session_state["wizard_state"].relaxation_status is RelaxationStatus.RUNNING
-        and time.monotonic() < deadline
-    ):
-        time.sleep(0.02)
+    # 10m polygon includes only tx 1 (lon=127.015); 25m polygon includes all 6 (127.015..127.0155)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=6,
+        updates=[ConstraintUpdate(commute_constraints=(work,), budget_max_deposit=30_000)],
+        feedbacks=[RelaxationFeedback(accept_relaxed=True)],
+        polygons_by_minutes={
+            10: _rect_poly(127.0149, 127.01505),
+            25: _rect_poly(127.0149, 127.016),
+        },
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
         at.run(timeout=15)
 
-    assert not at.exception
-    state = at.session_state["wizard_state"]
-    assert state.relaxation_status is RelaxationStatus.READY
-    assert state.pending_relaxation is not None
-    assert any(m.label == "Candidates" and m.value == "6" for m in at.metric)
-    assert any("+5" in md.value for md in at.markdown)
+        at.text_area[0].input("Work at 테헤란로 152 within 10m, deposit 3억")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
 
-    # User accepts eased constraints -> transitions to TARGET_REACHED
-    at.text_area[0].input("Accept the eased commute time")
-    at.button[0].click().run(timeout=15)
-    assert not at.exception
-    final_state = at.session_state["wizard_state"]
-    assert final_state.resolved_outcome is SearchOutcome.TARGET_REACHED
-    assert final_state.pending_relaxation is None
+        # Give background thread a brief moment to complete, then rerun so poll_relaxation folds it in
+        deadline = time.monotonic() + 3.0
+        while (
+            at.session_state["wizard_state"].relaxation_status is RelaxationStatus.RUNNING
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+            at.run(timeout=15)
 
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.relaxation_status is RelaxationStatus.READY
+        assert state.pending_relaxation is not None
+        assert any(m.label == "Candidates" and m.value == "6" for m in at.metric)
+        assert any("+5" in md.value for md in at.markdown)
 
-class _StubNeighborhoodAssessor:
-    def assess(
-        self,
-        candidate: Candidate,
-        *,
-        criteria: SearchCriteria,
-    ) -> NeighborhoodAssessment:
-        return NeighborhoodAssessment(
-            summary=f"Quiet residential pocket near {candidate.address}.",
-            highlights=("Walkable subway access",),
-            concerns=("Limited street parking",),
-        )
+        # User accepts eased constraints -> transitions to TARGET_REACHED
+        at.text_area[0].input("Accept the eased commute time")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
+        final_state = at.session_state["wizard_state"]
+        assert final_state.resolved_outcome is SearchOutcome.TARGET_REACHED
+        assert final_state.pending_relaxation is None
 
 
 def test_clicking_candidate_pin_displays_user_driven_inspection_card_and_precision_caveat(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     work = CommuteConstraint(
@@ -324,123 +406,60 @@ def test_clicking_candidate_pin_displays_user_driven_inspection_card_and_precisi
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService(count=15, precision=Precision.DONG),
-        llm=_StubLLM(
-            [
-                ConstraintUpdate(
-                    commute_constraints=(work,),
-                    budget_max_deposit=40_000,
-                )
-            ]
-        ),
-        classifier=_StubClassifier(),
-    )
-
     click_payload: dict[str, Any] = {}
     monkeypatch.setattr(
         "optihome.ui.map.st_folium",
         lambda *_args, **_kwargs: dict(click_payload),
     )
 
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=15,
+        precision=Precision.DONG,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=40_000,
+            )
+        ],
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
 
-    at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
-    at.button[0].click().run(timeout=15)
-    assert not at.exception
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
 
-    selected = at.session_state["wizard_state"].last_result.candidates[0]
-    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
-    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
-    click_payload["last_object_clicked_count"] = 1
-    at.run(timeout=15)
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        click_payload["last_object_clicked_count"] = 1
+        at.run(timeout=15)
 
-    assert not at.exception
-    assert any(selected.building_name in sh.value for sh in at.subheader)
-    assert any("30,000만원" in md.value for md in at.markdown)
-    assert any("dong" in info.value for info in at.info)
-    # Unrequested attributes (floor space, transaction count) must not appear in the inspection card
-    assert not any("59.5 m²" in md.value for md in at.markdown)
-    assert not any("Transactions" in md.value for md in at.markdown)
+        assert not at.exception
+        assert any(selected.building_name in sh.value for sh in at.subheader)
+        assert any("30,000만원" in md.value for md in at.markdown)
+        assert any("dong" in info.value for info in at.info)
+        # Unrequested attributes (floor space, transaction count) must not appear in the inspection card
+        assert not any("59.5 m²" in md.value for md in at.markdown)
+        assert not any("Transactions" in md.value for md in at.markdown)
 
-    # Closing the card clears selection and does not immediately reopen on the same click payload
-    close_btn = next(b for b in at.button if b.label == "Close")
-    close_btn.click().run(timeout=15)
-    assert not at.exception
-    assert not any(selected.building_name in sh.value for sh in at.subheader)
+        # Closing the card clears selection and does not immediately reopen on the same click payload
+        close_btn = next(b for b in at.button if b.label == "Close")
+        close_btn.click().run(timeout=15)
+        assert not at.exception
+        assert not any(selected.building_name in sh.value for sh in at.subheader)
 
-    # Re-clicking the same pin increments last_object_clicked_count and re-opens the card
-    click_payload["last_object_clicked_count"] = 2
-    at.run(timeout=15)
-    assert not at.exception
-    assert any(selected.building_name in sh.value for sh in at.subheader)
-
-
-def test_inspection_card_renders_pluggable_neighborhood_assessment_seam(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assessor: NeighborhoodAssessor = _StubNeighborhoodAssessor()
-    work = CommuteConstraint(
-        label="Work",
-        destination_query="서울특별시 강남구 테헤란로 152",
-        max_travel_minutes=30,
-        priority=Priority.REQUIRED,
-    )
-    controller = WizardController(
-        search_service=_StubSearchService(count=4, precision=Precision.JIBUN),
-        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
-        classifier=_StubClassifier(),
-    )
-
-    click_payload: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "optihome.ui.map.st_folium",
-        lambda *_args, **_kwargs: dict(click_payload),
-    )
-
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.session_state["neighborhood_assessor"] = assessor
-    at.run(timeout=15)
-
-    at.text_area[0].input("Work at 테헤란로 152 within 30m")
-    at.button[0].click().run(timeout=15)
-
-    selected = at.session_state["wizard_state"].last_result.candidates[0]
-    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
-    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
-    at.run(timeout=15)
-
-    assert not at.exception
-    assert any("Quiet residential pocket" in md.value for md in at.markdown)
-    assert any("Walkable subway access" in md.value for md in at.markdown)
-    assert any("Limited street parking" in md.value for md in at.markdown)
+        # Re-clicking the same pin increments last_object_clicked_count and re-opens the card
+        click_payload["last_object_clicked_count"] = 2
+        at.run(timeout=15)
+        assert not at.exception
+        assert any(selected.building_name in sh.value for sh in at.subheader)
 
 
-class _CountingNeighborhoodAssessor:
-    def __init__(self, *, error: Exception | None = None) -> None:
-        self.calls: list[int] = []
-        self._error = error
-
-    def assess(
-        self,
-        candidate: Candidate,
-        *,
-        criteria: SearchCriteria,
-    ) -> NeighborhoodAssessment:
-        self.calls.append(candidate.location_id)
-        if self._error is not None:
-            raise self._error
-        return NeighborhoodAssessment(
-            summary=f"On-demand report for {candidate.address}.",
-            highlights=("Close to Line 2 subway",),
-            concerns=("Busy main avenue nearby",),
-        )
-
-
-def test_on_demand_neighborhood_panel_keeps_pin_click_instant_and_caches_in_session(
+def test_inspection_card_requests_neighborhood_assessment_through_runtime_and_uses_single_cache(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assessor = _CountingNeighborhoodAssessor()
@@ -450,56 +469,81 @@ def test_on_demand_neighborhood_panel_keeps_pin_click_instant_and_caches_in_sess
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService(count=4, precision=Precision.JIBUN),
-        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
-        classifier=_StubClassifier(),
-    )
-
     click_payload: dict[str, Any] = {}
     monkeypatch.setattr(
         "optihome.ui.map.st_folium",
         lambda *_args, **_kwargs: dict(click_payload),
     )
 
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.session_state["neighborhood_panel"] = make_on_demand_neighborhood_panel(assessor)
-    at.run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=4,
+        updates=[ConstraintUpdate(commute_constraints=(work,))],
+        assessor=assessor,
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
 
-    at.text_area[0].input("Work at 테헤란로 152 within 30m")
-    at.button[0].click().run(timeout=15)
+        at.text_area[0].input("Work at 테헤란로 152 within 30m")
+        at.button[0].click().run(timeout=15)
 
-    selected = at.session_state["wizard_state"].last_result.candidates[0]
-    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
-    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
-    at.run(timeout=15)
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        click_payload["last_object_clicked_count"] = 1
+        at.run(timeout=15)
 
-    # Pin selection is instant: assessor has not been called yet, button is shown
-    assert not at.exception
-    assert assessor.calls == []
-    gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        # Pin selection is instant: assessor has not been called yet, button is shown
+        assert not at.exception
+        assert assessor.calls == []
+        gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
 
-    # Clicking the button fetches once and displays the assessment
-    gen_btn.click().run(timeout=15)
-    assert not at.exception
-    assert assessor.calls == [selected.location_id]
-    assert any("On-demand report for" in md.value for md in at.markdown)
-    assert any("Close to Line 2 subway" in md.value for md in at.markdown)
-    assert any("Busy main avenue nearby" in md.value for md in at.markdown)
+        # Clicking the button executes through runtime orchestration and displays the assessment
+        gen_btn.click().run(timeout=15)
+        assert not at.exception
+        assert assessor.calls == [selected.location_id]
+        assert (
+            at.session_state["wizard_state"].neighborhood_assessment.status
+            is NeighborhoodAssessmentStatus.READY
+        )
+        assert any("On-demand report for" in md.value for md in at.markdown)
+        assert any("Close to Line 2 subway" in md.value for md in at.markdown)
+        assert any("Busy main avenue nearby" in md.value for md in at.markdown)
 
-    # Subsequent reruns serve from session_state cache without calling assessor again
-    at.run(timeout=15)
-    assert not at.exception
-    assert assessor.calls == [selected.location_id]
-    assert any("On-demand report for" in md.value for md in at.markdown)
+        # Subsequent passive reruns display from WizardState without calling assessor again
+        at.run(timeout=15)
+        assert not at.exception
+        assert assessor.calls == [selected.location_id]
+        assert any("On-demand report for" in md.value for md in at.markdown)
+
+        # Closing, re-opening the same pin, and requesting again hits the single SqliteApiCache
+        next(b for b in at.button if b.label == "Close").click().run(timeout=15)
+        assert not at.exception
+        click_payload["last_object_clicked_count"] = 2
+        at.run(timeout=15)
+        assert not at.exception
+        reopened_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        reopened_btn.click().run(timeout=15)
+        assert not at.exception
+        assert assessor.calls == [selected.location_id]
+        assert any("On-demand report for" in md.value for md in at.markdown)
 
 
-def test_on_demand_neighborhood_panel_degrades_gracefully_on_error(
+def test_neighborhood_assessment_degrades_gracefully_on_error_and_allows_retry(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    recovered = NeighborhoodAssessment(
+        summary="Recovered neighborhood summary.",
+        highlights=("Easy walk to subway",),
+        concerns=("Traffic during rush hour",),
+    )
     failing_assessor = _CountingNeighborhoodAssessor(
-        error=NeighborhoodAssessmentError("Gemini temporarily unavailable")
+        results=[
+            NeighborhoodAssessmentError("Gemini temporarily unavailable"),
+            recovered,
+        ]
     )
     work = CommuteConstraint(
         label="Work",
@@ -507,40 +551,104 @@ def test_on_demand_neighborhood_panel_degrades_gracefully_on_error(
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService(count=4, precision=Precision.JIBUN),
-        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
-        classifier=_StubClassifier(),
-    )
-
     click_payload: dict[str, Any] = {}
     monkeypatch.setattr(
         "optihome.ui.map.st_folium",
         lambda *_args, **_kwargs: dict(click_payload),
     )
 
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.session_state["neighborhood_panel"] = make_on_demand_neighborhood_panel(failing_assessor)
-    at.run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=4,
+        updates=[ConstraintUpdate(commute_constraints=(work,))],
+        assessor=failing_assessor,
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
 
-    at.text_area[0].input("Work at 테헤란로 152 within 30m")
-    at.button[0].click().run(timeout=15)
+        at.text_area[0].input("Work at 테헤란로 152 within 30m")
+        at.button[0].click().run(timeout=15)
 
-    selected = at.session_state["wizard_state"].last_result.candidates[0]
-    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
-    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
-    at.run(timeout=15)
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        at.run(timeout=15)
 
-    gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
-    gen_btn.click().run(timeout=15)
+        gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        gen_btn.click().run(timeout=15)
 
-    assert not at.exception
-    assert len(failing_assessor.calls) == 1
-    assert any("Gemini temporarily unavailable" in w.value for w in at.warning)
+        assert not at.exception
+        assert len(failing_assessor.calls) == 1
+        assert (
+            at.session_state["wizard_state"].neighborhood_assessment.status
+            is NeighborhoodAssessmentStatus.FAILED
+        )
+        assert any("Gemini temporarily unavailable" in w.value for w in at.warning)
+
+        # Passive rerun preserves the warning without re-invoking the failing assessor
+        at.run(timeout=15)
+        assert not at.exception
+        assert len(failing_assessor.calls) == 1
+        assert any("Gemini temporarily unavailable" in w.value for w in at.warning)
+
+        # Retrying after transient outage succeeds and clears the warning
+        retry_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        retry_btn.click().run(timeout=15)
+        assert not at.exception
+        assert len(failing_assessor.calls) == 2
+        assert not at.warning
+        assert any("Recovered neighborhood summary." in md.value for md in at.markdown)
+
+
+def test_neighborhood_assessment_displays_info_when_assessor_returns_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assessor = _CountingNeighborhoodAssessor(results=[None])
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=4,
+        updates=[ConstraintUpdate(commute_constraints=(work,))],
+        assessor=assessor,
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("Work at 테헤란로 152 within 30m")
+        at.button[0].click().run(timeout=15)
+
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        at.run(timeout=15)
+
+        next(b for b in at.button if b.label == "Generate neighborhood assessment").click().run(
+            timeout=15
+        )
+        assert not at.exception
+        assert (
+            at.session_state["wizard_state"].neighborhood_assessment.status
+            is NeighborhoodAssessmentStatus.UNAVAILABLE
+        )
+        assert any("No neighborhood assessment available" in info.value for info in at.info)
 
 
 def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     work = CommuteConstraint(
@@ -552,87 +660,76 @@ def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
     monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
 
     # Case 1: within map cap (15 <= DEFAULT_MAX_MAP_MARKERS) -> no capped-map notice
-    small_controller = WizardController(
-        search_service=_StubSearchService(count=15),
-        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
-        classifier=_StubClassifier(),
-    )
-    at_small = AppTest.from_file(str(APP_PATH))
-    at_small.session_state["wizard_controller"] = small_controller
-    at_small.run(timeout=15)
-    at_small.text_area[0].input("Work at 테헤란로 152 within 30m")
-    at_small.button[0].click().run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=15,
+        updates=[ConstraintUpdate(commute_constraints=(work,))],
+        cache_name="small_cache.sqlite",
+    ) as small_runtime:
+        at_small = AppTest.from_file(str(APP_PATH))
+        at_small.session_state["runtime"] = small_runtime
+        at_small.run(timeout=15)
+        at_small.text_area[0].input("Work at 테헤란로 152 within 30m")
+        at_small.button[0].click().run(timeout=15)
 
-    assert not at_small.exception
-    assert not any("candidates on the map" in c.value for c in at_small.caption)
+        assert not at_small.exception
+        assert not any("candidates on the map" in c.value for c in at_small.caption)
 
     # Case 2: exceeds map cap -> capped-map notice renders and ranked caption is honest
     total = DEFAULT_MAX_MAP_MARKERS + 50
-    large_controller = WizardController(
-        search_service=_StubSearchService(count=total),
-        llm=_StubLLM(
-            [
-                ConstraintUpdate(
-                    commute_constraints=(work,),
-                    budget_max_deposit=50_000,
-                    deals=(Deal.JEONSE,),
-                    housing_types=(HousingType.APARTMENT,),
-                    min_floor_space=59.0,
-                ),
-                ConstraintUpdate(),  # Exhaust EXTRA_COMMUTE -> TARGET_REACHED with > cap candidates
-            ]
-        ),
-        classifier=_StubClassifier(),
-    )
-    at_large = AppTest.from_file(str(APP_PATH))
-    at_large.session_state["wizard_controller"] = large_controller
-    at_large.run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=total,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=50_000,
+                deals=(Deal.JEONSE,),
+                housing_types=(HousingType.APARTMENT,),
+                min_floor_space=59.0,
+            ),
+            ConstraintUpdate(),  # Exhaust EXTRA_COMMUTE -> TARGET_REACHED with > cap candidates
+        ],
+        cache_name="large_cache.sqlite",
+    ) as large_runtime:
+        at_large = AppTest.from_file(str(APP_PATH))
+        at_large.session_state["runtime"] = large_runtime
+        at_large.run(timeout=15)
 
-    at_large.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
-    at_large.button[0].click().run(timeout=15)
+        at_large.text_area[0].input(
+            "Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²"
+        )
+        at_large.button[0].click().run(timeout=15)
 
-    assert not at_large.exception
-    assert any(m.label == "Candidates" and m.value == f"{total:,}" for m in at_large.metric)
-    expected_notice = (
-        f"Showing top {DEFAULT_MAX_MAP_MARKERS:,} of {total:,} candidates on the map"
-    )
-    assert any(expected_notice in c.value for c in at_large.caption)
+        assert not at_large.exception
+        assert any(m.label == "Candidates" and m.value == f"{total:,}" for m in at_large.metric)
+        expected_notice = (
+            f"Showing top {DEFAULT_MAX_MAP_MARKERS:,} of {total:,} candidates on the map"
+        )
+        assert any(expected_notice in c.value for c in at_large.caption)
 
-    # Turn 2: exhaust last topic -> TARGET_REACHED with > cap candidates
-    at_large.text_area[0].input("No other destinations")
-    at_large.button[0].click().run(timeout=15)
+        # Turn 2: exhaust last topic -> TARGET_REACHED with > cap candidates
+        at_large.text_area[0].input("No other destinations")
+        at_large.button[0].click().run(timeout=15)
 
-    assert not at_large.exception
-    assert any(f"top {DEFAULT_MAX_MAP_MARKERS:,} shown on map" in c.value for c in at_large.caption)
-    assert not any(f"all {total:,} shown on map" in c.value for c in at_large.caption)
+        assert not at_large.exception
+        assert any(
+            f"top {DEFAULT_MAX_MAP_MARKERS:,} shown on map" in c.value for c in at_large.caption
+        )
+        assert not any(f"all {total:,} shown on map" in c.value for c in at_large.caption)
 
 
 def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores_state(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assessor = _StubNeighborhoodAssessor()
+    assessor = _CountingNeighborhoodAssessor()
     work = CommuteConstraint(
         label="Work",
         destination_query="서울특별시 강남구 테헤란로 152",
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService(count=5),
-        llm=_StubLLM(
-            [
-                ConstraintUpdate(
-                    commute_constraints=(work,),
-                    budget_max_deposit=50_000,
-                    deals=(Deal.JEONSE,),
-                    housing_types=(HousingType.APARTMENT,),
-                    min_floor_space=59.0,
-                ),
-            ]
-        ),
-        classifier=_StubClassifier(),
-    )
-
     seen_selected_keys: list[CandidateKey | None] = []
     real_render_map = map_ui.render_map
 
@@ -643,55 +740,79 @@ def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores
     monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
     monkeypatch.setattr("optihome.ui.map.render_map", _spy_render_map)
 
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.session_state["neighborhood_assessor"] = assessor
-    at.run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=5,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=50_000,
+                deals=(Deal.JEONSE,),
+                housing_types=(HousingType.APARTMENT,),
+                min_floor_space=59.0,
+            ),
+        ],
+        assessor=assessor,
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
 
-    at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
-    at.button[0].click().run(timeout=15)
-    assert not at.exception
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
 
-    state = at.session_state["wizard_state"]
-    assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
-    target = state.last_result.candidates[1]
-    target_key = candidate_key(target)
-    btn_key = f"inspect_ranked_{target.location_id}_{target.housing_type.value}_{target.deal.value}"
+        state = at.session_state["wizard_state"]
+        assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
+        target = state.last_result.candidates[1]
+        target_key = candidate_key(target)
+        btn_key = (
+            f"inspect_ranked_{target.location_id}_{target.housing_type.value}_{target.deal.value}"
+        )
 
-    inspect_btn = next(b for b in at.button if b.key == btn_key)
-    assert inspect_btn.label == "Inspect"
-    assert not inspect_btn.disabled
+        inspect_btn = next(b for b in at.button if b.key == btn_key)
+        assert inspect_btn.label == "Inspect"
+        assert not inspect_btn.disabled
 
-    seen_selected_keys.clear()
-    inspect_btn.click().run(timeout=15)
-    assert not at.exception
+        seen_selected_keys.clear()
+        inspect_btn.click().run(timeout=15)
+        assert not at.exception
 
-    # Selected key is stored, passed to render_map, inspection card + Feature 4 panel render
-    assert at.session_state["selected_candidate_key"] == target_key
-    assert seen_selected_keys[-1] == target_key
-    assert any(target.building_name in sh.value for sh in at.subheader)
-    assert any(f"Quiet residential pocket near {target.address}." in md.value for md in at.markdown)
+        # Selected key is stored on WizardState, passed to render_map, inspection card renders on-demand
+        assert at.session_state["wizard_state"].selected_candidate_key == target_key
+        assert seen_selected_keys[-1] == target_key
+        assert any(target.building_name in sh.value for sh in at.subheader)
+        assert assessor.calls == []
 
-    # Ranked list reflects the selected state with a disabled "Inspecting" button
-    selected_btn = next(b for b in at.button if b.key == btn_key)
-    assert selected_btn.label == "Inspecting"
-    assert selected_btn.disabled
+        # Requesting neighborhood assessment flows through runtime and displays the assessment
+        next(b for b in at.button if b.label == "Generate neighborhood assessment").click().run(
+            timeout=15
+        )
+        assert not at.exception
+        assert assessor.calls == [target.location_id]
+        assert any(f"On-demand report for {target.address}." in md.value for md in at.markdown)
 
-    # Closing the inspection card clears selection, updates render_map, and restores "Inspect"
-    seen_selected_keys.clear()
-    close_btn = next(b for b in at.button if b.label == "Close")
-    close_btn.click().run(timeout=15)
-    assert not at.exception
+        # Ranked list reflects the selected state with a disabled "Inspecting" button
+        selected_btn = next(b for b in at.button if b.key == btn_key)
+        assert selected_btn.label == "Inspecting"
+        assert selected_btn.disabled
 
-    assert "selected_candidate_key" not in at.session_state
-    assert seen_selected_keys[-1] is None
-    assert not any(target.building_name in sh.value for sh in at.subheader)
-    restored_btn = next(b for b in at.button if b.key == btn_key)
-    assert restored_btn.label == "Inspect"
-    assert not restored_btn.disabled
+        # Closing the inspection card clears selection, updates render_map, and restores "Inspect"
+        seen_selected_keys.clear()
+        close_btn = next(b for b in at.button if b.label == "Close")
+        close_btn.click().run(timeout=15)
+        assert not at.exception
+
+        assert at.session_state["wizard_state"].selected_candidate_key is None
+        assert seen_selected_keys[-1] is None
+        assert not any(target.building_name in sh.value for sh in at.subheader)
+        restored_btn = next(b for b in at.button if b.key == btn_key)
+        assert restored_btn.label == "Inspect"
+        assert not restored_btn.disabled
 
 
 def test_map_pin_click_immediately_syncs_render_map_highlight_without_looping(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     work = CommuteConstraint(
@@ -700,22 +821,6 @@ def test_map_pin_click_immediately_syncs_render_map_highlight_without_looping(
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    controller = WizardController(
-        search_service=_StubSearchService(count=5),
-        llm=_StubLLM(
-            [
-                ConstraintUpdate(
-                    commute_constraints=(work,),
-                    budget_max_deposit=50_000,
-                    deals=(Deal.JEONSE,),
-                    housing_types=(HousingType.APARTMENT,),
-                    min_floor_space=59.0,
-                ),
-            ]
-        ),
-        classifier=_StubClassifier(),
-    )
-
     click_payload: dict[str, Any] = {}
     seen_selected_keys: list[CandidateKey | None] = []
     real_render_map = map_ui.render_map
@@ -730,45 +835,80 @@ def test_map_pin_click_immediately_syncs_render_map_highlight_without_looping(
     )
     monkeypatch.setattr("optihome.ui.map.render_map", _spy_render_map)
 
-    at = AppTest.from_file(str(APP_PATH))
-    at.session_state["wizard_controller"] = controller
-    at.run(timeout=15)
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=5,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=50_000,
+                deals=(Deal.JEONSE,),
+                housing_types=(HousingType.APARTMENT,),
+                min_floor_space=59.0,
+            ),
+        ],
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
 
-    at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
-    at.button[0].click().run(timeout=15)
-    assert not at.exception
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
 
-    selected = at.session_state["wizard_state"].last_result.candidates[0]
-    selected_key = candidate_key(selected)
-    btn_key = (
-        f"inspect_ranked_{selected.location_id}_"
-        f"{selected.housing_type.value}_{selected.deal.value}"
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        selected_key = candidate_key(selected)
+        btn_key = (
+            f"inspect_ranked_{selected.location_id}_"
+            f"{selected.housing_type.value}_{selected.deal.value}"
+        )
+
+        seen_selected_keys.clear()
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        click_payload["last_object_clicked_count"] = 1
+        at.run(timeout=15)
+
+        assert not at.exception
+        assert at.session_state["wizard_state"].selected_candidate_key == selected_key
+        # First render saw None, guarded rerun immediately passed selected_key, and stopped (no loop)
+        assert seen_selected_keys == [None, selected_key]
+        assert any(selected.building_name in sh.value for sh in at.subheader)
+        ranked_btn = next(b for b in at.button if b.key == btn_key)
+        assert ranked_btn.label == "Inspecting"
+        assert ranked_btn.disabled
+
+        # A subsequent rerun with the same click payload does not re-trigger another rerun
+        seen_selected_keys.clear()
+        at.run(timeout=15)
+        assert not at.exception
+        assert seen_selected_keys == [selected_key]
+
+
+def test_inspection_ui_is_pure_presentation_without_ports_cache_or_panel_factories() -> None:
+    tree = ast.parse(INSPECTION_UI_PATH.read_text(encoding="utf-8"))
+    imported_modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported_modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            imported_modules.append(node.module)
+
+    forbidden_prefixes = ("optihome.ports", "optihome.adapters", "optihome.app")
+    assert not any(
+        mod == prefix or mod.startswith(f"{prefix}.")
+        for mod in imported_modules
+        for prefix in forbidden_prefixes
     )
-
-    seen_selected_keys.clear()
-    click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
-    click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
-    click_payload["last_object_clicked_count"] = 1
-    at.run(timeout=15)
-
-    assert not at.exception
-    assert at.session_state["selected_candidate_key"] == selected_key
-    # First render saw None, guarded rerun immediately passed selected_key, and stopped (no loop)
-    assert seen_selected_keys == [None, selected_key]
-    assert any(selected.building_name in sh.value for sh in at.subheader)
-    ranked_btn = next(b for b in at.button if b.key == btn_key)
-    assert ranked_btn.label == "Inspecting"
-    assert ranked_btn.disabled
-
-    # A subsequent rerun with the same click payload does not re-trigger another rerun
-    seen_selected_keys.clear()
-    at.run(timeout=15)
-    assert not at.exception
-    assert seen_selected_keys == [selected_key]
+    assert not hasattr(inspection_ui, "NeighborhoodPanelRenderer")
+    assert not hasattr(inspection_ui, "make_neighborhood_panel")
+    assert not hasattr(inspection_ui, "make_on_demand_neighborhood_panel")
+    assert not hasattr(inspection_ui, "_ASSESSMENT_SESSION_KEY")
 
 
-def test_streamlit_entrypoint_does_not_import_concrete_adapters() -> None:
-    tree = ast.parse(APP_PATH.read_text(encoding="utf-8"))
+def test_streamlit_entrypoint_does_not_import_concrete_adapters_or_bypass_runtime() -> None:
+    source = APP_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
     imported_modules: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -781,6 +921,9 @@ def test_streamlit_entrypoint_does_not_import_concrete_adapters() -> None:
         for mod in imported_modules
     )
     assert "optihome.app.runtime" in imported_modules
+    assert "neighborhood_panel" not in source
+    assert "neighborhood_assessor" not in source
+    assert "wizard_controller" not in source
 
 
 def test_streamlit_shell_delegates_to_runtime_and_rotates_run_id_on_start_over(
@@ -789,76 +932,25 @@ def test_streamlit_shell_delegates_to_runtime_and_rotates_run_id_on_start_over(
 ) -> None:
     monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
 
-    class _LocalGeocoder:
-        def geocode(self, query: str) -> GeocodedLocation | None:
-            return GeocodedLocation(
-                query=query,
-                lat=37.5000263,
-                lon=127.0365456,
-                road_address="서울특별시 강남구 테헤란로 152",
-            )
-
-    class _LocalIsochroneProvider:
-        def get_isochrone(
-            self,
-            point: GeoPoint,
-            max_travel_minutes: int,
-            transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
-        ) -> dict[str, Any]:
-            return dict(_ISO)
-
-    class _LocalHousingRepo:
-        def query_transactions_in_area(
-            self,
-            area_geojson: Mapping[str, Any],
-            *,
-            housing_types: Sequence[HousingType] | None = None,
-            deals: Sequence[Deal] | None = None,
-        ) -> list[Transaction]:
-            return [
-                Transaction(
-                    housing_type=HousingType.APARTMENT,
-                    deal=Deal.JEONSE,
-                    amount_manwon=35_000,
-                    monthly_rent_manwon=0,
-                    floor_space=59.5,
-                    location_id=i,
-                    precision=Precision.JIBUN,
-                    lat=37.50 + i * 0.001,
-                    lon=127.03,
-                    sigungu="서울특별시 강남구 역삼동",
-                    jibun=f"{i}",
-                    road=f"테헤란로 {i}",
-                    building_name=f"런타임아파트 {i}",
-                    contract_date="2026-10-15",
-                )
-                for i in range(1, 6)
-            ]
-
     work = CommuteConstraint(
         label="Work",
         destination_query="서울특별시 강남구 테헤란로 152",
         max_travel_minutes=30,
         priority=Priority.REQUIRED,
     )
-    with OptiHomeRuntime(
-        cache_path=tmp_path / "streamlit_runtime.sqlite",
-        geocoder=_LocalGeocoder(),
-        isochrone_provider=_LocalIsochroneProvider(),
-        housing_repo=_LocalHousingRepo(),
-        llm=_StubLLM(
-            [
-                ConstraintUpdate(
-                    commute_constraints=(work,),
-                    budget_max_deposit=50_000,
-                    deals=(Deal.JEONSE,),
-                    housing_types=(HousingType.APARTMENT,),
-                    min_floor_space=59.0,
-                )
-            ]
-        ),
-        classifier=_StubClassifier(),
-        neighborhood_assessor=_StubNeighborhoodAssessor(),
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=5,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=50_000,
+                deals=(Deal.JEONSE,),
+                housing_types=(HousingType.APARTMENT,),
+                min_floor_space=59.0,
+            )
+        ],
+        cache_name="streamlit_runtime.sqlite",
     ) as runtime:
         at = AppTest.from_file(str(APP_PATH))
         at.session_state["runtime"] = runtime

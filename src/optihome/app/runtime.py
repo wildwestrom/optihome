@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
 from typing import Protocol, Self, TypeVar
@@ -25,13 +26,19 @@ from optihome.adapters import (
 from optihome.app.relaxation import BackgroundRelaxationRunner
 from optihome.app.search import SearchService
 from optihome.app.wizard import WizardController, WizardState, generate_run_id
-from optihome.domain import Candidate, NeighborhoodAssessment, SearchCriteria
+from optihome.domain import (
+    CandidateInspection,
+    CandidateKey,
+    NeighborhoodAssessmentState,
+    NeighborhoodAssessmentStatus,
+)
 from optihome.ports import (
     Classifier,
     Geocoder,
     HousingRepository,
     IsochroneProvider,
     LLMClient,
+    NeighborhoodAssessmentError,
     NeighborhoodAssessor,
 )
 
@@ -224,14 +231,46 @@ class OptiHomeRuntime:
         """Poll any in-flight background relaxation job for ``state``."""
         return self._wizard_controller.poll_relaxation(state)
 
-    def assess_neighborhood(
+    def select_candidate(
         self,
-        candidate: Candidate,
-        *,
-        criteria: SearchCriteria,
-    ) -> NeighborhoodAssessment | None:
-        """Produce a qualitative neighborhood assessment for ``candidate`` via the shared cache."""
-        return self._neighborhood_assessor.assess(candidate, criteria=criteria)
+        state: WizardState,
+        selected_key: CandidateKey | None,
+    ) -> WizardState:
+        """Select a ``Candidate`` for inspection or clear the current selection."""
+        return self._wizard_controller.select_candidate(state, selected_key)
+
+    def inspect_candidate(self, state: WizardState) -> CandidateInspection | None:
+        """Build the user-driven ``CandidateInspection`` view for the selected candidate."""
+        return self._wizard_controller.inspect_candidate(state)
+
+    def assess_neighborhood(self, state: WizardState) -> WizardState:
+        """Produce a qualitative neighborhood assessment for the currently selected candidate."""
+        candidate = WizardController.selected_candidate(state)
+        if candidate is None:
+            raise ValueError("No candidate is currently selected for neighborhood assessment.")
+
+        try:
+            assessment = self._neighborhood_assessor.assess(
+                candidate,
+                criteria=state.criteria,
+            )
+        except NeighborhoodAssessmentError as exc:
+            next_assessment = NeighborhoodAssessmentState(
+                status=NeighborhoodAssessmentStatus.FAILED,
+                error=str(exc).strip() or type(exc).__name__,
+            )
+        else:
+            if assessment is None:
+                next_assessment = NeighborhoodAssessmentState(
+                    status=NeighborhoodAssessmentStatus.UNAVAILABLE,
+                )
+            else:
+                next_assessment = NeighborhoodAssessmentState(
+                    status=NeighborhoodAssessmentStatus.READY,
+                    assessment=assessment,
+                )
+
+        return replace(state, neighborhood_assessment=next_assessment)
 
     def shutdown(self, *, wait: bool = True) -> None:
         """Cancel active relaxation jobs and close the background relaxation worker pool."""
