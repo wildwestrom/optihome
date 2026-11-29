@@ -1,0 +1,208 @@
+"""Canonical deterministic JSON-safe serialization for OptiHome domain types."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Mapping, Sequence
+from enum import StrEnum
+from typing import Any, overload
+
+from optihome.domain.inspection import precision_caveat
+from optihome.domain.models import (
+    Budget,
+    Candidate,
+    CommuteConstraint,
+    GeoPoint,
+    SearchCriteria,
+)
+from optihome.domain.relaxation import RelaxationAttempt
+
+
+def _dump_canonical_json(encoded: Any) -> str:
+    return json.dumps(
+        encoded,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _finite_float(value: float, *, ndigits: int | None = None) -> float:
+    if not math.isfinite(value):
+        raise ValueError(f"Cannot serialize non-finite float value: {value!r}")
+    rounded = round(float(value), ndigits) if ndigits is not None else float(value)
+    return 0.0 if rounded == 0.0 else rounded
+
+
+def _optional_finite_float(value: float | None) -> float | None:
+    if value is None or math.isnan(value):
+        return None
+    return _finite_float(value)
+
+
+def _mapping_key_str(key: Any) -> str:
+    if isinstance(key, StrEnum):
+        return str(key.value)
+    if isinstance(key, str):
+        return key
+    raise TypeError(f"Mapping keys must be str or StrEnum, got {type(key).__name__}")
+
+
+def _sorted_unique_enum_values(items: Sequence[StrEnum] | None) -> list[str] | None:
+    if items is None:
+        return None
+    return sorted({item.value for item in items})
+
+
+def _serialize_budget(budget: Budget) -> dict[str, Any]:
+    return {
+        "max_sale_manwon": budget.max_sale,
+        "max_deposit_manwon": budget.max_deposit,
+        "max_monthly_rent_manwon": budget.max_monthly_rent,
+    }
+
+
+def _serialize_commute_constraint(constraint: CommuteConstraint) -> dict[str, Any]:
+    return {
+        "label": constraint.label,
+        "destination_query": constraint.destination_query,
+        "max_travel_minutes": int(constraint.max_travel_minutes),
+        "priority": constraint.priority.value,
+        "transport_mode": constraint.transport_mode.value,
+    }
+
+
+def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
+    return {
+        "commute_constraints": [
+            _serialize_commute_constraint(c) for c in criteria.commute_constraints
+        ],
+        "budget": _serialize_budget(criteria.budget),
+        "housing_types": _sorted_unique_enum_values(criteria.housing_types),
+        "deals": _sorted_unique_enum_values(criteria.deals),
+        "min_floor_space_m2": _optional_finite_float(criteria.min_floor_space),
+    }
+
+
+def _serialize_geo_point(point: GeoPoint) -> dict[str, Any]:
+    return {
+        "lat": _finite_float(point.lat, ndigits=6),
+        "lon": _finite_float(point.lon, ndigits=6),
+    }
+
+
+def _serialize_candidate(candidate: Candidate) -> dict[str, Any]:
+    return {
+        "location_id": int(candidate.location_id),
+        "housing_type": candidate.housing_type.value,
+        "deal": candidate.deal.value,
+        "geocoding_precision": candidate.precision.value,
+        "precision_caveat": precision_caveat(candidate.precision),
+        "transaction_count": int(candidate.transaction_count),
+        "lat": _finite_float(candidate.lat, ndigits=6),
+        "lon": _finite_float(candidate.lon, ndigits=6),
+        "address": candidate.address,
+        "building_name": candidate.building_name,
+        "latest_amount_manwon": int(candidate.latest_amount_manwon),
+        "latest_monthly_rent_manwon": int(candidate.latest_monthly_rent_manwon),
+        "latest_floor_space_m2": _optional_finite_float(candidate.latest_floor_space),
+        "latest_contract_date": candidate.latest_contract_date,
+        "matched_preferred_commutes": list(candidate.matched_preferred),
+    }
+
+
+def _serialize_relaxation_attempt(attempt: RelaxationAttempt) -> dict[str, Any]:
+    return {
+        "mode": attempt.mode.value,
+        "actions_applied": [a.value for a in attempt.actions_applied],
+        "descriptions": list(attempt.descriptions),
+        "original_count": int(attempt.original_count),
+        "new_count": len(attempt.result.candidates),
+        "additional_candidates": int(attempt.additional_candidates),
+        "outcome": attempt.result.outcome.value,
+        "original_criteria": _serialize_search_criteria(attempt.original_criteria),
+        "relaxed_criteria": _serialize_search_criteria(attempt.relaxed_criteria),
+    }
+
+
+_DomainSerializer = Callable[[Any], dict[str, Any]]
+_SERIALIZERS: dict[type[Any], _DomainSerializer] = {
+    Budget: _serialize_budget,
+    Candidate: _serialize_candidate,
+    CommuteConstraint: _serialize_commute_constraint,
+    GeoPoint: _serialize_geo_point,
+    RelaxationAttempt: _serialize_relaxation_attempt,
+    SearchCriteria: _serialize_search_criteria,
+}
+
+
+@overload
+def serialize_domain(
+    value: (
+        Budget
+        | Candidate
+        | CommuteConstraint
+        | GeoPoint
+        | RelaxationAttempt
+        | SearchCriteria
+    ),
+) -> dict[str, Any]: ...
+
+
+@overload
+def serialize_domain(value: StrEnum) -> str: ...
+
+
+@overload
+def serialize_domain(value: Mapping[Any, Any]) -> dict[str, Any]: ...
+
+
+@overload
+def serialize_domain(value: None) -> None: ...
+
+
+@overload
+def serialize_domain(value: Any) -> Any: ...
+
+
+def serialize_domain(value: Any) -> Any:
+    """Convert domain values, enums, mappings, and collections into JSON-safe Python values."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, StrEnum):
+        return str(value.value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return _finite_float(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raise TypeError(f"Unsupported type for canonical serialization: {type(value).__name__}")
+
+    handler = _SERIALIZERS.get(type(value))
+    if handler is not None:
+        return handler(value)
+
+    if isinstance(value, Mapping):
+        converted = {_mapping_key_str(k): serialize_domain(v) for k, v in value.items()}
+        return {k: converted[k] for k in sorted(converted)}
+
+    if isinstance(value, (set, frozenset)):
+        items = [serialize_domain(item) for item in value]
+        items.sort(key=_dump_canonical_json)
+        return items
+
+    if isinstance(value, Sequence):
+        return [serialize_domain(item) for item in value]
+
+    raise TypeError(f"Unsupported type for canonical serialization: {type(value).__name__}")
+
+
+def canonical_json(value: Any) -> str:
+    """Serialize ``value`` via ``serialize_domain`` into compact deterministic UTF-8 JSON."""
+    return _dump_canonical_json(serialize_domain(value))

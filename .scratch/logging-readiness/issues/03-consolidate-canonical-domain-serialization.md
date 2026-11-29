@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] One canonical serialization module converts domain types (`SearchCriteria`, `Budget`, `CommuteConstraint`, `Priority`, `HousingType`, `Deal`, `Candidate`, `Precision`, `SearchOutcome`, `RelaxationAction`, `RelaxationMode`) to deterministic JSON-safe dicts.
-- [ ] The Gemini wizard adapter, Gemini neighborhood assessor adapter, Jev classifier adapter, and SQLite cache key normalizer all use the canonical serializer rather than maintaining private copies.
-- [ ] Serialized field names are consistent across adapters and stable for deterministic cache keying and JSONL log records.
-- [ ] Tests verify the canonical serializer interface directly and confirm existing adapter and cache tests remain green.
+- [x] One canonical serialization module converts domain types (`SearchCriteria`, `Budget`, `CommuteConstraint`, `Priority`, `HousingType`, `Deal`, `Candidate`, `Precision`, `SearchOutcome`, `RelaxationAction`, `RelaxationMode`) to deterministic JSON-safe dicts.
+- [x] The Gemini wizard adapter, Gemini neighborhood assessor adapter, Jev classifier adapter, and SQLite cache key normalizer all use the canonical serializer rather than maintaining private copies.
+- [x] Serialized field names are consistent across adapters and stable for deterministic cache keying and JSONL log records.
+- [x] Tests verify the canonical serializer interface directly and confirm existing adapter and cache tests remain green.

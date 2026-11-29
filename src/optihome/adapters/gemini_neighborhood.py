@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Callable
 from typing import Any
@@ -17,7 +16,7 @@ from optihome.domain import (
     Candidate,
     NeighborhoodAssessment,
     SearchCriteria,
-    precision_caveat,
+    canonical_json,
 )
 from optihome.ports import NeighborhoodAssessmentError
 
@@ -51,52 +50,6 @@ class _NeighborhoodAssessmentSchema(BaseModel):
     )
 
 
-def _serialize_assessment_payload(
-    candidate: Candidate,
-    criteria: SearchCriteria,
-) -> dict[str, Any]:
-    return {
-        "candidate": {
-            "location_id": candidate.location_id,
-            "address": candidate.address,
-            "building_name": candidate.building_name,
-            "lat": round(candidate.lat, 6),
-            "lon": round(candidate.lon, 6),
-            "housing_type": candidate.housing_type.value,
-            "deal": candidate.deal.value,
-            "latest_amount_manwon": candidate.latest_amount_manwon,
-            "latest_monthly_rent_manwon": candidate.latest_monthly_rent_manwon,
-            "latest_floor_space_m2": candidate.latest_floor_space,
-            "latest_contract_date": candidate.latest_contract_date,
-            "matched_preferred_commutes": list(candidate.matched_preferred),
-            "geocoding_precision": candidate.precision.value,
-            "precision_caveat": precision_caveat(candidate.precision),
-        },
-        "user_criteria": {
-            "commute_constraints": [
-                {
-                    "label": c.label,
-                    "destination_query": c.destination_query,
-                    "max_travel_minutes": c.max_travel_minutes,
-                    "priority": c.priority.value,
-                    "transport_mode": c.transport_mode.value,
-                }
-                for c in criteria.commute_constraints
-            ],
-            "budget": {
-                "max_sale_manwon": criteria.budget.max_sale,
-                "max_deposit_manwon": criteria.budget.max_deposit,
-                "max_monthly_rent_manwon": criteria.budget.max_monthly_rent,
-            },
-            "housing_types": [h.value for h in criteria.housing_types]
-            if criteria.housing_types is not None
-            else None,
-            "deals": [d.value for d in criteria.deals] if criteria.deals is not None else None,
-            "min_floor_space_m2": criteria.min_floor_space,
-        },
-    }
-
-
 class GeminiNeighborhoodAssessor:
     """``NeighborhoodAssessor`` backed by Google Gemini (``google-genai``)."""
 
@@ -128,11 +81,11 @@ class GeminiNeighborhoodAssessor:
     ) -> NeighborhoodAssessment:
         """Generate a qualitative ``NeighborhoodAssessment`` for ``candidate`` via Gemini."""
         client = self._get_client()
-        payload = _serialize_assessment_payload(candidate, criteria)
+        contents = canonical_json({"candidate": candidate, "user_criteria": criteria})
         try:
             response = client.models.generate_content(
                 model=self._model,
-                contents=json.dumps(payload, ensure_ascii=False),
+                contents=contents,
                 config=genai_types.GenerateContentConfig(
                     system_instruction=_ASSESSMENT_SYSTEM_INSTRUCTION,
                     response_mime_type="application/json",

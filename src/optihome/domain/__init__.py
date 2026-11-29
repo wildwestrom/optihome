@@ -45,6 +45,10 @@ from optihome.domain.relaxation import (
     apply_relaxation_action,
     revert_relaxation_actions,
 )
+from optihome.domain.serialization import (
+    canonical_json,
+    serialize_domain,
+)
 from optihome.domain.wizard import (
     NARROWING_TOPICS,
     ConstraintUpdate,
@@ -91,11 +95,13 @@ __all__ = [
     "apply_relaxation_action",
     "build_candidate_inspection",
     "candidate_key",
+    "canonical_json",
     "classify_outcome",
     "find_candidate_by_key",
     "merge_criteria",
     "precision_caveat",
     "resolve_outcome",
     "revert_relaxation_actions",
+    "serialize_domain",
     "topics_populated_by",
 ]

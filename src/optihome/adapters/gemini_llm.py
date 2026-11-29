@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
 from dotenv import load_dotenv
@@ -27,6 +26,7 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     TransportMode,
+    canonical_json,
 )
 from optihome.ports import LLMError
 
@@ -113,44 +113,6 @@ class _RelaxationFeedbackSchema(BaseModel):
     constraint_update: _ConstraintUpdateSchema = Field(default_factory=_ConstraintUpdateSchema)
 
 
-def _serialize_relaxation(attempt: RelaxationAttempt | None) -> dict[str, Any] | None:
-    if attempt is None:
-        return None
-    return {
-        "mode": attempt.mode.value,
-        "actions_applied": [a.value for a in attempt.actions_applied],
-        "descriptions": list(attempt.descriptions),
-        "original_count": attempt.original_count,
-        "new_count": len(attempt.result.candidates),
-        "additional_candidates": attempt.additional_candidates,
-    }
-
-
-def _serialize_criteria(criteria: SearchCriteria) -> dict[str, Any]:
-    return {
-        "commute_constraints": [
-            {
-                "label": c.label,
-                "destination_query": c.destination_query,
-                "max_travel_minutes": c.max_travel_minutes,
-                "priority": c.priority.value,
-                "transport_mode": c.transport_mode.value,
-            }
-            for c in criteria.commute_constraints
-        ],
-        "budget": {
-            "max_sale_manwon": criteria.budget.max_sale,
-            "max_deposit_manwon": criteria.budget.max_deposit,
-            "max_monthly_rent_manwon": criteria.budget.max_monthly_rent,
-        },
-        "housing_types": [h.value for h in criteria.housing_types]
-        if criteria.housing_types is not None
-        else None,
-        "deals": [d.value for d in criteria.deals] if criteria.deals is not None else None,
-        "min_floor_space_m2": criteria.min_floor_space,
-    }
-
-
 def _schema_to_domain(parsed: _ConstraintUpdateSchema) -> ConstraintUpdate:
     commutes = tuple(
         CommuteConstraint(
@@ -224,14 +186,14 @@ class GeminiLLMClient:
         *,
         schema: type[_SchemaT],
         system_instruction: str,
-        payload: dict[str, Any],
+        payload: Mapping[str, Any],
         error_label: str,
     ) -> _SchemaT:
         client = self._get_client()
         try:
             response = client.models.generate_content(
                 model=self._model,
-                contents=json.dumps(payload, ensure_ascii=False),
+                contents=canonical_json(payload),
                 config=genai_types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
@@ -263,8 +225,8 @@ class GeminiLLMClient:
             schema=_ConstraintUpdateSchema,
             system_instruction=_PARSE_SYSTEM_INSTRUCTION,
             payload={
-                "current_topic": current_topic.value if current_topic is not None else None,
-                "current_criteria": _serialize_criteria(current_criteria),
+                "current_topic": current_topic,
+                "current_criteria": current_criteria,
                 "user_reply": user_text,
             },
             error_label="constraint parsing",
@@ -284,9 +246,9 @@ class GeminiLLMClient:
             schema=_RelaxationFeedbackSchema,
             system_instruction=_RELAXATION_PARSE_SYSTEM_INSTRUCTION,
             payload={
-                "current_criteria": _serialize_criteria(current_criteria),
-                "pending_relaxation": _serialize_relaxation(pending_relaxation),
-                "locked_actions": sorted(a.value for a in locked_actions),
+                "current_criteria": current_criteria,
+                "pending_relaxation": pending_relaxation,
+                "locked_actions": locked_actions,
                 "user_reply": user_text,
             },
             error_label="relaxation parsing",
@@ -311,18 +273,20 @@ class GeminiLLMClient:
     ) -> str:
         """Generate a focused single-step wizard prompt for the next turn via Gemini."""
         client = self._get_client()
-        payload = {
-            "next_topic": topic.value if topic is not None else None,
-            "search_outcome": outcome.value if outcome is not None else None,
-            "candidate_count": candidate_count,
-            "active_criteria": _serialize_criteria(criteria),
-            "last_user_text": last_user_text,
-            "relaxation": _serialize_relaxation(relaxation),
-        }
+        contents = canonical_json(
+            {
+                "next_topic": topic,
+                "search_outcome": outcome,
+                "candidate_count": candidate_count,
+                "active_criteria": criteria,
+                "last_user_text": last_user_text,
+                "relaxation": relaxation,
+            }
+        )
         try:
             response = client.models.generate_content(
                 model=self._model,
-                contents=json.dumps(payload, ensure_ascii=False),
+                contents=contents,
                 config=genai_types.GenerateContentConfig(
                     system_instruction=_PROMPT_SYSTEM_INSTRUCTION,
                     temperature=0.3,

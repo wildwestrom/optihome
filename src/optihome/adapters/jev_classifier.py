@@ -15,6 +15,7 @@ from optihome.domain import (
     RelaxationDecision,
     RelaxationMode,
     SearchCriteria,
+    serialize_domain,
 )
 from optihome.ports import ClassificationError
 
@@ -69,25 +70,13 @@ def _summarize_state(
     candidate_count: int,
     last_user_text: str | None,
 ) -> dict[str, Any]:
-    return {
-        "candidate_count": candidate_count,
-        "last_user_text": last_user_text or "",
-        "active_constraints": {
-            "commute_count": len(criteria.commute_constraints),
-            "commutes": [
-                f"{c.label} ({c.priority.value}, {c.max_travel_minutes}m)"
-                for c in criteria.commute_constraints
-            ],
-            "budget_max_sale": criteria.budget.max_sale,
-            "budget_max_deposit": criteria.budget.max_deposit,
-            "budget_max_monthly_rent": criteria.budget.max_monthly_rent,
-            "deals": [d.value for d in criteria.deals] if criteria.deals is not None else None,
-            "housing_types": [h.value for h in criteria.housing_types]
-            if criteria.housing_types is not None
-            else None,
-            "min_floor_space": criteria.min_floor_space,
-        },
-    }
+    return serialize_domain(
+        {
+            "candidate_count": candidate_count,
+            "last_user_text": last_user_text or "",
+            "criteria": criteria,
+        }
+    )
 
 
 class JevClassifier:

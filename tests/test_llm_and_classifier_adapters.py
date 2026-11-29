@@ -25,6 +25,7 @@ from optihome.domain import (
     SearchOutcome,
     SearchResult,
     TransportMode,
+    serialize_domain,
 )
 from optihome.ports import ClassificationError, LLMError
 
@@ -189,16 +190,32 @@ class _FakeTypeSafeClient:
 def test_jev_classifier_selects_topic_from_available_topics() -> None:
     fake_client = _FakeTypeSafeClient(choice="budget")
     classifier = JevClassifier(client_factory=lambda: fake_client)
+    criteria = SearchCriteria(
+        commute_constraints=(
+            CommuteConstraint(
+                label="Work",
+                destination_query="Gangnam Station",
+                max_travel_minutes=30,
+                priority=Priority.REQUIRED,
+            ),
+        ),
+        budget=Budget(),
+    )
 
     chosen = classifier.choose_next_topic(
         available_topics=[QuestionTopic.BUDGET, QuestionTopic.HOUSING_TYPE, QuestionTopic.FLOOR_SPACE],
-        criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+        criteria=criteria,
         candidate_count=85,
         last_user_text="I work at Gangnam Station within 30 minutes",
     )
 
     assert chosen is QuestionTopic.BUDGET
     assert len(fake_client.calls) == 1
+    assert fake_client.calls[0]["state"] == {
+        "candidate_count": 85,
+        "last_user_text": "I work at Gangnam Station within 30 minutes",
+        "criteria": serialize_domain(criteria),
+    }
     choice_q = fake_client.calls[0]["questions"]["next_topic"]
     assert set(choice_q.criteria.keys()) == {"budget", "housing_type", "floor_space"}
 
@@ -253,12 +270,13 @@ def test_jev_classifier_chooses_relaxation_action_and_mode_without_fallback() ->
     )
     classifier = JevClassifier(client_factory=lambda: fake_client)
 
+    criteria = SearchCriteria(commute_constraints=(), budget=Budget(max_deposit=30_000))
     decision = classifier.choose_relaxation(
         available_actions=[
             RelaxationAction.EXPAND_COMMUTE,
             RelaxationAction.INCREASE_BUDGET,
         ],
-        criteria=SearchCriteria(commute_constraints=(), budget=Budget(max_deposit=30_000)),
+        criteria=criteria,
         candidate_count=1,
         last_user_text="Only 10 minutes from Gangnam",
     )
@@ -268,6 +286,11 @@ def test_jev_classifier_chooses_relaxation_action_and_mode_without_fallback() ->
         mode=RelaxationMode.AUTO_APPLY,
     )
     assert len(fake_client.calls) == 1
+    assert fake_client.calls[0]["state"] == {
+        "candidate_count": 1,
+        "last_user_text": "Only 10 minutes from Gangnam",
+        "criteria": serialize_domain(criteria),
+    }
     qs = fake_client.calls[0]["questions"]
     assert set(qs["relaxation_action"].criteria.keys()) == {"expand_commute", "increase_budget"}
     assert set(qs["relaxation_mode"].criteria.keys()) == {"propose", "auto_apply"}

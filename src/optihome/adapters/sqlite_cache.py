@@ -16,6 +16,8 @@ from optihome.domain import (
     NeighborhoodAssessment,
     SearchCriteria,
     TransportMode,
+    canonical_json,
+    serialize_domain,
 )
 from optihome.ports import Geocoder, IsochroneProvider, NeighborhoodAssessor
 
@@ -43,13 +45,14 @@ def normalize_isochrone_key(
     transport_mode: TransportMode,
 ) -> str:
     """Normalize isochrone request parameters for deterministic cache keys."""
-    payload = {
-        "lat": round(point.lat, 5),
-        "lon": round(point.lon, 5),
-        "max_travel_minutes": int(max_travel_minutes),
-        "transport_mode": transport_mode.value,
-    }
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return canonical_json(
+        {
+            "lat": round(point.lat, 5),
+            "lon": round(point.lon, 5),
+            "max_travel_minutes": int(max_travel_minutes),
+            "transport_mode": transport_mode,
+        }
+    )
 
 
 def normalize_neighborhood_key(
@@ -57,44 +60,42 @@ def normalize_neighborhood_key(
     criteria: SearchCriteria,
 ) -> str:
     """Normalize candidate identity and active criteria into a deterministic cache key."""
+    cand = serialize_domain(candidate)
+    crit = serialize_domain(criteria)
     commutes = sorted(
         (
-            normalize_query(c.label),
-            normalize_query(c.destination_query),
-            int(c.max_travel_minutes),
-            c.priority.value,
-            c.transport_mode.value,
-        )
-        for c in criteria.commute_constraints
+            {
+                **c,
+                "label": normalize_query(c["label"]),
+                "destination_query": normalize_query(c["destination_query"]),
+            }
+            for c in crit["commute_constraints"]
+        ),
+        key=lambda c: (
+            c["priority"],
+            c["label"],
+            c["destination_query"],
+            c["max_travel_minutes"],
+            c["transport_mode"],
+        ),
     )
+    min_floor = crit["min_floor_space_m2"]
     payload = {
         "candidate": {
-            "location_id": int(candidate.location_id),
-            "housing_type": candidate.housing_type.value,
-            "deal": candidate.deal.value,
-            "precision": candidate.precision.value,
-            "address": normalize_query(candidate.address),
-            "building_name": normalize_query(candidate.building_name or ""),
+            "location_id": cand["location_id"],
+            "housing_type": cand["housing_type"],
+            "deal": cand["deal"],
+            "geocoding_precision": cand["geocoding_precision"],
+            "address": normalize_query(cand["address"]),
+            "building_name": normalize_query(cand["building_name"] or ""),
         },
         "criteria": {
-            "commutes": commutes,
-            "budget": {
-                "max_sale": criteria.budget.max_sale,
-                "max_deposit": criteria.budget.max_deposit,
-                "max_monthly_rent": criteria.budget.max_monthly_rent,
-            },
-            "housing_types": sorted(h.value for h in criteria.housing_types)
-            if criteria.housing_types is not None
-            else None,
-            "deals": sorted(d.value for d in criteria.deals)
-            if criteria.deals is not None
-            else None,
-            "min_floor_space": round(criteria.min_floor_space, 2)
-            if criteria.min_floor_space is not None
-            else None,
+            **crit,
+            "commute_constraints": commutes,
+            "min_floor_space_m2": round(min_floor, 2) if min_floor is not None else None,
         },
     }
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return canonical_json(payload)
 
 
 class SqliteApiCache:
