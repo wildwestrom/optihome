@@ -48,7 +48,12 @@ from optihome.ui.inspection import (
     make_on_demand_neighborhood_panel,
     render_candidate_inspection_card,
 )
-from optihome.ui.map import map_click_signature, render_map, resolve_clicked_candidate
+from optihome.ui.map import (
+    DEFAULT_MAX_MAP_MARKERS,
+    map_click_signature,
+    render_map,
+    resolve_clicked_candidate,
+)
 from optihome.ui.wizard import (
     render_active_constraints,
     render_ranked_results,
@@ -163,6 +168,8 @@ def _sync_selected_candidate(
 def _render_result_summary(
     result: SearchResult,
     resolved_outcome: SearchOutcome | None,
+    *,
+    max_map_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
 ) -> None:
     display_outcome = resolved_outcome or result.outcome
     col1, col2, col3 = st.columns(3)
@@ -176,6 +183,12 @@ def _render_result_summary(
     parts = [rc.summary_label for rc in result.resolved_constraints]
     if parts:
         st.caption(" | ".join(parts))
+
+    if max_map_markers is not None and len(result.candidates) > max_map_markers:
+        st.caption(
+            f"Showing top {max_map_markers:,} of {len(result.candidates):,} candidates on the map "
+            "— narrow your search in the wizard to inspect all pins."
+        )
 
 
 def _poll_relaxation_into_state(controller: WizardController, state: WizardState) -> WizardState:

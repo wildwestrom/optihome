@@ -20,6 +20,7 @@ from optihome.domain import (
     SearchOutcome,
     SearchResult,
 )
+from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS
 
 _RELAXATION_ACTION_LABELS: dict[RelaxationAction, str] = {
     RelaxationAction.EXPAND_COMMUTE: "Commute time",
@@ -211,15 +212,26 @@ def render_ranked_results(
     result: SearchResult,
     *,
     max_display: int = MAX_CANDIDATES,
+    max_map_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
 ) -> None:
     """Render ranked candidate listings once ``SearchOutcome.TARGET_REACHED`` is reached."""
     with st.container(border=True):
         st.subheader("Ranked Candidates")
         total = len(result.candidates)
+        is_map_capped = max_map_markers is not None and total > max_map_markers
         if total > max_display:
+            map_note = (
+                f"top {max_map_markers:,} shown on map"
+                if is_map_capped and max_map_markers is not None
+                else f"all {total:,} shown on map"
+            )
             st.caption(
-                f"Showing top {max_display} ranked candidates out of {total:,} "
-                f"(all {total:,} shown on map)."
+                f"Showing top {max_display} ranked candidates out of {total:,} ({map_note})."
+            )
+        elif is_map_capped and max_map_markers is not None:
+            st.caption(
+                f"Showing all {total:,} ranked candidates "
+                f"(top {max_map_markers:,} shown on map)."
             )
         else:
             st.caption(f"Showing all {total:,} ranked candidates.")

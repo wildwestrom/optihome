@@ -24,6 +24,7 @@ DEFAULT_CENTER: tuple[float, float] = (37.5665, 126.9780)
 DEFAULT_ZOOM: int = 11
 DEFAULT_HEIGHT: int = 600
 DEFAULT_CLUSTER_THRESHOLD: int = 30
+DEFAULT_MAX_MAP_MARKERS: int = 300
 _CLICK_COORD_TOLERANCE_DEG: float = 1e-4
 _MAP_RETURNED_OBJECTS: tuple[str, ...] = (
     "last_object_clicked",
@@ -181,6 +182,36 @@ def _isochrone_style(
     return style
 
 
+def select_map_candidates(
+    candidates: Sequence[Candidate],
+    *,
+    max_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
+    selected_candidate_key: CandidateKey | None = None,
+) -> list[Candidate]:
+    """Return the ranked subset of ``candidates`` to render as interactive map markers.
+
+    Preserves ranked order, returns all candidates when ``max_markers is None`` or
+    ``len(candidates) <= max_markers``, and guarantees that the candidate matching
+    ``selected_candidate_key`` (if present in ``candidates``) is retained when capped.
+    """
+    if max_markers is None or len(candidates) <= max_markers:
+        return list(candidates)
+    if max_markers < 0:
+        raise ValueError("max_markers must be non-negative")
+    if max_markers == 0:
+        return []
+
+    visible = list(candidates[:max_markers])
+    if selected_candidate_key is not None and not any(
+        candidate_key(cand) == selected_candidate_key for cand in visible
+    ):
+        for cand in candidates[max_markers:]:
+            if candidate_key(cand) == selected_candidate_key:
+                visible[-1] = cand
+                break
+    return visible
+
+
 def build_map(
     config: MapConfig | None = None,
     *,
@@ -189,6 +220,7 @@ def build_map(
     candidates: Sequence[Candidate] = (),
     selected_candidate_key: CandidateKey | None = None,
     cluster_threshold: int = DEFAULT_CLUSTER_THRESHOLD,
+    max_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
 ) -> folium.Map:
     """Create a Folium map with individual isochrones, required intersection, and candidates."""
     cfg = (
@@ -255,12 +287,17 @@ def build_map(
             ),
         ).add_to(fmap)
 
-    if candidates:
+    visible_candidates = select_map_candidates(
+        candidates,
+        max_markers=max_markers,
+        selected_candidate_key=selected_candidate_key,
+    )
+    if visible_candidates:
         target: Any = fmap
-        if len(candidates) >= cluster_threshold:
+        if len(visible_candidates) >= cluster_threshold:
             target = MarkerCluster(name="Candidates").add_to(fmap)
 
-        for cand in candidates:
+        for cand in visible_candidates:
             is_selected = (
                 selected_candidate_key is not None
                 and candidate_key(cand) == selected_candidate_key
@@ -292,6 +329,7 @@ def render_map(
     candidates: Sequence[Candidate] = (),
     selected_candidate_key: CandidateKey | None = None,
     cluster_threshold: int = DEFAULT_CLUSTER_THRESHOLD,
+    max_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
     key: str = "optihome_map",
 ) -> dict[str, Any]:
     """Render an interactive map in Streamlit via ``streamlit-folium``."""
@@ -303,6 +341,7 @@ def render_map(
         candidates=candidates,
         selected_candidate_key=selected_candidate_key,
         cluster_threshold=cluster_threshold,
+        max_markers=max_markers,
     )
     return dict(
         st_folium(

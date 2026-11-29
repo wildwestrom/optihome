@@ -21,11 +21,13 @@ from optihome.domain import (
 )
 from optihome.ui.map import (
     DEFAULT_CENTER,
+    DEFAULT_MAX_MAP_MARKERS,
     DEFAULT_ZOOM,
     MapConfig,
     build_map,
     candidate_marker_tooltip,
     resolve_clicked_candidate,
+    select_map_candidates,
 )
 
 
@@ -261,3 +263,98 @@ def test_build_map_highlights_selected_candidate_and_omits_statistical_popup_clu
     rendered = fmap.get_root().render()
     assert "Transactions:" not in rendered
     assert "purple" in rendered
+
+
+def test_select_map_candidates_returns_all_when_within_cap_or_uncapped() -> None:
+    candidates = [_candidate(i) for i in range(1, 6)]
+
+    assert select_map_candidates(candidates, max_markers=10) == candidates
+    assert select_map_candidates(candidates, max_markers=5) == candidates
+    assert select_map_candidates(candidates, max_markers=None) == candidates
+    assert select_map_candidates(candidates, max_markers=0) == []
+
+    with pytest.raises(ValueError, match="non-negative"):
+        select_map_candidates(candidates, max_markers=-1)
+
+
+def test_select_map_candidates_caps_and_retains_selected_candidate_beyond_cap() -> None:
+    candidates = [_candidate(i) for i in range(1, 11)]
+
+    # Basic cap preserves top ranked order
+    assert select_map_candidates(candidates, max_markers=4) == candidates[:4]
+
+    # Selected candidate already within cap leaves list unchanged
+    assert (
+        select_map_candidates(
+            candidates,
+            max_markers=4,
+            selected_candidate_key=candidate_key(candidates[1]),
+        )
+        == candidates[:4]
+    )
+
+    # Selected candidate ranked beyond cap replaces last slot
+    selected = candidates[7]
+    capped = select_map_candidates(
+        candidates,
+        max_markers=4,
+        selected_candidate_key=candidate_key(selected),
+    )
+    assert len(capped) == 4
+    assert capped == [*candidates[:3], selected]
+
+    # Unknown selected key does not disturb top-N slice
+    unknown = _candidate(999)
+    assert (
+        select_map_candidates(
+            candidates,
+            max_markers=4,
+            selected_candidate_key=candidate_key(unknown),
+        )
+        == candidates[:4]
+    )
+
+
+def test_build_map_caps_markers_retains_selected_and_supports_uncapped() -> None:
+    candidates = [_candidate(i) for i in range(1, 41)]
+    selected = candidates[34]  # ranked #35, beyond max_markers=10
+
+    fmap = build_map(
+        candidates=candidates,
+        selected_candidate_key=candidate_key(selected),
+        max_markers=10,
+        cluster_threshold=30,
+    )
+    children = list(fmap._children.values())
+    markers = [c for c in children if isinstance(c, folium.Marker)]
+    clusters = [c for c in children if isinstance(c, MarkerCluster)]
+    assert len(clusters) == 0
+    assert len(markers) == 10
+    rendered = fmap.get_root().render()
+    assert candidate_marker_tooltip(selected) in rendered
+    assert "purple" in rendered
+
+    # Uncapped mode renders all 40 markers inside MarkerCluster
+    uncapped = build_map(
+        candidates=candidates,
+        max_markers=None,
+        cluster_threshold=30,
+    )
+    uncapped_clusters = [c for c in uncapped._children.values() if isinstance(c, MarkerCluster)]
+    assert len(uncapped_clusters) == 1
+    uncapped_markers = [
+        c for c in uncapped_clusters[0]._children.values() if isinstance(c, folium.Marker)
+    ]
+    assert len(uncapped_markers) == 40
+
+    # Default cap bounds large result sets to DEFAULT_MAX_MAP_MARKERS
+    large = [_candidate(i) for i in range(1, DEFAULT_MAX_MAP_MARKERS + 51)]
+    default_capped = build_map(candidates=large)
+    default_clusters = [
+        c for c in default_capped._children.values() if isinstance(c, MarkerCluster)
+    ]
+    assert len(default_clusters) == 1
+    default_markers = [
+        c for c in default_clusters[0]._children.values() if isinstance(c, folium.Marker)
+    ]
+    assert len(default_markers) == DEFAULT_MAX_MAP_MARKERS

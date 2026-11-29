@@ -38,7 +38,7 @@ from optihome.domain import (
 )
 from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessor
 from optihome.ui.inspection import make_on_demand_neighborhood_panel
-from optihome.ui.map import candidate_marker_tooltip
+from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS, candidate_marker_tooltip
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "optihome" / "app" / "main.py"
 
@@ -530,3 +530,70 @@ def test_on_demand_neighborhood_panel_degrades_gracefully_on_error(
     assert not at.exception
     assert len(failing_assessor.calls) == 1
     assert any("Gemini temporarily unavailable" in w.value for w in at.warning)
+
+
+def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+
+    # Case 1: within map cap (15 <= DEFAULT_MAX_MAP_MARKERS) -> no capped-map notice
+    small_controller = WizardController(
+        search_service=_StubSearchService(count=15),
+        llm=_StubLLM([ConstraintUpdate(commute_constraints=(work,))]),
+        classifier=_StubClassifier(),
+    )
+    at_small = AppTest.from_file(str(APP_PATH))
+    at_small.session_state["wizard_controller"] = small_controller
+    at_small.run(timeout=15)
+    at_small.text_area[0].input("Work at 테헤란로 152 within 30m")
+    at_small.button[0].click().run(timeout=15)
+
+    assert not at_small.exception
+    assert not any("candidates on the map" in c.value for c in at_small.caption)
+
+    # Case 2: exceeds map cap -> capped-map notice renders and ranked caption is honest
+    total = DEFAULT_MAX_MAP_MARKERS + 50
+    large_controller = WizardController(
+        search_service=_StubSearchService(count=total),
+        llm=_StubLLM(
+            [
+                ConstraintUpdate(
+                    commute_constraints=(work,),
+                    budget_max_deposit=50_000,
+                    deals=(Deal.JEONSE,),
+                    housing_types=(HousingType.APARTMENT,),
+                    min_floor_space=59.0,
+                ),
+                ConstraintUpdate(),  # Exhaust EXTRA_COMMUTE -> TARGET_REACHED with > cap candidates
+            ]
+        ),
+        classifier=_StubClassifier(),
+    )
+    at_large = AppTest.from_file(str(APP_PATH))
+    at_large.session_state["wizard_controller"] = large_controller
+    at_large.run(timeout=15)
+
+    at_large.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+    at_large.button[0].click().run(timeout=15)
+
+    assert not at_large.exception
+    assert any(m.label == "Candidates" and m.value == f"{total:,}" for m in at_large.metric)
+    expected_notice = (
+        f"Showing top {DEFAULT_MAX_MAP_MARKERS:,} of {total:,} candidates on the map"
+    )
+    assert any(expected_notice in c.value for c in at_large.caption)
+
+    # Turn 2: exhaust last topic -> TARGET_REACHED with > cap candidates
+    at_large.text_area[0].input("No other destinations")
+    at_large.button[0].click().run(timeout=15)
+
+    assert not at_large.exception
+    assert any(f"top {DEFAULT_MAX_MAP_MARKERS:,} shown on map" in c.value for c in at_large.caption)
+    assert not any(f"all {total:,} shown on map" in c.value for c in at_large.caption)
