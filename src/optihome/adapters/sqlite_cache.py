@@ -141,14 +141,26 @@ class SqliteApiCache:
             con.commit()
 
 
-class CachedGeocoder:
+class _CachedAdapter:
+    """Shared base for decorators backed by a ``SqliteApiCache``."""
+
+    def __init__(self, cache: SqliteApiCache) -> None:
+        self._cache = cache
+
+    @property
+    def cache(self) -> SqliteApiCache:
+        """Return the underlying shared ``SqliteApiCache`` instance."""
+        return self._cache
+
+
+class CachedGeocoder(_CachedAdapter):
     """``Geocoder`` decorator that caches resolved results in ``SqliteApiCache``."""
 
     NAMESPACE = "geocode"
 
     def __init__(self, inner: Geocoder, cache: SqliteApiCache) -> None:
+        super().__init__(cache)
         self._inner = inner
-        self._cache = cache
 
     def geocode(self, query: str) -> GeocodedLocation | None:
         """Return cached ``GeocodedLocation`` for normalized ``query``, or call ``inner``."""
@@ -181,14 +193,14 @@ class CachedGeocoder:
         return result
 
 
-class CachedIsochroneProvider:
+class CachedIsochroneProvider(_CachedAdapter):
     """``IsochroneProvider`` decorator that caches GeoJSON geometries in ``SqliteApiCache``."""
 
     NAMESPACE = "isochrone"
 
     def __init__(self, inner: IsochroneProvider, cache: SqliteApiCache) -> None:
+        super().__init__(cache)
         self._inner = inner
-        self._cache = cache
 
     def get_isochrone(
         self,
@@ -211,14 +223,14 @@ class CachedIsochroneProvider:
         return geometry
 
 
-class CachedNeighborhoodAssessor:
+class CachedNeighborhoodAssessor(_CachedAdapter):
     """``NeighborhoodAssessor`` decorator that caches assessments in ``SqliteApiCache``."""
 
     NAMESPACE = "neighborhood_assessment"
 
     def __init__(self, inner: NeighborhoodAssessor, cache: SqliteApiCache) -> None:
+        super().__init__(cache)
         self._inner = inner
-        self._cache = cache
 
     def assess(
         self,

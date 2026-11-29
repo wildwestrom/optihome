@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+import uuid
+from dataclasses import dataclass, field, replace
 
 from optihome.app.relaxation import BackgroundRelaxationRunner, SearchRunner
 from optihome.app.search import DestinationNotFoundError
@@ -33,6 +34,11 @@ INITIAL_WIZARD_PROMPT: str = (
 )
 
 
+def generate_run_id() -> str:
+    """Return a globally unique identifier for a single wizard session run."""
+    return uuid.uuid4().hex
+
+
 @dataclass(frozen=True, slots=True)
 class WizardState:
     """Immutable session state for the adaptive guided wizard."""
@@ -44,6 +50,7 @@ class WizardState:
     step_number: int
     last_result: SearchResult | None
     resolved_outcome: SearchOutcome | None
+    run_id: str = field(default_factory=generate_run_id)
     last_user_text: str | None = None
     error_message: str | None = None
     locked_relaxations: frozenset[RelaxationAction] = frozenset()
@@ -73,8 +80,10 @@ class WizardController:
         )
 
     @staticmethod
-    def initial_state() -> WizardState:
+    def initial_state(*, run_id: str | None = None) -> WizardState:
         """Create the initial wizard state for a fresh session."""
+        if run_id is not None and not run_id.strip():
+            raise ValueError("run_id must be a non-empty string.")
         return WizardState(
             criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
             answered_topics=frozenset(),
@@ -83,6 +92,7 @@ class WizardController:
             step_number=1,
             last_result=None,
             resolved_outcome=None,
+            run_id=generate_run_id() if run_id is None else run_id,
         )
 
     def cancel_relaxation(self, state: WizardState) -> None:
@@ -225,6 +235,7 @@ class WizardController:
                 step_number=state.step_number + 1,
                 last_result=state.last_result,
                 resolved_outcome=None,
+                run_id=state.run_id,
                 last_user_text=cleaned,
                 error_message=None,
                 locked_relaxations=state.locked_relaxations,
@@ -251,6 +262,7 @@ class WizardController:
                 step_number=state.step_number,
                 last_result=state.last_result,
                 resolved_outcome=state.resolved_outcome,
+                run_id=state.run_id,
                 last_user_text=cleaned,
                 error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
                 locked_relaxations=state.locked_relaxations,
@@ -391,6 +403,7 @@ class WizardController:
             step_number=state.step_number + 1,
             last_result=result,
             resolved_outcome=resolved,
+            run_id=state.run_id,
             last_user_text=cleaned_user_text,
             error_message=None,
             locked_relaxations=locked_relaxations,

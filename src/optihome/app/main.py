@@ -4,32 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, Protocol
 
 import streamlit as st
 
-from optihome.adapters import (
-    CachedGeocoder,
-    CachedIsochroneProvider,
-    CachedNeighborhoodAssessor,
-    FallbackGeocoder,
-    GeminiLLMClient,
-    GeminiNeighborhoodAssessor,
-    HousingDBRepository,
-    JevClassifier,
-    NaverGeocoder,
-    SqliteApiCache,
-    TravelTimeGeocoder,
-    TravelTimeIsochroneProvider,
-)
-from optihome.app.search import SearchService
+from optihome.app.runtime import OptiHomeRuntime
 from optihome.app.wizard import WizardController, WizardState
 from optihome.domain import (
     MAX_CANDIDATES,
     MIN_CANDIDATES,
     Candidate,
     CandidateKey,
+    NeighborhoodAssessment,
     RelaxationStatus,
+    SearchCriteria,
     SearchOutcome,
     SearchResult,
     build_candidate_inspection,
@@ -67,54 +55,77 @@ _OUTCOME_LABELS: dict[SearchOutcome, str] = {
 }
 
 
-@st.cache_resource
-def get_search_service() -> SearchService:
-    """Construct and cache the default multi-POI search service."""
-    api_cache = SqliteApiCache()
-    return SearchService(
-        geocoder=CachedGeocoder(
-            inner=FallbackGeocoder((NaverGeocoder(), TravelTimeGeocoder())),
-            cache=api_cache,
-        ),
-        isochrone_provider=CachedIsochroneProvider(
-            inner=TravelTimeIsochroneProvider(),
-            cache=api_cache,
-        ),
-        housing_repo=HousingDBRepository(),
-    )
+class _SessionRunner(Protocol):
+    def handle_reply(self, state: WizardState, user_text: str) -> WizardState: ...
+    def poll_relaxation(self, state: WizardState) -> WizardState: ...
+    def reset_session(self, state: WizardState | None = None) -> WizardState: ...
 
 
-@st.cache_resource
-def get_wizard_controller() -> WizardController:
-    """Construct and cache the default adaptive guided wizard controller."""
-    return WizardController(
-        search_service=get_search_service(),
-        llm=GeminiLLMClient(),
-        classifier=JevClassifier(),
-    )
+class _InjectedControllerRunner:
+    """Compatibility shim for tests injecting ``wizard_controller`` in ``session_state``."""
+
+    def __init__(self, controller: WizardController) -> None:
+        self._controller = controller
+
+    def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
+        return self._controller.handle_reply(state, user_text)
+
+    def poll_relaxation(self, state: WizardState) -> WizardState:
+        return self._controller.poll_relaxation(state)
+
+    def reset_session(self, state: WizardState | None = None) -> WizardState:
+        if state is not None:
+            self._controller.cancel_relaxation(state)
+        return WizardController.initial_state()
 
 
-@st.cache_resource
-def get_neighborhood_assessor() -> NeighborhoodAssessor:
-    """Construct and cache the default Gemini-backed neighborhood assessor."""
-    return CachedNeighborhoodAssessor(
-        inner=GeminiNeighborhoodAssessor(),
-        cache=SqliteApiCache(),
-    )
+class _RuntimeNeighborhoodAssessor:
+    """Lazy ``NeighborhoodAssessor`` delegating to the active runtime on demand."""
+
+    def assess(
+        self,
+        candidate: Candidate,
+        *,
+        criteria: SearchCriteria,
+    ) -> NeighborhoodAssessment | None:
+        return _get_active_runtime().assess_neighborhood(candidate, criteria=criteria)
 
 
-def _get_active_controller() -> WizardController:
+@st.cache_resource(max_entries=1, on_release=lambda runtime: runtime.shutdown(wait=False))
+def get_runtime() -> OptiHomeRuntime:
+    """Construct and cache the single OptiHome runtime composition root."""
+    return OptiHomeRuntime()
+
+
+def _get_injected_runtime() -> OptiHomeRuntime | None:
+    injected = st.session_state.get("runtime")
+    return injected if isinstance(injected, OptiHomeRuntime) else None
+
+
+def _get_active_runtime() -> OptiHomeRuntime:
+    injected = _get_injected_runtime()
+    if injected is not None:
+        return injected
+    return get_runtime()
+
+
+def _get_active_runner() -> _SessionRunner:
     injected = st.session_state.get("wizard_controller")
     if isinstance(injected, WizardController):
-        return injected
-    return get_wizard_controller()
+        return _InjectedControllerRunner(injected)
+    return _get_active_runtime()
 
 
 def _get_wizard_state() -> WizardState:
     state = st.session_state.get("wizard_state")
     if isinstance(state, WizardState):
         return state
-    initial = WizardController.initial_state()
+    injected_runtime = _get_injected_runtime()
+    initial = (
+        injected_runtime.initial_state()
+        if injected_runtime is not None
+        else WizardController.initial_state()
+    )
     st.session_state["wizard_state"] = initial
     return initial
 
@@ -126,7 +137,7 @@ def _get_neighborhood_panel() -> NeighborhoodPanelRenderer:
     assessor: NeighborhoodAssessor | None = st.session_state.get("neighborhood_assessor")
     if assessor is not None and hasattr(assessor, "assess"):
         return make_neighborhood_panel(assessor)
-    return make_on_demand_neighborhood_panel(get_neighborhood_assessor())
+    return make_on_demand_neighborhood_panel(_RuntimeNeighborhoodAssessor())
 
 
 def _clear_selected_candidate() -> None:
@@ -191,10 +202,10 @@ def _render_result_summary(
         )
 
 
-def _poll_relaxation_into_state(controller: WizardController, state: WizardState) -> WizardState:
+def _poll_relaxation_into_state(runner: _SessionRunner, state: WizardState) -> WizardState:
     if state.relaxation_status is not RelaxationStatus.RUNNING:
         return state
-    polled = controller.poll_relaxation(state)
+    polled = runner.poll_relaxation(state)
     if polled is not state:
         st.session_state["wizard_state"] = polled
     return polled
@@ -205,8 +216,8 @@ def _background_relaxation_poller() -> None:
     state = _get_wizard_state()
     if state.relaxation_status is not RelaxationStatus.RUNNING:
         return
-    controller = _get_active_controller()
-    polled = _poll_relaxation_into_state(controller, state)
+    runner = _get_active_runner()
+    polled = _poll_relaxation_into_state(runner, state)
     if polled is not state:
         st.rerun()
 
@@ -218,22 +229,21 @@ def run() -> None:
 
     state = _get_wizard_state()
     if state.relaxation_status is RelaxationStatus.RUNNING:
-        state = _poll_relaxation_into_state(_get_active_controller(), state)
+        state = _poll_relaxation_into_state(_get_active_runner(), state)
 
     wizard_col, map_col = st.columns([5, 7], gap="large")
 
     with wizard_col:
         action = render_wizard_card(state)
         if action.reset_clicked:
-            _get_active_controller().cancel_relaxation(state)
-            st.session_state["wizard_state"] = WizardController.initial_state()
+            st.session_state["wizard_state"] = _get_active_runner().reset_session(state)
             _clear_selected_candidate()
             st.rerun()
         elif action.submitted_text is not None:
-            controller = _get_active_controller()
+            runner = _get_active_runner()
             with st.spinner("Updating your search..."):
                 try:
-                    next_state = controller.handle_reply(state, action.submitted_text)
+                    next_state = runner.handle_reply(state, action.submitted_text)
                 except (
                     LLMError,
                     ClassificationError,

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from housing import HousingDB
 from streamlit.testing.v1 import AppTest
 from traveltime import client as traveltime_client
 
+from optihome.app.runtime import OptiHomeRuntime
 from optihome.app.wizard import WizardController
 from optihome.domain import (
     Candidate,
@@ -20,6 +22,7 @@ from optihome.domain import (
     ConstraintUpdate,
     Deal,
     GeocodedLocation,
+    GeoPoint,
     HousingType,
     NeighborhoodAssessment,
     Precision,
@@ -35,6 +38,8 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    Transaction,
+    TransportMode,
     candidate_key,
     classify_outcome,
 )
@@ -760,3 +765,125 @@ def test_map_pin_click_immediately_syncs_render_map_highlight_without_looping(
     at.run(timeout=15)
     assert not at.exception
     assert seen_selected_keys == [selected_key]
+
+
+def test_streamlit_entrypoint_does_not_import_concrete_adapters() -> None:
+    tree = ast.parse(APP_PATH.read_text(encoding="utf-8"))
+    imported_modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported_modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            imported_modules.append(node.module)
+
+    assert not any(
+        mod == "optihome.adapters" or mod.startswith("optihome.adapters.")
+        for mod in imported_modules
+    )
+    assert "optihome.app.runtime" in imported_modules
+
+
+def test_streamlit_shell_delegates_to_runtime_and_rotates_run_id_on_start_over(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+
+    class _LocalGeocoder:
+        def geocode(self, query: str) -> GeocodedLocation | None:
+            return GeocodedLocation(
+                query=query,
+                lat=37.5000263,
+                lon=127.0365456,
+                road_address="서울특별시 강남구 테헤란로 152",
+            )
+
+    class _LocalIsochroneProvider:
+        def get_isochrone(
+            self,
+            point: GeoPoint,
+            max_travel_minutes: int,
+            transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
+        ) -> dict[str, Any]:
+            return dict(_ISO)
+
+    class _LocalHousingRepo:
+        def query_transactions_in_area(
+            self,
+            area_geojson: Mapping[str, Any],
+            *,
+            housing_types: Sequence[HousingType] | None = None,
+            deals: Sequence[Deal] | None = None,
+        ) -> list[Transaction]:
+            return [
+                Transaction(
+                    housing_type=HousingType.APARTMENT,
+                    deal=Deal.JEONSE,
+                    amount_manwon=35_000,
+                    monthly_rent_manwon=0,
+                    floor_space=59.5,
+                    location_id=i,
+                    precision=Precision.JIBUN,
+                    lat=37.50 + i * 0.001,
+                    lon=127.03,
+                    sigungu="서울특별시 강남구 역삼동",
+                    jibun=f"{i}",
+                    road=f"테헤란로 {i}",
+                    building_name=f"런타임아파트 {i}",
+                    contract_date="2026-10-15",
+                )
+                for i in range(1, 6)
+            ]
+
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    with OptiHomeRuntime(
+        cache_path=tmp_path / "streamlit_runtime.sqlite",
+        geocoder=_LocalGeocoder(),
+        isochrone_provider=_LocalIsochroneProvider(),
+        housing_repo=_LocalHousingRepo(),
+        llm=_StubLLM(
+            [
+                ConstraintUpdate(
+                    commute_constraints=(work,),
+                    budget_max_deposit=50_000,
+                    deals=(Deal.JEONSE,),
+                    housing_types=(HousingType.APARTMENT,),
+                    min_floor_space=59.0,
+                )
+            ]
+        ),
+        classifier=_StubClassifier(),
+        neighborhood_assessor=_StubNeighborhoodAssessor(),
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        assert not at.exception
+        initial_state = at.session_state["wizard_state"]
+        initial_run_id = initial_state.run_id
+        assert initial_run_id
+
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, jeonse apartment under 5억, 59m²")
+        at.button[0].click().run(timeout=15)
+
+        assert not at.exception
+        after_turn = at.session_state["wizard_state"]
+        assert after_turn.run_id == initial_run_id
+        assert after_turn.resolved_outcome is SearchOutcome.TARGET_REACHED
+        assert any(m.label == "Candidates" and m.value == "5" for m in at.metric)
+
+        start_over_btn = next(b for b in at.button if b.label == "Start over")
+        start_over_btn.click().run(timeout=15)
+
+        assert not at.exception
+        reset_state = at.session_state["wizard_state"]
+        assert reset_state.step_number == 1
+        assert reset_state.last_result is None
+        assert reset_state.run_id
+        assert reset_state.run_id != initial_run_id

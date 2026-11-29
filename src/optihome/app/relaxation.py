@@ -92,6 +92,7 @@ class BackgroundRelaxationRunner:
         self._id_counter = itertools.count(1)
         self._jobs: dict[int, _RelaxationJob] = {}
         self._jobs_lock = threading.Lock()
+        self._is_shutdown = False
 
     def start(
         self,
@@ -111,19 +112,24 @@ class BackgroundRelaxationRunner:
         if not initial_actions:
             return None
 
-        job_id = next(self._id_counter)
         cancel_event = threading.Event()
-        future = self._executor.submit(
-            self._run_job,
-            criteria=criteria,
-            original_result=original_result,
-            locked_actions=locked_actions,
-            last_user_text=last_user_text,
-            cancel_event=cancel_event,
-        )
-        job = _RelaxationJob(job_id=job_id, future=future, cancel_event=cancel_event)
         with self._jobs_lock:
-            self._jobs[job_id] = job
+            if self._is_shutdown:
+                raise RuntimeError("BackgroundRelaxationRunner has been shut down.")
+            job_id = next(self._id_counter)
+            future = self._executor.submit(
+                self._run_job,
+                criteria=criteria,
+                original_result=original_result,
+                locked_actions=locked_actions,
+                last_user_text=last_user_text,
+                cancel_event=cancel_event,
+            )
+            self._jobs[job_id] = _RelaxationJob(
+                job_id=job_id,
+                future=future,
+                cancel_event=cancel_event,
+            )
         return job_id
 
     def poll(self, job_id: int) -> RelaxationJobResult | None:
@@ -221,5 +227,11 @@ class BackgroundRelaxationRunner:
         return RelaxationJobResult(attempt=attempt)
 
     def shutdown(self, *, wait: bool = False) -> None:
-        """Shut down the underlying thread pool."""
+        """Cancel tracked relaxation jobs and shut down the underlying thread pool."""
+        with self._jobs_lock:
+            self._is_shutdown = True
+            jobs = list(self._jobs.values())
+            self._jobs.clear()
+        for job in jobs:
+            job.cancel()
         self._executor.shutdown(wait=wait, cancel_futures=True)

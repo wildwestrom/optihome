@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] A single runtime composition module constructs and wires the wizard controller, `Candidate` search module, neighborhood assessor, and all external adapters behind one interface.
-- [ ] All cached adapters share a single SQLite API cache instance rather than instantiating separate cache objects.
-- [ ] Each wizard session carries a `run_id` that resets cleanly on "Start over", and the runtime exposes a clean shutdown hook that closes the background relaxation worker pool.
-- [ ] The Streamlit entrypoint no longer imports concrete external adapters directly and delegates runtime construction to the composition module.
-- [ ] A headless integration test exercises a full run through the runtime interface using local/test adapters, and all existing tests remain green.
+- [x] A single runtime composition module constructs and wires the wizard controller, `Candidate` search module, neighborhood assessor, and all external adapters behind one interface.
+- [x] All cached adapters share a single SQLite API cache instance rather than instantiating separate cache objects.
+- [x] Each wizard session carries a `run_id` that resets cleanly on "Start over", and the runtime exposes a clean shutdown hook that closes the background relaxation worker pool.
+- [x] The Streamlit entrypoint no longer imports concrete external adapters directly and delegates runtime construction to the composition module.
+- [x] A headless integration test exercises a full run through the runtime interface using local/test adapters, and all existing tests remain green.
