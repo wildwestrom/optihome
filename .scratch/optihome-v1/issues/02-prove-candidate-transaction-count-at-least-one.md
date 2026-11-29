@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `Candidate.fromTransactions_transactionCount_atLeastOne` is proved with no `sorry` remaining on that theorem.
-- [ ] `lake build` succeeds with zero errors and zero `missing doc string` warnings.
+- [x] `Candidate.fromTransactions_transactionCount_atLeastOne` is proved with no `sorry` remaining on that theorem.
+- [x] `lake build` succeeds with zero errors and zero `missing doc string` warnings.

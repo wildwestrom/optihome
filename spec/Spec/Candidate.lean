@@ -60,6 +60,36 @@ def Candidate.fromTransactions
     matchesMinFloorSpace minFloorSpace tx.floorSpace
   groupTransactions surviving
 
+private lemma insertTransaction_transactionCount_atLeastOne
+    (tx : Transaction) (cs : List Candidate)
+    (hcs : ∀ c ∈ cs, c.transactionCount ≥ 1) :
+    ∀ c ∈ insertTransaction tx cs, c.transactionCount ≥ 1 := by
+  induction cs with
+  | nil =>
+    simp [insertTransaction]
+  | cons hd tl ih =>
+    intro c hc
+    simp only [insertTransaction] at hc
+    split at hc
+    · simp only [List.mem_cons] at hc
+      rcases hc with rfl | htl
+      · dsimp
+        omega
+      · exact hcs c (List.mem_cons_of_mem _ htl)
+    · simp only [List.mem_cons] at hc
+      rcases hc with rfl | htl
+      · exact hcs c List.mem_cons_self
+      · exact ih (fun x hx => hcs x (List.mem_cons_of_mem _ hx)) c htl
+
+private lemma groupTransactions_transactionCount_atLeastOne
+    (txs : List Transaction) :
+    ∀ c ∈ groupTransactions txs, c.transactionCount ≥ 1 := by
+  induction txs with
+  | nil =>
+    simp [groupTransactions]
+  | cons tx txs ih =>
+    exact insertTransaction_transactionCount_atLeastOne tx (groupTransactions txs) ih
+
 theorem Candidate.fromTransactions_transactionCount_atLeastOne
     (housingTypes : Option (List HousingType))
     (deals : Option (List Deal))
@@ -67,8 +97,8 @@ theorem Candidate.fromTransactions_transactionCount_atLeastOne
     (minFloorSpace : Option FloorSpace)
     (transactions : List Transaction) :
     ∀ c ∈ Candidate.fromTransactions housingTypes deals budget minFloorSpace transactions,
-      c.transactionCount ≥ 1 := by
-  sorry
+      c.transactionCount ≥ 1 :=
+  groupTransactions_transactionCount_atLeastOne _
 
 theorem Candidate.fromTransactions_everyCandidate_isAffordable
     (housingTypes : Option (List HousingType))
