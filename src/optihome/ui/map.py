@@ -22,6 +22,7 @@ from optihome.domain import (
 
 DEFAULT_CENTER: tuple[float, float] = (37.5665, 126.9780)
 DEFAULT_ZOOM: int = 11
+SELECTED_CANDIDATE_ZOOM: int = 15
 DEFAULT_HEIGHT: int = 600
 DEFAULT_CLUSTER_THRESHOLD: int = 30
 DEFAULT_MAX_MAP_MARKERS: int = 300
@@ -151,7 +152,13 @@ def resolve_clicked_candidate(
 def _default_viewport(
     resolved_constraints: Sequence[ResolvedCommuteConstraint],
     required_intersection_geojson: Mapping[str, Any] | None,
+    selected_candidate: Candidate | None = None,
 ) -> MapConfig:
+    if selected_candidate is not None:
+        return MapConfig(
+            center=(selected_candidate.lat, selected_candidate.lon),
+            zoom=SELECTED_CANDIDATE_ZOOM,
+        )
     if required_intersection_geojson is not None:
         centroid = geojson_centroid(required_intersection_geojson)
         if centroid is not None:
@@ -223,10 +230,27 @@ def build_map(
     max_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
 ) -> folium.Map:
     """Create a Folium map with individual isochrones, required intersection, and candidates."""
+    visible_candidates = select_map_candidates(
+        candidates,
+        max_markers=max_markers,
+        selected_candidate_key=selected_candidate_key,
+    )
+    selected_candidate = (
+        next(
+            (cand for cand in visible_candidates if candidate_key(cand) == selected_candidate_key),
+            None,
+        )
+        if selected_candidate_key is not None
+        else None
+    )
     cfg = (
         config
         if config is not None
-        else _default_viewport(resolved_constraints, required_intersection_geojson)
+        else _default_viewport(
+            resolved_constraints,
+            required_intersection_geojson,
+            selected_candidate=selected_candidate,
+        )
     )
     fmap = folium.Map(location=list(cfg.center), zoom_start=cfg.zoom)
 
@@ -287,15 +311,9 @@ def build_map(
             ),
         ).add_to(fmap)
 
-    visible_candidates = select_map_candidates(
-        candidates,
-        max_markers=max_markers,
-        selected_candidate_key=selected_candidate_key,
-    )
     if visible_candidates:
-        target: Any = fmap
-        if len(visible_candidates) >= cluster_threshold:
-            target = MarkerCluster(name="Candidates").add_to(fmap)
+        use_cluster = len(visible_candidates) >= cluster_threshold
+        cluster: MarkerCluster | None = None
 
         for cand in visible_candidates:
             is_selected = (
@@ -304,16 +322,29 @@ def build_map(
             )
             if is_selected:
                 pin_color = "purple"
-            elif cand.matched_preferred:
-                pin_color = "green"
+                marker_target: Any = fmap
+                z_index_offset = 1000
             else:
-                pin_color = "blue"
+                pin_color = "green" if cand.matched_preferred else "blue"
+                if use_cluster:
+                    if cluster is None:
+                        cluster = MarkerCluster(name="Candidates")
+                        cluster.add_to(fmap)
+                    marker_target = cluster
+                else:
+                    marker_target = fmap
+                z_index_offset = 0
+
+            marker_kwargs: dict[str, Any] = {}
+            if z_index_offset:
+                marker_kwargs["z_index_offset"] = z_index_offset
             folium.Marker(
                 location=[cand.lat, cand.lon],
                 tooltip=candidate_marker_tooltip(cand),
                 popup=folium.Popup(_candidate_popup_html(cand), max_width=240),
                 icon=folium.Icon(color=pin_color, icon="home", prefix="fa"),
-            ).add_to(target)
+                **marker_kwargs,
+            ).add_to(marker_target)
 
     if resolved_constraints or required_intersection_geojson is not None:
         folium.LayerControl(collapsed=True).add_to(fmap)

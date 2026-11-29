@@ -23,6 +23,7 @@ from optihome.ui.map import (
     DEFAULT_CENTER,
     DEFAULT_MAX_MAP_MARKERS,
     DEFAULT_ZOOM,
+    SELECTED_CANDIDATE_ZOOM,
     MapConfig,
     build_map,
     candidate_marker_tooltip,
@@ -358,3 +359,72 @@ def test_build_map_caps_markers_retains_selected_and_supports_uncapped() -> None
         c for c in default_clusters[0]._children.values() if isinstance(c, folium.Marker)
     ]
     assert len(default_markers) == DEFAULT_MAX_MAP_MARKERS
+
+
+def test_build_map_keeps_selected_candidate_unclustered_and_on_top_in_dense_results() -> None:
+    candidates = [_candidate(i) for i in range(1, 36)]
+    selected = candidates[12]
+
+    fmap = build_map(
+        candidates=candidates,
+        selected_candidate_key=candidate_key(selected),
+        cluster_threshold=30,
+    )
+
+    children = list(fmap._children.values())
+    clusters = [c for c in children if isinstance(c, MarkerCluster)]
+    direct_markers = [c for c in children if isinstance(c, folium.Marker)]
+
+    assert len(clusters) == 1
+    cluster_markers = [
+        c for c in clusters[0]._children.values() if isinstance(c, folium.Marker)
+    ]
+    assert len(cluster_markers) == len(candidates) - 1
+    assert len(direct_markers) == 1
+    assert tuple(direct_markers[0].location) == (selected.lat, selected.lon)
+    assert direct_markers[0].options["z_index_offset"] == 1000
+    assert "purple" in fmap.get_root().render()
+
+
+def test_build_map_focuses_default_viewport_on_selected_candidate_and_respects_config_override() -> (
+    None
+):
+    work = _resolved(
+        "Work",
+        lat=37.55,
+        lon=126.95,
+        priority=Priority.REQUIRED,
+        iso=_rect(126.90, 37.52, 127.00, 37.58),
+    )
+    intersection = _rect(126.92, 37.53, 126.98, 37.57)
+    cand1 = _candidate(1)
+    cand2 = _candidate(2)
+
+    focused = build_map(
+        resolved_constraints=(work,),
+        required_intersection_geojson=intersection,
+        candidates=[cand1, cand2],
+        selected_candidate_key=candidate_key(cand2),
+    )
+    assert tuple(focused.location) == pytest.approx((cand2.lat, cand2.lon))
+    assert focused.options["zoom"] == SELECTED_CANDIDATE_ZOOM == 15
+
+    explicit = MapConfig(center=(37.56, 127.08), zoom=13)
+    overridden = build_map(
+        explicit,
+        resolved_constraints=(work,),
+        required_intersection_geojson=intersection,
+        candidates=[cand1, cand2],
+        selected_candidate_key=candidate_key(cand2),
+    )
+    assert tuple(overridden.location) == pytest.approx((37.56, 127.08))
+    assert overridden.options["zoom"] == 13
+
+    overview = build_map(
+        resolved_constraints=(work,),
+        required_intersection_geojson=intersection,
+        candidates=[cand1, cand2],
+        selected_candidate_key=None,
+    )
+    assert tuple(overview.location) == pytest.approx((37.55, 126.95))
+    assert overview.options["zoom"] == 12
