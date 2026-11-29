@@ -1,4 +1,4 @@
-"""Gemini Flash adapter implementing the ``NeighborhoodAssessor`` port."""
+"""Gemini adapter implementing the ``NeighborhoodAssessor`` port."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def _serialize_assessment_payload(
 
 
 class GeminiNeighborhoodAssessor:
-    """``NeighborhoodAssessor`` backed by Google Gemini Flash (``google-genai``)."""
+    """``NeighborhoodAssessor`` backed by Google Gemini (``google-genai``)."""
 
     def __init__(
         self,
@@ -126,7 +126,7 @@ class GeminiNeighborhoodAssessor:
         *,
         criteria: SearchCriteria,
     ) -> NeighborhoodAssessment:
-        """Generate a qualitative ``NeighborhoodAssessment`` for ``candidate`` via Gemini Flash."""
+        """Generate a qualitative ``NeighborhoodAssessment`` for ``candidate`` via Gemini."""
         client = self._get_client()
         payload = _serialize_assessment_payload(candidate, criteria)
         try:

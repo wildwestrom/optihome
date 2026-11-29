@@ -1,4 +1,4 @@
-"""Gemini Flash adapter implementing the ``LLMClient`` port."""
+"""Gemini adapter implementing the ``LLMClient`` port."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from optihome.domain import (
 )
 from optihome.ports import LLMError
 
-DEFAULT_GEMINI_MODEL: str = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL: str = "gemini-4-hydrogen"
 
 _PARSE_SYSTEM_INSTRUCTION = """You extract structured South Korean housing search constraints from a user's free-text reply.
 Extract EVERY constraint mentioned in the user's message in a single JSON object.
@@ -197,7 +197,7 @@ def _schema_to_domain(parsed: _ConstraintUpdateSchema) -> ConstraintUpdate:
 
 
 class GeminiLLMClient:
-    """``LLMClient`` backed by Google Gemini Flash (``google-genai``)."""
+    """``LLMClient`` backed by Google Gemini (``google-genai``)."""
 
     def __init__(
         self,
@@ -258,7 +258,7 @@ class GeminiLLMClient:
         current_criteria: SearchCriteria,
         current_topic: QuestionTopic | None,
     ) -> ConstraintUpdate:
-        """Extract structured constraint updates from ``user_text`` using Gemini Flash."""
+        """Extract structured constraint updates from ``user_text`` using Gemini."""
         parsed = self._generate_json(
             schema=_ConstraintUpdateSchema,
             system_instruction=_PARSE_SYSTEM_INSTRUCTION,
@@ -279,7 +279,7 @@ class GeminiLLMClient:
         pending_relaxation: RelaxationAttempt | None,
         locked_actions: frozenset[RelaxationAction],
     ) -> RelaxationFeedback:
-        """Parse an open-ended reply during sparse-result relaxation via Gemini Flash."""
+        """Parse an open-ended reply during sparse-result relaxation via Gemini."""
         parsed = self._generate_json(
             schema=_RelaxationFeedbackSchema,
             system_instruction=_RELAXATION_PARSE_SYSTEM_INSTRUCTION,
@@ -309,7 +309,7 @@ class GeminiLLMClient:
         last_user_text: str | None = None,
         relaxation: RelaxationAttempt | None = None,
     ) -> str:
-        """Generate a focused single-step wizard prompt for the next turn via Gemini Flash."""
+        """Generate a focused single-step wizard prompt for the next turn via Gemini."""
         client = self._get_client()
         payload = {
             "next_topic": topic.value if topic is not None else None,
