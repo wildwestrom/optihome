@@ -7,12 +7,14 @@ from typing import Any
 
 import pytest
 
+from optihome.adapters.fallback_geocoder import FallbackGeocoder
 from optihome.adapters.naver_geocoder import NaverGeocoder
 from optihome.adapters.sqlite_cache import (
     CachedGeocoder,
     CachedIsochroneProvider,
     SqliteApiCache,
 )
+from optihome.adapters.traveltime_geocoder import TravelTimeGeocoder
 from optihome.adapters.traveltime_isochrone import TravelTimeIsochroneProvider
 from optihome.domain import GeocodedLocation, GeoPoint, TransportMode
 from optihome.ports import GeocodingError, IsochroneError
@@ -198,3 +200,194 @@ def test_traveltime_isochrone_provider_extracts_geojson_and_validates() -> None:
 
     with pytest.raises(IsochroneError):
         provider.get_isochrone(GeoPoint(lat=37.5, lon=127.03), max_travel_minutes=0)
+
+
+def test_traveltime_geocoder_parses_feature_collection_and_handles_edge_cases() -> None:
+    class _FakeFC:
+        def __init__(self, features: list[dict[str, Any]]) -> None:
+            self._features = features
+
+        def model_dump(self) -> dict[str, Any]:
+            return {"type": "FeatureCollection", "features": self._features}
+
+    class _FakeGeocodingClient:
+        def __init__(self, response: Any) -> None:
+            self._response = response
+            self.calls: list[dict[str, Any]] = []
+
+        def geocoding(
+            self,
+            *,
+            query: str,
+            within_countries: list[str] | None = None,
+            limit: int | None = None,
+        ) -> Any:
+            self.calls.append(
+                {"query": query, "within_countries": within_countries, "limit": limit}
+            )
+            if isinstance(self._response, Exception):
+                raise self._response
+            return self._response
+
+    # Pydantic-like FeatureCollection with label
+    pydantic_client = _FakeGeocodingClient(
+        _FakeFC(
+            [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [127.027621, 37.497942]},
+                    "properties": {
+                        "name": "Gangnam Station",
+                        "label": "Gangnam Station, Seocho-gu, Seoul, South Korea",
+                    },
+                }
+            ]
+        )
+    )
+    geocoder = TravelTimeGeocoder(client_factory=lambda: pydantic_client)
+    loc = geocoder.geocode("  Gangnam Station  ")
+    assert loc == GeocodedLocation(
+        query="Gangnam Station",
+        lat=pytest.approx(37.497942),
+        lon=pytest.approx(127.027621),
+        road_address="Gangnam Station, Seocho-gu, Seoul, South Korea",
+        jibun_address="",
+    )
+    assert pydantic_client.calls == [
+        {"query": "Gangnam Station", "within_countries": ["KR"], "limit": 1}
+    ]
+
+    # Blank query short-circuits without calling client
+    assert geocoder.geocode("   ") is None
+    assert len(pydantic_client.calls) == 1
+
+    # Dict-like FeatureCollection falling back to properties["name"]
+    dict_client = _FakeGeocodingClient(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [127.0731, 37.5503]},
+                    "properties": {"name": "세종대학교"},
+                }
+            ],
+        }
+    )
+    loc2 = TravelTimeGeocoder(client_factory=lambda: dict_client).geocode("세종대학교")
+    assert loc2 is not None
+    assert loc2.lat == pytest.approx(37.5503)
+    assert loc2.lon == pytest.approx(127.0731)
+    assert loc2.road_address == "세종대학교"
+    assert loc2.jibun_address == ""
+
+    # Empty features returns None
+    empty_client = _FakeGeocodingClient(_FakeFC([]))
+    assert TravelTimeGeocoder(client_factory=lambda: empty_client).geocode("nowhere") is None
+
+    # Invalid geometry raises GeocodingError
+    bad_geom_client = _FakeGeocodingClient(
+        _FakeFC([{"type": "Feature", "geometry": {"type": "Point", "coordinates": [127.0]}}])
+    )
+    with pytest.raises(GeocodingError):
+        TravelTimeGeocoder(client_factory=lambda: bad_geom_client).geocode("bad")
+
+    # Client exception raises GeocodingError
+    err_client = _FakeGeocodingClient(RuntimeError("rate limit exceeded"))
+    with pytest.raises(GeocodingError, match="rate limit exceeded"):
+        TravelTimeGeocoder(client_factory=lambda: err_client).geocode("Gangnam Station")
+
+
+def test_fallback_geocoder_short_circuits_and_falls_back_cleanly() -> None:
+    naver_loc = GeocodedLocation(
+        query="서울특별시 강남구 테헤란로 152",
+        lat=37.5000263,
+        lon=127.0365456,
+        road_address="서울특별시 강남구 테헤란로 152",
+        jibun_address="서울특별시 강남구 역삼동 737",
+    )
+    poi_loc = GeocodedLocation(
+        query="Gangnam Station",
+        lat=37.497942,
+        lon=127.027621,
+        road_address="Gangnam Station, Seoul",
+        jibun_address="",
+    )
+
+    # Primary hit short-circuits: fallback is never called
+    primary_hit = _CountingGeocoder(naver_loc)
+    fallback_unused = _CountingGeocoder(poi_loc)
+    chained = FallbackGeocoder((primary_hit, fallback_unused))
+    assert chained.geocode("서울특별시 강남구 테헤란로 152") == naver_loc
+    assert primary_hit.calls == ["서울특별시 강남구 테헤란로 152"]
+    assert fallback_unused.calls == []
+
+    # Primary miss falls back to secondary
+    primary_miss = _CountingGeocoder(None)
+    fallback_hit = _CountingGeocoder(poi_loc)
+    chained_fallback = FallbackGeocoder((primary_miss, fallback_hit))
+    assert chained_fallback.geocode("  Gangnam Station ") == poi_loc
+    assert primary_miss.calls == ["Gangnam Station"]
+    assert fallback_hit.calls == ["Gangnam Station"]
+
+    # Both miss -> None
+    miss1 = _CountingGeocoder(None)
+    miss2 = _CountingGeocoder(None)
+    assert FallbackGeocoder((miss1, miss2)).geocode("unknown") is None
+    assert miss1.calls == ["unknown"]
+    assert miss2.calls == ["unknown"]
+
+    # Blank query does not invoke any geocoder
+    unused1 = _CountingGeocoder(naver_loc)
+    unused2 = _CountingGeocoder(poi_loc)
+    assert FallbackGeocoder((unused1, unused2)).geocode("   ") is None
+    assert unused1.calls == []
+    assert unused2.calls == []
+
+    # GeocodingError from primary propagates instead of being masked
+    class _ErrorGeocoder:
+        def geocode(self, query: str) -> GeocodedLocation | None:
+            raise GeocodingError(f"auth failed for {query}")
+
+    fallback_after_err = _CountingGeocoder(poi_loc)
+    with pytest.raises(GeocodingError, match="auth failed"):
+        FallbackGeocoder((_ErrorGeocoder(), fallback_after_err)).geocode("Gangnam Station")
+    assert fallback_after_err.calls == []
+
+    # Empty sequence is rejected
+    with pytest.raises(ValueError):
+        FallbackGeocoder(())
+
+
+def test_cached_geocoder_caches_fallback_results_across_instances(tmp_path: Path) -> None:
+    db_path = tmp_path / "api_cache.sqlite"
+    poi_loc = GeocodedLocation(
+        query="Gangnam Station",
+        lat=37.497942,
+        lon=127.027621,
+        road_address="Gangnam Station, Seoul",
+        jibun_address="",
+    )
+    primary1 = _CountingGeocoder(None)
+    fallback1 = _CountingGeocoder(poi_loc)
+    cached1 = CachedGeocoder(
+        inner=FallbackGeocoder((primary1, fallback1)),
+        cache=SqliteApiCache(db_path),
+    )
+
+    first = cached1.geocode("  Gangnam   Station ")
+    assert first == poi_loc
+    assert primary1.calls == ["Gangnam   Station"]
+    assert fallback1.calls == ["Gangnam   Station"]
+
+    # Subsequent normalized query hits SQLite cache without calling either inner geocoder
+    primary2 = _CountingGeocoder(None)
+    fallback2 = _CountingGeocoder(None)
+    cached2 = CachedGeocoder(
+        inner=FallbackGeocoder((primary2, fallback2)),
+        cache=SqliteApiCache(db_path),
+    )
+    second = cached2.geocode("gangnam station")
+    assert second == poi_loc
+    assert primary2.calls == []
+    assert fallback2.calls == []

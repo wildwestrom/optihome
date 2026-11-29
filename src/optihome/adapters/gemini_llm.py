@@ -43,7 +43,7 @@ Rules:
   - Wolse monthly rent (월세) -> budget_max_monthly_rent.
 - Floor space MUST be in square meters (m²). If the user gives pyeong (평), multiply by 3.3058.
 - Commute constraints:
-  - destination_query should be a geocodable Korean road or jibun address or well-known Seoul/Korean place name.
+  - destination_query should prefer a Korean road or jibun address when explicitly provided, or a clear Seoul/Korean place name, subway station, or landmark (e.g., "Gangnam Station", "세종대학교", "서울특별시 강남구 테헤란로 152").
   - Default max_travel_minutes to 30 if the user mentions a destination without specifying a commute time.
   - Default priority to "required" for primary workplace/school/main destination, and "preferred" when the user says "nice to be near", "preferred", or "bonus".
   - Default transport_mode to "public_transport" unless driving, walking, or cycling is stated.

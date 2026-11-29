@@ -11,11 +11,13 @@ import streamlit as st
 from optihome.adapters import (
     CachedGeocoder,
     CachedIsochroneProvider,
+    FallbackGeocoder,
     GeminiLLMClient,
     HousingDBRepository,
     JevClassifier,
     NaverGeocoder,
     SqliteApiCache,
+    TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
 )
 from optihome.app.search import SearchService
@@ -62,7 +64,10 @@ def get_search_service() -> SearchService:
     """Construct and cache the default multi-POI search service."""
     api_cache = SqliteApiCache()
     return SearchService(
-        geocoder=CachedGeocoder(inner=NaverGeocoder(), cache=api_cache),
+        geocoder=CachedGeocoder(
+            inner=FallbackGeocoder((NaverGeocoder(), TravelTimeGeocoder())),
+            cache=api_cache,
+        ),
         isochrone_provider=CachedIsochroneProvider(
             inner=TravelTimeIsochroneProvider(),
             cache=api_cache,

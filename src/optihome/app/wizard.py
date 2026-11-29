@@ -252,7 +252,7 @@ class WizardController:
                 last_result=state.last_result,
                 resolved_outcome=state.resolved_outcome,
                 last_user_text=cleaned,
-                error_message=f"{exc}. Please enter a more specific road or jibun address.",
+                error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
                 locked_relaxations=state.locked_relaxations,
             )
 
@@ -324,7 +324,7 @@ class WizardController:
                     if state.pending_relaxation is not None
                     else RelaxationStatus.IDLE,
                     last_user_text=cleaned,
-                    error_message=f"{exc}. Please enter a more specific road or jibun address.",
+                    error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
                 )
 
         locked_frozen = frozenset(locked)

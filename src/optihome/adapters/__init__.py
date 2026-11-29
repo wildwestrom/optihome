@@ -1,5 +1,6 @@
 """Concrete adapters for external APIs, caching, GIS geometry, and the housing database."""
 
+from optihome.adapters.fallback_geocoder import FallbackGeocoder
 from optihome.adapters.gemini_llm import DEFAULT_GEMINI_MODEL, GeminiLLMClient
 from optihome.adapters.geometry import (
     geojson_centroid,
@@ -17,6 +18,7 @@ from optihome.adapters.sqlite_cache import (
     normalize_isochrone_key,
     normalize_query,
 )
+from optihome.adapters.traveltime_geocoder import TravelTimeGeocoder
 from optihome.adapters.traveltime_isochrone import TravelTimeIsochroneProvider
 
 __all__ = [
@@ -25,11 +27,13 @@ __all__ = [
     "DEFAULT_JEV_MODEL",
     "CachedGeocoder",
     "CachedIsochroneProvider",
+    "FallbackGeocoder",
     "GeminiLLMClient",
     "HousingDBRepository",
     "JevClassifier",
     "NaverGeocoder",
     "SqliteApiCache",
+    "TravelTimeGeocoder",
     "TravelTimeIsochroneProvider",
     "geojson_centroid",
     "intersect_isochrones",
