@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from optihome.adapters import (
     DEFAULT_GEMINI_MODEL,
@@ -290,3 +291,22 @@ def test_cached_neighborhood_assessor_does_not_cache_none(tmp_path: Path) -> Non
     assert cached.assess(candidate, criteria=criteria) is None
     assert cached.assess(candidate, criteria=criteria) is None
     assert len(inner.calls) == 2
+
+
+
+def test_gemini_neighborhood_assessor_preserves_raw_text_on_schema_validation_error() -> None:
+    from optihome.adapters._gemini import GeminiError
+
+    bad_raw = '{"summary": 123, "highlights": ["ok"], "concerns": []}'
+    assessor = GeminiNeighborhoodAssessor(
+        client_factory=lambda: _FakeGeminiClient(text=bad_raw)
+    )
+    with pytest.raises(
+        NeighborhoodAssessmentError, match="invalid neighborhood assessment JSON"
+    ) as exc_info:
+        assessor.assess(_sample_candidate(), criteria=_sample_criteria())
+
+    assert isinstance(exc_info.value.__cause__, GeminiError)
+    assert exc_info.value.__cause__.raw_text == bad_raw
+    assert exc_info.value.__cause__.duration_ms >= 0.0
+    assert isinstance(exc_info.value.__cause__.__cause__, ValidationError)

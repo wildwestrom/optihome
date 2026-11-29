@@ -391,3 +391,55 @@ def test_cached_geocoder_caches_fallback_results_across_instances(tmp_path: Path
     assert second == poi_loc
     assert primary2.calls == []
     assert fallback2.calls == []
+
+
+
+def test_traveltime_adapters_wrap_missing_credentials_and_model_features(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.delenv("TRAVELTIME_APP_ID", raising=False)
+    monkeypatch.delenv("TRAVELTIME_API_KEY", raising=False)
+
+    # Instantiation is lazy and does not fail until a lookup is called
+    geocoder = TravelTimeGeocoder()
+    isochrone = TravelTimeIsochroneProvider()
+
+    with pytest.raises(GeocodingError, match="TRAVELTIME_APP_ID"):
+        geocoder.geocode("Gangnam Station")
+
+    with pytest.raises(IsochroneError, match="TRAVELTIME_APP_ID"):
+        isochrone.get_isochrone(GeoPoint(lat=37.5, lon=127.03), max_travel_minutes=20)
+
+    # TravelTimeIsochroneProvider accepts Pydantic-like Feature objects inside FeatureCollection
+    geom: dict[str, Any] = {
+        "type": "Polygon",
+        "coordinates": [[[127.0, 37.5], [127.1, 37.5], [127.1, 37.6], [127.0, 37.5]]],
+    }
+
+    class _FakeFeature:
+        def model_dump(self) -> dict[str, Any]:
+            return {"type": "Feature", "geometry": geom}
+
+    class _FakeFC:
+        def __init__(self, features: list[Any]) -> None:
+            self._features = features
+
+        def model_dump(self) -> dict[str, Any]:
+            return {"type": "FeatureCollection", "features": self._features}
+
+    class _FakeClient:
+        def __init__(self, response: Any) -> None:
+            self._response = response
+
+        def time_map_geojson(self, **_kwargs: Any) -> Any:
+            return self._response
+
+    provider = TravelTimeIsochroneProvider(
+        client_factory=lambda: _FakeClient(_FakeFC([_FakeFeature()]))
+    )
+    assert provider.get_isochrone(GeoPoint(lat=37.5, lon=127.03), max_travel_minutes=20) == geom
+
+    bad_provider = TravelTimeIsochroneProvider(client_factory=lambda: _FakeClient("bad-payload"))
+    with pytest.raises(IsochroneError, match="FeatureCollection"):
+        bad_provider.get_isochrone(GeoPoint(lat=37.5, lon=127.03), max_travel_minutes=20)

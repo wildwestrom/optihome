@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from dotenv import load_dotenv
 from typesafe_sdk import Choice, TypeSafeClient
 
+from optihome.adapters import _env
 from optihome.domain import (
     QuestionTopic,
     RelaxationAction,
@@ -89,18 +88,17 @@ class JevClassifier:
         model: str = DEFAULT_JEV_MODEL,
         client_factory: Callable[[], Any] | None = None,
     ) -> None:
-        if api_key is None and client_factory is None:
-            load_dotenv()
-        self._api_key = api_key if api_key is not None else os.environ.get("TYPESAFE_API_KEY", "")
+        self._explicit_api_key = api_key
         self._model = model
         self._client_factory = client_factory
 
     def _get_client(self) -> Any:
         if self._client_factory is not None:
             return self._client_factory()
-        if not self._api_key:
+        api_key = _env.resolve_env_value("TYPESAFE_API_KEY", self._explicit_api_key)
+        if not api_key:
             raise ClassificationError("Missing TypeSafe API key (TYPESAFE_API_KEY).")
-        return TypeSafeClient(api_key=self._api_key, model=self._model)
+        return TypeSafeClient(api_key=api_key, model=self._model)
 
     def choose_next_topic(
         self,

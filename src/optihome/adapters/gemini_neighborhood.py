@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from typing import Any
 
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types as genai_types
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
-from optihome.adapters.gemini_llm import DEFAULT_GEMINI_MODEL
+from optihome.adapters._gemini import DEFAULT_GEMINI_MODEL, GeminiClient
 from optihome.domain import (
     Candidate,
     NeighborhoodAssessment,
     SearchCriteria,
-    canonical_json,
 )
 from optihome.ports import NeighborhoodAssessmentError
 
@@ -60,18 +55,12 @@ class GeminiNeighborhoodAssessor:
         model: str = DEFAULT_GEMINI_MODEL,
         client_factory: Callable[[], Any] | None = None,
     ) -> None:
-        if api_key is None and client_factory is None:
-            load_dotenv()
-        self._api_key = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")
-        self._model = model
-        self._client_factory = client_factory
-
-    def _get_client(self) -> Any:
-        if self._client_factory is not None:
-            return self._client_factory()
-        if not self._api_key:
-            raise NeighborhoodAssessmentError("Missing Gemini API key (GEMINI_API_KEY).")
-        return genai.Client(api_key=self._api_key)
+        self._gemini = GeminiClient(
+            api_key=api_key,
+            model=model,
+            client_factory=client_factory,
+            error_factory=NeighborhoodAssessmentError,
+        )
 
     def assess(
         self,
@@ -80,37 +69,14 @@ class GeminiNeighborhoodAssessor:
         criteria: SearchCriteria,
     ) -> NeighborhoodAssessment:
         """Generate a qualitative ``NeighborhoodAssessment`` for ``candidate`` via Gemini."""
-        client = self._get_client()
-        contents = canonical_json({"candidate": candidate, "user_criteria": criteria})
-        try:
-            response = client.models.generate_content(
-                model=self._model,
-                contents=contents,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=_ASSESSMENT_SYSTEM_INSTRUCTION,
-                    response_mime_type="application/json",
-                    response_schema=_NeighborhoodAssessmentSchema,
-                    temperature=0.2,
-                ),
-            )
-        except Exception as exc:
-            raise NeighborhoodAssessmentError(
-                f"Gemini neighborhood assessment failed: {exc}"
-            ) from exc
-
-        raw_text = (getattr(response, "text", None) or "").strip()
-        if not raw_text:
-            raise NeighborhoodAssessmentError(
-                "Gemini returned an empty neighborhood assessment response."
-            )
-
-        try:
-            parsed = _NeighborhoodAssessmentSchema.model_validate_json(raw_text)
-        except ValidationError as exc:
-            raise NeighborhoodAssessmentError(
-                f"Gemini returned invalid neighborhood assessment JSON: {exc}"
-            ) from exc
-
+        response = self._gemini.generate_json(
+            schema=_NeighborhoodAssessmentSchema,
+            system_instruction=_ASSESSMENT_SYSTEM_INSTRUCTION,
+            payload={"candidate": candidate, "user_criteria": criteria},
+            operation="neighborhood assessment",
+            temperature=0.2,
+        )
+        parsed = response.parsed
         summary = parsed.summary.strip()
         if not summary:
             raise NeighborhoodAssessmentError(

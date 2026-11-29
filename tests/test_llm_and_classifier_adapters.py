@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, Self
 
 import pytest
+from pydantic import ValidationError
 
 from optihome.adapters.gemini_llm import GeminiLLMClient
 from optihome.adapters.jev_classifier import JevClassifier
@@ -385,3 +386,38 @@ def test_gemini_parse_relaxation_reply_and_prompt_with_relaxation() -> None:
     sent_payload = json.loads(prompt_client.models.calls[0]["contents"])
     assert sent_payload["relaxation"]["mode"] == "auto_apply"
     assert sent_payload["relaxation"]["additional_candidates"] == 4
+
+
+
+def test_gemini_llm_captures_raw_text_before_schema_validation_error() -> None:
+    from optihome.adapters._gemini import GeminiError
+
+    bad_constraint_raw = '{"budget_max_deposit": "not-an-integer"}'
+    bad_constraint_llm = GeminiLLMClient(
+        client_factory=lambda: _FakeGeminiClient(text=bad_constraint_raw)
+    )
+    with pytest.raises(LLMError, match="invalid constraint parsing JSON") as exc_info:
+        bad_constraint_llm.parse_constraints(
+            "deposit 5억",
+            current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            current_topic=QuestionTopic.BUDGET,
+        )
+    assert isinstance(exc_info.value.__cause__, GeminiError)
+    assert exc_info.value.__cause__.raw_text == bad_constraint_raw
+    assert exc_info.value.__cause__.duration_ms >= 0.0
+    assert isinstance(exc_info.value.__cause__.__cause__, ValidationError)
+
+    bad_relax_raw = '{"revert_actions": ["nonexistent_action"]}'
+    bad_relax_llm = GeminiLLMClient(
+        client_factory=lambda: _FakeGeminiClient(text=bad_relax_raw)
+    )
+    with pytest.raises(LLMError, match="invalid relaxation parsing JSON") as relax_info:
+        bad_relax_llm.parse_relaxation_reply(
+            "revert",
+            current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            pending_relaxation=None,
+            locked_actions=frozenset(),
+        )
+    assert isinstance(relax_info.value.__cause__, GeminiError)
+    assert relax_info.value.__cause__.raw_text == bad_relax_raw
+    assert isinstance(relax_info.value.__cause__.__cause__, ValidationError)

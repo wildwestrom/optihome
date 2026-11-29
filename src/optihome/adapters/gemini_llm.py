@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Callable, Mapping
-from typing import Any, TypeVar
+from collections.abc import Callable
+from typing import Any
 
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types as genai_types
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
-_SchemaT = TypeVar("_SchemaT", bound=BaseModel)
-
+from optihome.adapters._gemini import DEFAULT_GEMINI_MODEL, GeminiClient
 from optihome.domain import (
     CommuteConstraint,
     ConstraintUpdate,
@@ -26,11 +21,8 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     TransportMode,
-    canonical_json,
 )
 from optihome.ports import LLMError
-
-DEFAULT_GEMINI_MODEL: str = "gemini-4-hydrogen"
 
 _PARSE_SYSTEM_INSTRUCTION = """You extract structured South Korean housing search constraints from a user's free-text reply.
 Extract EVERY constraint mentioned in the user's message in a single JSON object.
@@ -168,50 +160,12 @@ class GeminiLLMClient:
         model: str = DEFAULT_GEMINI_MODEL,
         client_factory: Callable[[], Any] | None = None,
     ) -> None:
-        if api_key is None and client_factory is None:
-            load_dotenv()
-        self._api_key = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")
-        self._model = model
-        self._client_factory = client_factory
-
-    def _get_client(self) -> Any:
-        if self._client_factory is not None:
-            return self._client_factory()
-        if not self._api_key:
-            raise LLMError("Missing Gemini API key (GEMINI_API_KEY).")
-        return genai.Client(api_key=self._api_key)
-
-    def _generate_json(
-        self,
-        *,
-        schema: type[_SchemaT],
-        system_instruction: str,
-        payload: Mapping[str, Any],
-        error_label: str,
-    ) -> _SchemaT:
-        client = self._get_client()
-        try:
-            response = client.models.generate_content(
-                model=self._model,
-                contents=canonical_json(payload),
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.0,
-                ),
-            )
-        except Exception as exc:
-            raise LLMError(f"Gemini {error_label} failed: {exc}") from exc
-
-        raw_text = (getattr(response, "text", None) or "").strip()
-        if not raw_text:
-            raise LLMError(f"Gemini returned an empty {error_label} response.")
-
-        try:
-            return schema.model_validate_json(raw_text)
-        except ValidationError as exc:
-            raise LLMError(f"Gemini returned invalid {error_label} JSON: {exc}") from exc
+        self._gemini = GeminiClient(
+            api_key=api_key,
+            model=model,
+            client_factory=client_factory,
+            error_factory=LLMError,
+        )
 
     def parse_constraints(
         self,
@@ -221,7 +175,7 @@ class GeminiLLMClient:
         current_topic: QuestionTopic | None,
     ) -> ConstraintUpdate:
         """Extract structured constraint updates from ``user_text`` using Gemini."""
-        parsed = self._generate_json(
+        response = self._gemini.generate_json(
             schema=_ConstraintUpdateSchema,
             system_instruction=_PARSE_SYSTEM_INSTRUCTION,
             payload={
@@ -229,9 +183,10 @@ class GeminiLLMClient:
                 "current_criteria": current_criteria,
                 "user_reply": user_text,
             },
-            error_label="constraint parsing",
+            operation="constraint parsing",
+            temperature=0.0,
         )
-        return _schema_to_domain(parsed)
+        return _schema_to_domain(response.parsed)
 
     def parse_relaxation_reply(
         self,
@@ -242,7 +197,7 @@ class GeminiLLMClient:
         locked_actions: frozenset[RelaxationAction],
     ) -> RelaxationFeedback:
         """Parse an open-ended reply during sparse-result relaxation via Gemini."""
-        parsed = self._generate_json(
+        response = self._gemini.generate_json(
             schema=_RelaxationFeedbackSchema,
             system_instruction=_RELAXATION_PARSE_SYSTEM_INSTRUCTION,
             payload={
@@ -251,8 +206,10 @@ class GeminiLLMClient:
                 "locked_actions": locked_actions,
                 "user_reply": user_text,
             },
-            error_label="relaxation parsing",
+            operation="relaxation parsing",
+            temperature=0.0,
         )
+        parsed = response.parsed
         return RelaxationFeedback(
             accept_relaxed=parsed.accept_relaxed,
             revert_actions=tuple(dict.fromkeys(RelaxationAction(a) for a in parsed.revert_actions)),
@@ -272,30 +229,17 @@ class GeminiLLMClient:
         relaxation: RelaxationAttempt | None = None,
     ) -> str:
         """Generate a focused single-step wizard prompt for the next turn via Gemini."""
-        client = self._get_client()
-        contents = canonical_json(
-            {
+        response = self._gemini.generate_text(
+            system_instruction=_PROMPT_SYSTEM_INSTRUCTION,
+            payload={
                 "next_topic": topic,
                 "search_outcome": outcome,
                 "candidate_count": candidate_count,
                 "active_criteria": criteria,
                 "last_user_text": last_user_text,
                 "relaxation": relaxation,
-            }
+            },
+            operation="prompt generation",
+            temperature=0.3,
         )
-        try:
-            response = client.models.generate_content(
-                model=self._model,
-                contents=contents,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=_PROMPT_SYSTEM_INSTRUCTION,
-                    temperature=0.3,
-                ),
-            )
-        except Exception as exc:
-            raise LLMError(f"Gemini prompt generation failed: {exc}") from exc
-
-        text = (getattr(response, "text", None) or "").strip()
-        if not text:
-            raise LLMError("Gemini returned an empty wizard prompt.")
-        return text
+        return response.text

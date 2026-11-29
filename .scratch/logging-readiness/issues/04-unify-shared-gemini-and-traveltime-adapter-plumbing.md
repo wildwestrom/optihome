@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] A single shared internal Gemini structured-JSON module owns client initialization, model configuration, structured JSON generation, raw text capture, Pydantic validation, latency timing, and error wrapping for both the wizard LLM adapter and the neighborhood assessor adapter.
-- [ ] The cross-import between the two Gemini adapters is removed.
-- [ ] A shared internal TravelTime client helper owns client initialization and credential error wrapping for both the TravelTime geocoder and isochrone provider.
-- [ ] Lazy environment loading (`load_dotenv()`) is centralized rather than repeated across individual external adapters.
-- [ ] Existing adapter tests pass and new tests verify raw-response and validation-error handling through the unified interfaces.
+- [x] A single shared internal Gemini structured-JSON module owns client initialization, model configuration, structured JSON generation, raw text capture, Pydantic validation, latency timing, and error wrapping for both the wizard LLM adapter and the neighborhood assessor adapter.
+- [x] The cross-import between the two Gemini adapters is removed.
+- [x] A shared internal TravelTime client helper owns client initialization and credential error wrapping for both the TravelTime geocoder and isochrone provider.
+- [x] Lazy environment loading (`load_dotenv()`) is centralized rather than repeated across individual external adapters.
+- [x] Existing adapter tests pass and new tests verify raw-response and validation-error handling through the unified interfaces.

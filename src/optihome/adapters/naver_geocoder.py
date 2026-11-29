@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from dotenv import load_dotenv
-
+from optihome.adapters import _env
 from optihome.domain import GeocodedLocation
 from optihome.ports import GeocodingError
 
@@ -48,16 +46,8 @@ class NaverGeocoder:
         *,
         http_get: HttpGetJson | None = None,
     ) -> None:
-        if client_id is None or client_secret is None:
-            load_dotenv()
-        self._client_id = (
-            client_id if client_id is not None else os.environ.get("X-NCP-APIGW-API-KEY-ID", "")
-        )
-        self._client_secret = (
-            client_secret
-            if client_secret is not None
-            else os.environ.get("X-NCP-APIGW-API-KEY", "")
-        )
+        self._explicit_client_id = client_id
+        self._explicit_client_secret = client_secret
         self._http_get = http_get or _default_http_get
 
     def geocode(self, query: str) -> GeocodedLocation | None:
@@ -65,7 +55,11 @@ class NaverGeocoder:
         cleaned = query.strip()
         if not cleaned:
             return None
-        if not self._client_id or not self._client_secret:
+        client_id, client_secret = _env.resolve_env_values(
+            ("X-NCP-APIGW-API-KEY-ID", self._explicit_client_id),
+            ("X-NCP-APIGW-API-KEY", self._explicit_client_secret),
+        )
+        if not client_id or not client_secret:
             raise GeocodingError(
                 "Missing Naver Geocoder credentials "
                 "(X-NCP-APIGW-API-KEY-ID / X-NCP-APIGW-API-KEY)."
@@ -73,8 +67,8 @@ class NaverGeocoder:
 
         url = f"{NAVER_GEOCODE_URL}?{urllib.parse.urlencode({'query': cleaned})}"
         headers = {
-            "x-ncp-apigw-api-key-id": self._client_id,
-            "x-ncp-apigw-api-key": self._client_secret,
+            "x-ncp-apigw-api-key-id": client_id,
+            "x-ncp-apigw-api-key": client_secret,
             "Accept": "application/json",
         }
         payload = self._http_get(url, headers)

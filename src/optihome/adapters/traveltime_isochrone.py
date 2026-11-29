@@ -6,8 +6,6 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from dotenv import load_dotenv
-from traveltime import client as default_traveltime_client
 from traveltimepy.requests.time_map import (
     Coordinates,
     Cycling,
@@ -17,6 +15,7 @@ from traveltimepy.requests.time_map import (
     Walking,
 )
 
+from optihome.adapters._traveltime import get_traveltime_client, response_to_dict
 from optihome.domain import GeoPoint, TransportMode
 from optihome.ports import IsochroneError
 
@@ -62,17 +61,6 @@ class TravelTimeIsochroneProvider:
         self._client_factory = client_factory
         self._arrival_time_factory = arrival_time_factory or _next_monday_morning_kst
 
-    def _get_client(self) -> Any:
-        if self._client_factory is not None:
-            return self._client_factory()
-        load_dotenv()
-        try:
-            return default_traveltime_client()
-        except KeyError as exc:
-            raise IsochroneError(
-                f"Missing TravelTime credential environment variable: {exc}"
-            ) from exc
-
     def get_isochrone(
         self,
         point: GeoPoint,
@@ -83,7 +71,10 @@ class TravelTimeIsochroneProvider:
         if max_travel_minutes <= 0:
             raise IsochroneError("max_travel_minutes must be positive.")
 
-        client = self._get_client()
+        client = get_traveltime_client(
+            client_factory=self._client_factory,
+            error_factory=IsochroneError,
+        )
         search = TimeMapArrivalSearch(
             id="commute_isochrone",
             coords=Coordinates(lat=point.lat, lng=point.lon),
@@ -96,11 +87,13 @@ class TravelTimeIsochroneProvider:
         except Exception as exc:
             raise IsochroneError(f"TravelTime API request failed: {exc}") from exc
 
-        data = fc.model_dump() if hasattr(fc, "model_dump") else dict(fc)
+        data = response_to_dict(fc, label="FeatureCollection", error_factory=IsochroneError)
         features = data.get("features") or []
         if not features:
             raise IsochroneError("TravelTime API returned no isochrone features.")
-        geometry = features[0].get("geometry")
+
+        first = response_to_dict(features[0], label="Feature", error_factory=IsochroneError)
+        geometry = first.get("geometry")
         if not isinstance(geometry, dict) or geometry.get("type") not in (
             "Polygon",
             "MultiPolygon",
