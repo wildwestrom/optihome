@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Entering the Nix flake dev shell provides Python, `uv`, SQLite, `stdenv.cc.cc.lib`, and `elan` (`lake --version` succeeds).
-- [ ] A single root `uv` workspace resolves dependencies for both the existing data layer and the OptiHome app package from one lockfile and virtual environment.
-- [ ] Launching the Streamlit app renders an interactive `streamlit-folium` map without errors and can import the housing database and TravelTime client.
-- [ ] Map rendering is isolated behind a thin UI module boundary.
+- [x] Entering the Nix flake dev shell provides Python, `uv`, SQLite, `stdenv.cc.cc.lib`, and `elan` (`lake --version` succeeds).
+- [x] A single root `uv` workspace resolves dependencies for both the existing data layer and the OptiHome app package from one lockfile and virtual environment.
+- [x] Launching the Streamlit app renders an interactive `streamlit-folium` map without errors and can import the housing database and TravelTime client.
+- [x] Map rendering is isolated behind a thin UI module boundary.
