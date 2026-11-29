@@ -21,6 +21,7 @@ from optihome.app.wizard import WizardController, WizardState
 from optihome.domain import (
     MAX_CANDIDATES,
     MIN_CANDIDATES,
+    RelaxationStatus,
     SearchOutcome,
     SearchResult,
 )
@@ -97,17 +98,41 @@ def _render_result_summary(
         st.caption(" | ".join(parts))
 
 
+def _poll_relaxation_into_state(controller: WizardController, state: WizardState) -> WizardState:
+    if state.relaxation_status is not RelaxationStatus.RUNNING:
+        return state
+    polled = controller.poll_relaxation(state)
+    if polled is not state:
+        st.session_state["wizard_state"] = polled
+    return polled
+
+
+@st.fragment(run_every=0.5)
+def _background_relaxation_poller() -> None:
+    state = _get_wizard_state()
+    if state.relaxation_status is not RelaxationStatus.RUNNING:
+        return
+    controller = _get_active_controller()
+    polled = _poll_relaxation_into_state(controller, state)
+    if polled is not state:
+        st.rerun()
+
+
 def run() -> None:
     """Render the OptiHome Streamlit workspace with adaptive guided wizard and persistent map."""
     st.set_page_config(page_title="OptiHome", layout="wide")
     st.title("OptiHome")
 
     state = _get_wizard_state()
+    if state.relaxation_status is RelaxationStatus.RUNNING:
+        state = _poll_relaxation_into_state(_get_active_controller(), state)
+
     wizard_col, map_col = st.columns([5, 7], gap="large")
 
     with wizard_col:
         action = render_wizard_card(state)
         if action.reset_clicked:
+            _get_active_controller().cancel_relaxation(state)
             st.session_state["wizard_state"] = WizardController.initial_state()
             st.rerun()
         elif action.submitted_text is not None:
@@ -131,7 +156,13 @@ def run() -> None:
                     st.session_state["wizard_state"] = next_state
             st.rerun()
 
-        render_active_constraints(state.criteria)
+        if state.relaxation_status is RelaxationStatus.RUNNING:
+            _background_relaxation_poller()
+
+        render_active_constraints(
+            state.criteria,
+            locked_relaxations=state.locked_relaxations,
+        )
 
         if (
             state.resolved_outcome is SearchOutcome.TARGET_REACHED

@@ -13,10 +13,21 @@ from optihome.domain import (
     Deal,
     HousingType,
     QuestionTopic,
+    RelaxationAction,
+    RelaxationMode,
+    RelaxationStatus,
     SearchCriteria,
     SearchOutcome,
     SearchResult,
 )
+
+_RELAXATION_ACTION_LABELS: dict[RelaxationAction, str] = {
+    RelaxationAction.EXPAND_COMMUTE: "Commute time",
+    RelaxationAction.INCREASE_BUDGET: "Budget",
+    RelaxationAction.BROADEN_HOUSING_TYPES: "Housing type",
+    RelaxationAction.BROADEN_DEALS: "Deal type",
+    RelaxationAction.LOWER_MIN_FLOOR_SPACE: "Floor space",
+}
 
 _TOPIC_TITLES: dict[QuestionTopic, str] = {
     QuestionTopic.COMMUTE: "Commute Destination",
@@ -74,6 +85,32 @@ def render_wizard_card(state: WizardState) -> WizardAction:
         st.caption(_step_heading(state))
         st.markdown(state.current_prompt)
 
+        if state.relaxation_status is RelaxationStatus.RUNNING:
+            st.info(
+                "Exploring constraint relaxations in the background — tell me what you're "
+                "willing to compromise on, or wait a moment for suggestions."
+            )
+        elif (
+            state.relaxation_status is RelaxationStatus.READY
+            and state.pending_relaxation is not None
+        ):
+            attempt = state.pending_relaxation
+            mode_label = (
+                "Auto-applied background easing"
+                if attempt.mode is RelaxationMode.AUTO_APPLY
+                else "Proposed constraint easing"
+            )
+            delta_label = (
+                f"+{attempt.additional_candidates} candidates "
+                f"(total {len(attempt.result.candidates):,})"
+                if attempt.additional_candidates > 0
+                else "no additional candidates found"
+            )
+            details = "\n".join(f"- {desc}" for desc in attempt.descriptions)
+            st.info(f"**{mode_label} ({delta_label})**\n{details}")
+        elif state.relaxation_status is RelaxationStatus.FAILED and state.relaxation_error:
+            st.warning(f"Background relaxation unavailable: {state.relaxation_error}")
+
         if state.error_message:
             st.error(state.error_message)
 
@@ -82,13 +119,18 @@ def render_wizard_card(state: WizardState) -> WizardAction:
             if state.resolved_outcome in (SearchOutcome.TARGET_REACHED, SearchOutcome.TOO_FEW)
             else "Continue"
         )
+        placeholder = (
+            "e.g. Keep the longer commute, but revert my budget and lock it — or type 'accept'"
+            if state.resolved_outcome is SearchOutcome.TOO_FEW
+            else (
+                "e.g. I work at 서울특별시 강남구 테헤란로 152 within 30 minutes, "
+                "jeonse apartment under 5억, at least 59m²"
+            )
+        )
         with st.form("wizard_step_form", clear_on_submit=True):
             reply = st.text_area(
                 "Your reply",
-                placeholder=(
-                    "e.g. I work at 서울특별시 강남구 테헤란로 152 within 30 minutes, "
-                    "jeonse apartment under 5억, at least 59m²"
-                ),
+                placeholder=placeholder,
                 height=96,
                 label_visibility="collapsed",
             )
@@ -106,7 +148,11 @@ def render_wizard_card(state: WizardState) -> WizardAction:
     )
 
 
-def render_active_constraints(criteria: SearchCriteria) -> None:
+def render_active_constraints(
+    criteria: SearchCriteria,
+    *,
+    locked_relaxations: frozenset[RelaxationAction] = frozenset(),
+) -> None:
     """Render a live summary card of all currently active search constraints."""
     with st.container(border=True):
         st.subheader("Active Constraints")
@@ -151,6 +197,14 @@ def render_active_constraints(criteria: SearchCriteria) -> None:
             f"**Housing:** {housing_text}  \n"
             f"**Floor space:** {floor_text}"
         )
+
+        if locked_relaxations:
+            locked_names = ", ".join(
+                _RELAXATION_ACTION_LABELS[a]
+                for a in RelaxationAction
+                if a in locked_relaxations
+            )
+            st.caption(f"Locked against automatic relaxation: {locked_names}")
 
 
 def render_ranked_results(

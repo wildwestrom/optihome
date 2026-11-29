@@ -4,10 +4,10 @@
 
 **Blocked by:** 06 (Multi-POI `CommuteConstraint` Intersection & `preferred` Ranking), 07 (Adaptive Guided Wizard with Open-Ended Parsing (Gemini Flash) & Routing (Jev))
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] When `SearchOutcome` is `tooFew` (including `0` candidates from empty `required` isochrone intersection), the wizard displays the current points on the map, explains results are sparse, and prompts the user in open-ended text for compromise preferences.
-- [ ] Concurrently in the background, the pipeline evaluates Jev-selected `RelaxationAction`s (respecting Jev's `RelaxationMode` choice) without blocking the initial prompt.
-- [ ] Once background easing returns additional `Candidate`s, the wizard reports the specific constraints eased and the new result count, updating the map and asking whether the user wants to accept or revert/lock specific constraints.
-- [ ] User replies choosing to keep or revert specific constraints are parsed into structured updates and immediately reflected on the map.
-- [ ] Automated tests verify sparse-result triggering, background relaxation state transitions, and reverting/locking constraints.
+- [x] When `SearchOutcome` is `tooFew` (including `0` candidates from empty `required` isochrone intersection), the wizard displays the current points on the map, explains results are sparse, and prompts the user in open-ended text for compromise preferences.
+- [x] Concurrently in the background, the pipeline evaluates Jev-selected `RelaxationAction`s (respecting Jev's `RelaxationMode` choice) without blocking the initial prompt.
+- [x] Once background easing returns additional `Candidate`s, the wizard reports the specific constraints eased and the new result count, updating the map and asking whether the user wants to accept or revert/lock specific constraints.
+- [x] User replies choosing to keep or revert specific constraints are parsed into structured updates and immediately reflected on the map.
+- [x] Automated tests verify sparse-result triggering, background relaxation state transitions, and reverting/locking constraints.

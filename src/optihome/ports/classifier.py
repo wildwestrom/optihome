@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
-from optihome.domain import QuestionTopic, SearchCriteria
+from optihome.domain import (
+    QuestionTopic,
+    RelaxationAction,
+    RelaxationDecision,
+    SearchCriteria,
+)
 
 
 class ClassificationError(RuntimeError):
@@ -13,7 +18,7 @@ class ClassificationError(RuntimeError):
 
 
 class Classifier(Protocol):
-    """Interface for selecting the next unanswered wizard topic when results are ``tooMany``."""
+    """Interface for adaptive wizard routing (``tooMany`` topics and ``tooFew`` relaxations)."""
 
     def choose_next_topic(
         self,
@@ -24,4 +29,15 @@ class Classifier(Protocol):
         last_user_text: str | None = None,
     ) -> QuestionTopic:
         """Select the best next topic from ``available_topics`` to narrow the search."""
+        ...
+
+    def choose_relaxation(
+        self,
+        *,
+        available_actions: Sequence[RelaxationAction],
+        criteria: SearchCriteria,
+        candidate_count: int,
+        last_user_text: str | None = None,
+    ) -> RelaxationDecision:
+        """Select the best ``RelaxationAction`` and ``RelaxationMode`` when results are ``tooFew``."""
         ...

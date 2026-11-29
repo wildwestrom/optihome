@@ -1,0 +1,169 @@
+"""Tests for pure constraint-relaxation domain rules matching Spec.Relaxation."""
+
+from __future__ import annotations
+
+from optihome.domain import (
+    Budget,
+    CommuteConstraint,
+    Deal,
+    HousingType,
+    Priority,
+    RelaxationAction,
+    RelaxationMode,
+    SearchCriteria,
+    applicable_relaxation_actions,
+    apply_relaxation_action,
+    revert_relaxation_actions,
+)
+
+
+def _sample_criteria() -> SearchCriteria:
+    return SearchCriteria(
+        commute_constraints=(
+            CommuteConstraint(
+                label="Work",
+                destination_query="서울특별시 강남구 테헤란로 152",
+                max_travel_minutes=20,
+                priority=Priority.REQUIRED,
+            ),
+            CommuteConstraint(
+                label="Gym",
+                destination_query="서울특별시 송파구 올림픽로 300",
+                max_travel_minutes=15,
+                priority=Priority.PREFERRED,
+            ),
+        ),
+        budget=Budget(max_sale=60_000, max_deposit=30_000, max_monthly_rent=100),
+        housing_types=(HousingType.APARTMENT,),
+        deals=(Deal.JEONSE,),
+        min_floor_space=60.0,
+    )
+
+
+def test_relaxation_enums_match_lean_spec_variants() -> None:
+    assert {a.value for a in RelaxationAction} == {
+        "expand_commute",
+        "increase_budget",
+        "broaden_housing_types",
+        "broaden_deals",
+        "lower_min_floor_space",
+    }
+    assert {m.value for m in RelaxationMode} == {"propose", "auto_apply"}
+
+
+def test_applicable_relaxation_actions_filters_by_active_constraints_and_locks() -> None:
+    full = _sample_criteria()
+    assert set(applicable_relaxation_actions(full)) == set(RelaxationAction)
+
+    locked = frozenset({RelaxationAction.INCREASE_BUDGET, RelaxationAction.BROADEN_DEALS})
+    remaining = applicable_relaxation_actions(full, locked_actions=locked)
+    assert RelaxationAction.INCREASE_BUDGET not in remaining
+    assert RelaxationAction.BROADEN_DEALS not in remaining
+    assert set(remaining) == {
+        RelaxationAction.EXPAND_COMMUTE,
+        RelaxationAction.BROADEN_HOUSING_TYPES,
+        RelaxationAction.LOWER_MIN_FLOOR_SPACE,
+    }
+
+    # Empty required intersection can only be fixed by expanding required commutes
+    assert applicable_relaxation_actions(full, empty_required_intersection=True) == (
+        RelaxationAction.EXPAND_COMMUTE,
+    )
+    assert (
+        applicable_relaxation_actions(
+            full,
+            locked_actions=frozenset({RelaxationAction.EXPAND_COMMUTE}),
+            empty_required_intersection=True,
+        )
+        == ()
+    )
+
+    # Criteria with no optional filters set -> only EXPAND_COMMUTE applies
+    minimal = SearchCriteria(
+        commute_constraints=(full.commute_constraints[0],),
+        budget=Budget(),
+    )
+    assert applicable_relaxation_actions(minimal) == (RelaxationAction.EXPAND_COMMUTE,)
+
+
+def test_apply_relaxation_action_loosens_each_dimension_independently() -> None:
+    base = _sample_criteria()
+
+    expanded, desc_commute = apply_relaxation_action(base, RelaxationAction.EXPAND_COMMUTE)
+    assert expanded.commute_constraints[0].max_travel_minutes == 35
+    assert expanded.commute_constraints[1].max_travel_minutes == 15  # preferred untouched
+    assert expanded.budget == base.budget
+    assert "Work" in desc_commute
+
+    higher_budget, desc_budget = apply_relaxation_action(base, RelaxationAction.INCREASE_BUDGET)
+    # base.deals == (Deal.JEONSE,) -> only max_deposit is active and bumped
+    assert higher_budget.budget == Budget(
+        max_sale=60_000,
+        max_deposit=36_000,
+        max_monthly_rent=100,
+    )
+    assert higher_budget.commute_constraints == base.commute_constraints
+    assert "budget" in desc_budget.casefold()
+
+    all_deals_base = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=base.budget,
+        deals=None,
+    )
+    higher_all_budget, _ = apply_relaxation_action(all_deals_base, RelaxationAction.INCREASE_BUDGET)
+    assert higher_all_budget.budget == Budget(
+        max_sale=72_000,
+        max_deposit=36_000,
+        max_monthly_rent=120,
+    )
+
+    broader_housing, desc_housing = apply_relaxation_action(
+        base, RelaxationAction.BROADEN_HOUSING_TYPES
+    )
+    assert broader_housing.housing_types is None
+    assert broader_housing.deals == base.deals
+    assert "housing" in desc_housing.casefold()
+
+    broader_deals, desc_deals = apply_relaxation_action(base, RelaxationAction.BROADEN_DEALS)
+    assert broader_deals.deals is None
+    assert broader_deals.housing_types == base.housing_types
+    assert "deal" in desc_deals.casefold()
+
+    smaller_area, desc_area = apply_relaxation_action(base, RelaxationAction.LOWER_MIN_FLOOR_SPACE)
+    assert smaller_area.min_floor_space == 48.0
+    assert "floor space" in desc_area.casefold()
+
+    tiny_base = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(),
+        min_floor_space=12.0,
+    )
+    cleared_area, _ = apply_relaxation_action(tiny_base, RelaxationAction.LOWER_MIN_FLOOR_SPACE)
+    assert cleared_area.min_floor_space is None
+
+
+def test_revert_relaxation_actions_restores_only_requested_dimensions() -> None:
+    original = _sample_criteria()
+    relaxed, _ = apply_relaxation_action(original, RelaxationAction.EXPAND_COMMUTE)
+    relaxed, _ = apply_relaxation_action(relaxed, RelaxationAction.INCREASE_BUDGET)
+    relaxed, _ = apply_relaxation_action(relaxed, RelaxationAction.BROADEN_HOUSING_TYPES)
+
+    partial = revert_relaxation_actions(
+        original=original,
+        relaxed=relaxed,
+        actions_to_revert=(RelaxationAction.INCREASE_BUDGET,),
+    )
+    assert partial.budget == original.budget
+    assert partial.commute_constraints[0].max_travel_minutes == 35
+    assert partial.housing_types is None
+
+    fully_reverted = revert_relaxation_actions(
+        original=original,
+        relaxed=relaxed,
+        actions_to_revert=(
+            RelaxationAction.EXPAND_COMMUTE,
+            RelaxationAction.INCREASE_BUDGET,
+            RelaxationAction.BROADEN_HOUSING_TYPES,
+        ),
+    )
+    assert fully_reverted == original

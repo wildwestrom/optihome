@@ -19,6 +19,11 @@ from optihome.domain import (
     Precision,
     Priority,
     QuestionTopic,
+    RelaxationAction,
+    RelaxationAttempt,
+    RelaxationDecision,
+    RelaxationFeedback,
+    RelaxationMode,
     ResolvedCommuteConstraint,
     SearchCriteria,
     SearchOutcome,
@@ -105,6 +110,16 @@ class FakeLLMClient:
         self.parse_calls.append((user_text, current_topic))
         return self._updates.pop(0) if len(self._updates) > 1 else self._updates[0]
 
+    def parse_relaxation_reply(
+        self,
+        user_text: str,
+        *,
+        current_criteria: SearchCriteria,
+        pending_relaxation: RelaxationAttempt | None,
+        locked_actions: frozenset[RelaxationAction],
+    ) -> RelaxationFeedback:
+        return RelaxationFeedback()
+
     def generate_prompt(
         self,
         *,
@@ -113,6 +128,7 @@ class FakeLLMClient:
         criteria: SearchCriteria,
         candidate_count: int | None,
         last_user_text: str | None = None,
+        relaxation: RelaxationAttempt | None = None,
     ) -> str:
         self.prompt_calls.append((topic, outcome, candidate_count))
         if topic is not None:
@@ -145,6 +161,18 @@ class FakeClassifier:
         if self._chosen:
             return self._chosen.pop(0)
         return available_topics[0]
+
+    def choose_relaxation(
+        self,
+        *,
+        available_actions: Sequence[RelaxationAction],
+        criteria: SearchCriteria,
+        candidate_count: int,
+        last_user_text: str | None = None,
+    ) -> RelaxationDecision:
+        if self._error is not None:
+            raise self._error
+        return RelaxationDecision(action=available_actions[0], mode=RelaxationMode.PROPOSE)
 
 
 def test_single_turn_multi_constraint_extraction_populates_all_fields_and_routes_remaining() -> None:

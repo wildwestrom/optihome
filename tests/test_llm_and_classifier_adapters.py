@@ -17,8 +17,13 @@ from optihome.domain import (
     HousingType,
     Priority,
     QuestionTopic,
+    RelaxationAction,
+    RelaxationAttempt,
+    RelaxationDecision,
+    RelaxationMode,
     SearchCriteria,
     SearchOutcome,
+    SearchResult,
     TransportMode,
 )
 from optihome.ports import ClassificationError, LLMError
@@ -137,8 +142,15 @@ def test_gemini_generate_prompt_returns_text_and_errors_on_empty() -> None:
 
 
 class _FakeTypeSafeClient:
-    def __init__(self, *, choice: str | None = None, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        choice: str | None = None,
+        choices_map: dict[str, str] | None = None,
+        error: Exception | None = None,
+    ) -> None:
         self._choice = choice
+        self._choices_map = choices_map
         self._error = error
         self.calls: list[dict[str, Any]] = []
 
@@ -152,6 +164,17 @@ class _FakeTypeSafeClient:
         self.calls.append({"state": state, "questions": questions, "model": model})
         if self._error is not None:
             raise self._error
+        if self._choices_map is not None:
+            return SimpleNamespace(
+                choices={
+                    key: SimpleNamespace(
+                        choice=val,
+                        confidence=0.9,
+                        probabilities={val: 0.9},
+                    )
+                    for key, val in self._choices_map.items()
+                }
+            )
         return SimpleNamespace(
             choices={
                 "next_topic": SimpleNamespace(
@@ -219,3 +242,123 @@ def test_jev_classifier_has_no_fallback_on_errors_or_invalid_choice(
             criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
             candidate_count=20,
         )
+
+
+def test_jev_classifier_chooses_relaxation_action_and_mode_without_fallback() -> None:
+    fake_client = _FakeTypeSafeClient(
+        choices_map={
+            "relaxation_action": "expand_commute",
+            "relaxation_mode": "auto_apply",
+        }
+    )
+    classifier = JevClassifier(client_factory=lambda: fake_client)
+
+    decision = classifier.choose_relaxation(
+        available_actions=[
+            RelaxationAction.EXPAND_COMMUTE,
+            RelaxationAction.INCREASE_BUDGET,
+        ],
+        criteria=SearchCriteria(commute_constraints=(), budget=Budget(max_deposit=30_000)),
+        candidate_count=1,
+        last_user_text="Only 10 minutes from Gangnam",
+    )
+
+    assert decision == RelaxationDecision(
+        action=RelaxationAction.EXPAND_COMMUTE,
+        mode=RelaxationMode.AUTO_APPLY,
+    )
+    assert len(fake_client.calls) == 1
+    qs = fake_client.calls[0]["questions"]
+    assert set(qs["relaxation_action"].criteria.keys()) == {"expand_commute", "increase_budget"}
+    assert set(qs["relaxation_mode"].criteria.keys()) == {"propose", "auto_apply"}
+
+    with pytest.raises(ValueError):
+        classifier.choose_relaxation(
+            available_actions=[],
+            criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            candidate_count=0,
+        )
+
+    bad_action = JevClassifier(
+        client_factory=lambda: _FakeTypeSafeClient(
+            choices_map={"relaxation_action": "broaden_deals", "relaxation_mode": "propose"}
+        )
+    )
+    with pytest.raises(ClassificationError):
+        bad_action.choose_relaxation(
+            available_actions=[RelaxationAction.EXPAND_COMMUTE],
+            criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            candidate_count=0,
+        )
+
+
+def test_gemini_parse_relaxation_reply_and_prompt_with_relaxation() -> None:
+    payload = {
+        "accept_relaxed": False,
+        "revert_actions": ["increase_budget"],
+        "lock_actions": ["increase_budget"],
+        "willing_actions": ["expand_commute"],
+        "constraint_update": {
+            "commute_constraints": [],
+            "budget_max_sale": None,
+            "budget_max_deposit": None,
+            "budget_max_monthly_rent": None,
+            "housing_types": None,
+            "deals": None,
+            "min_floor_space": None,
+            "clear_budget_sale": False,
+            "clear_budget_deposit": False,
+            "clear_budget_monthly_rent": False,
+            "clear_housing_types": False,
+            "clear_deals": False,
+            "clear_min_floor_space": False,
+        },
+    }
+    fake_client = _FakeGeminiClient(text=json.dumps(payload))
+    llm = GeminiLLMClient(client_factory=lambda: fake_client)
+    criteria = SearchCriteria(commute_constraints=(), budget=Budget(max_deposit=30_000))
+    attempt = RelaxationAttempt(
+        original_criteria=criteria,
+        relaxed_criteria=SearchCriteria(commute_constraints=(), budget=Budget(max_deposit=36_000)),
+        actions_applied=(RelaxationAction.EXPAND_COMMUTE, RelaxationAction.INCREASE_BUDGET),
+        descriptions=("Expanded commute (+15m)", "Increased budget by 20%"),
+        mode=RelaxationMode.AUTO_APPLY,
+        result=SearchResult(
+            resolved_constraints=(),
+            required_intersection_geojson=None,
+            candidates=[],
+            outcome=SearchOutcome.TARGET_REACHED,
+            total_matching_transactions=5,
+        ),
+        original_count=1,
+        additional_candidates=4,
+    )
+
+    feedback = llm.parse_relaxation_reply(
+        "Keep the longer commute, but revert my budget and lock it.",
+        current_criteria=criteria,
+        pending_relaxation=attempt,
+        locked_actions=frozenset(),
+    )
+
+    assert feedback.accept_relaxed is False
+    assert feedback.revert_actions == (RelaxationAction.INCREASE_BUDGET,)
+    assert feedback.lock_actions == (RelaxationAction.INCREASE_BUDGET,)
+    assert feedback.willing_actions == (RelaxationAction.EXPAND_COMMUTE,)
+
+    prompt_client = _FakeGeminiClient(
+        text="We expanded your commute and found 4 more candidates. Accept or revert?"
+    )
+    prompt_llm = GeminiLLMClient(client_factory=lambda: prompt_client)
+    prompt = prompt_llm.generate_prompt(
+        topic=None,
+        outcome=SearchOutcome.TOO_FEW,
+        criteria=criteria,
+        candidate_count=5,
+        last_user_text="only 10m",
+        relaxation=attempt,
+    )
+    assert "4 more candidates" in prompt
+    sent_payload = json.loads(prompt_client.models.calls[0]["contents"])
+    assert sent_payload["relaxation"]["mode"] == "auto_apply"
+    assert sent_payload["relaxation"]["additional_candidates"] == 4

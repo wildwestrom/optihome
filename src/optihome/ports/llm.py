@@ -7,6 +7,9 @@ from typing import Protocol
 from optihome.domain import (
     ConstraintUpdate,
     QuestionTopic,
+    RelaxationAction,
+    RelaxationAttempt,
+    RelaxationFeedback,
     SearchCriteria,
     SearchOutcome,
 )
@@ -29,6 +32,17 @@ class LLMClient(Protocol):
         """Extract all mentioned structured constraint updates from ``user_text``."""
         ...
 
+    def parse_relaxation_reply(
+        self,
+        user_text: str,
+        *,
+        current_criteria: SearchCriteria,
+        pending_relaxation: RelaxationAttempt | None,
+        locked_actions: frozenset[RelaxationAction],
+    ) -> RelaxationFeedback:
+        """Parse an open-ended reply during sparse-result relaxation (accept/revert/lock/edit)."""
+        ...
+
     def generate_prompt(
         self,
         *,
@@ -37,6 +51,7 @@ class LLMClient(Protocol):
         criteria: SearchCriteria,
         candidate_count: int | None,
         last_user_text: str | None = None,
+        relaxation: RelaxationAttempt | None = None,
     ) -> str:
         """Generate a focused single-step wizard prompt for the next turn."""
         ...

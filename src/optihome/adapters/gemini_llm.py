@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeVar
 
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types as genai_types
 from pydantic import BaseModel, Field, ValidationError
+
+_SchemaT = TypeVar("_SchemaT", bound=BaseModel)
 
 from optihome.domain import (
     CommuteConstraint,
@@ -19,6 +21,9 @@ from optihome.domain import (
     HousingType,
     Priority,
     QuestionTopic,
+    RelaxationAction,
+    RelaxationAttempt,
+    RelaxationFeedback,
     SearchCriteria,
     SearchOutcome,
     TransportMode,
@@ -50,7 +55,27 @@ _PROMPT_SYSTEM_INSTRUCTION = """You are OptiHome's concise guided housing-search
 Write ONE focused, friendly, 1-2 sentence wizard prompt card (not a chat transcript).
 - Do not list bulleted essays or repeat all constraints verbatim.
 - Acknowledge progress briefly when helpful and ask a clear open-ended question for the requested topic.
+- When search_outcome is "too_few" and relaxation is null: explain that results are sparse (including 0 results when required commutes do not overlap) and ask what areas the user is willing to compromise on (commute time, budget, housing type, deal type, or floor space).
+- When relaxation is provided: clearly report which specific constraints were eased and how many additional candidates were found (plus the new total), and ask whether the user wants to accept the eased constraints or revert/lock specific constraints.
 - Match the user's language (English or Korean) based on their last message; default to English if none.
+"""
+
+_RELAXATION_PARSE_SYSTEM_INSTRUCTION = """You interpret a user's open-ended reply during OptiHome's sparse-results constraint relaxation flow.
+Return a single JSON object capturing:
+- accept_relaxed: true if the user agrees to accept/keep the proposed or auto-applied relaxed constraints overall.
+- revert_actions: relaxation actions from pending_relaxation that the user wants to undo/revert (e.g., "revert budget", "keep original commute", "don't broaden housing types").
+- lock_actions: relaxation actions representing constraints the user refuses to compromise on / wants kept locked going forward (e.g., "budget is firm", "only apartments", "don't touch commute time").
+- willing_actions: relaxation actions the user explicitly says they are willing to compromise on (e.g., "I can commute longer", "villas are fine too", "I can stretch my budget").
+- constraint_update: any explicit concrete constraint values the user states (e.g., "make commute 45 minutes", "budget up to 6억", "at least 40m²"), using manwon for money and m² for area.
+
+Valid RelaxationAction values:
+- "expand_commute"
+- "increase_budget"
+- "broaden_housing_types"
+- "broaden_deals"
+- "lower_min_floor_space"
+
+If the user rejects all proposed relaxations (e.g., "no, revert everything"), list all actions from pending_relaxation in revert_actions and set accept_relaxed to false.
 """
 
 
@@ -78,6 +103,27 @@ class _ConstraintUpdateSchema(BaseModel):
     clear_housing_types: bool = False
     clear_deals: bool = False
     clear_min_floor_space: bool = False
+
+
+class _RelaxationFeedbackSchema(BaseModel):
+    accept_relaxed: bool = False
+    revert_actions: list[RelaxationAction] = Field(default_factory=list)
+    lock_actions: list[RelaxationAction] = Field(default_factory=list)
+    willing_actions: list[RelaxationAction] = Field(default_factory=list)
+    constraint_update: _ConstraintUpdateSchema = Field(default_factory=_ConstraintUpdateSchema)
+
+
+def _serialize_relaxation(attempt: RelaxationAttempt | None) -> dict[str, Any] | None:
+    if attempt is None:
+        return None
+    return {
+        "mode": attempt.mode.value,
+        "actions_applied": [a.value for a in attempt.actions_applied],
+        "descriptions": list(attempt.descriptions),
+        "original_count": attempt.original_count,
+        "new_count": len(attempt.result.candidates),
+        "additional_candidates": attempt.additional_candidates,
+    }
 
 
 def _serialize_criteria(criteria: SearchCriteria) -> dict[str, Any]:
@@ -173,6 +219,38 @@ class GeminiLLMClient:
             raise LLMError("Missing Gemini API key (GEMINI_API_KEY).")
         return genai.Client(api_key=self._api_key)
 
+    def _generate_json(
+        self,
+        *,
+        schema: type[_SchemaT],
+        system_instruction: str,
+        payload: dict[str, Any],
+        error_label: str,
+    ) -> _SchemaT:
+        client = self._get_client()
+        try:
+            response = client.models.generate_content(
+                model=self._model,
+                contents=json.dumps(payload, ensure_ascii=False),
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    response_schema=schema,
+                    temperature=0.0,
+                ),
+            )
+        except Exception as exc:
+            raise LLMError(f"Gemini {error_label} failed: {exc}") from exc
+
+        raw_text = (getattr(response, "text", None) or "").strip()
+        if not raw_text:
+            raise LLMError(f"Gemini returned an empty {error_label} response.")
+
+        try:
+            return schema.model_validate_json(raw_text)
+        except ValidationError as exc:
+            raise LLMError(f"Gemini returned invalid {error_label} JSON: {exc}") from exc
+
     def parse_constraints(
         self,
         user_text: str,
@@ -181,36 +259,45 @@ class GeminiLLMClient:
         current_topic: QuestionTopic | None,
     ) -> ConstraintUpdate:
         """Extract structured constraint updates from ``user_text`` using Gemini Flash."""
-        client = self._get_client()
-        context = {
-            "current_topic": current_topic.value if current_topic is not None else None,
-            "current_criteria": _serialize_criteria(current_criteria),
-            "user_reply": user_text,
-        }
-        try:
-            response = client.models.generate_content(
-                model=self._model,
-                contents=json.dumps(context, ensure_ascii=False),
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=_PARSE_SYSTEM_INSTRUCTION,
-                    response_mime_type="application/json",
-                    response_schema=_ConstraintUpdateSchema,
-                    temperature=0.0,
-                ),
-            )
-        except Exception as exc:
-            raise LLMError(f"Gemini constraint parsing failed: {exc}") from exc
-
-        raw_text = (getattr(response, "text", None) or "").strip()
-        if not raw_text:
-            raise LLMError("Gemini returned an empty constraint parsing response.")
-
-        try:
-            parsed = _ConstraintUpdateSchema.model_validate_json(raw_text)
-        except ValidationError as exc:
-            raise LLMError(f"Gemini returned invalid constraint JSON: {exc}") from exc
-
+        parsed = self._generate_json(
+            schema=_ConstraintUpdateSchema,
+            system_instruction=_PARSE_SYSTEM_INSTRUCTION,
+            payload={
+                "current_topic": current_topic.value if current_topic is not None else None,
+                "current_criteria": _serialize_criteria(current_criteria),
+                "user_reply": user_text,
+            },
+            error_label="constraint parsing",
+        )
         return _schema_to_domain(parsed)
+
+    def parse_relaxation_reply(
+        self,
+        user_text: str,
+        *,
+        current_criteria: SearchCriteria,
+        pending_relaxation: RelaxationAttempt | None,
+        locked_actions: frozenset[RelaxationAction],
+    ) -> RelaxationFeedback:
+        """Parse an open-ended reply during sparse-result relaxation via Gemini Flash."""
+        parsed = self._generate_json(
+            schema=_RelaxationFeedbackSchema,
+            system_instruction=_RELAXATION_PARSE_SYSTEM_INSTRUCTION,
+            payload={
+                "current_criteria": _serialize_criteria(current_criteria),
+                "pending_relaxation": _serialize_relaxation(pending_relaxation),
+                "locked_actions": sorted(a.value for a in locked_actions),
+                "user_reply": user_text,
+            },
+            error_label="relaxation parsing",
+        )
+        return RelaxationFeedback(
+            accept_relaxed=parsed.accept_relaxed,
+            revert_actions=tuple(dict.fromkeys(RelaxationAction(a) for a in parsed.revert_actions)),
+            lock_actions=tuple(dict.fromkeys(RelaxationAction(a) for a in parsed.lock_actions)),
+            willing_actions=tuple(dict.fromkeys(RelaxationAction(a) for a in parsed.willing_actions)),
+            constraint_update=_schema_to_domain(parsed.constraint_update),
+        )
 
     def generate_prompt(
         self,
@@ -220,6 +307,7 @@ class GeminiLLMClient:
         criteria: SearchCriteria,
         candidate_count: int | None,
         last_user_text: str | None = None,
+        relaxation: RelaxationAttempt | None = None,
     ) -> str:
         """Generate a focused single-step wizard prompt for the next turn via Gemini Flash."""
         client = self._get_client()
@@ -229,6 +317,7 @@ class GeminiLLMClient:
             "candidate_count": candidate_count,
             "active_criteria": _serialize_criteria(criteria),
             "last_user_text": last_user_text,
+            "relaxation": _serialize_relaxation(relaxation),
         }
         try:
             response = client.models.generate_content(

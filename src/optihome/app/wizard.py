@@ -3,35 +3,34 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Protocol
 
+from optihome.app.relaxation import BackgroundRelaxationRunner, SearchRunner
 from optihome.app.search import DestinationNotFoundError
 from optihome.domain import (
     NARROWING_TOPICS,
     Budget,
+    ConstraintUpdate,
     QuestionTopic,
+    RelaxationAction,
+    RelaxationAttempt,
+    RelaxationMode,
+    RelaxationStatus,
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    apply_relaxation_action,
     merge_criteria,
     resolve_outcome,
+    revert_relaxation_actions,
     topics_populated_by,
 )
-from optihome.ports import Classifier, LLMClient
+from optihome.ports import Classifier, LLMClient, LLMError
 
 INITIAL_WIZARD_PROMPT: str = (
     "Tell me what kind of home you're looking for — where do you need to commute to "
     "(and your max travel time), plus any budget, deal type (매매/전세/월세), housing type, "
     "or minimum floor space you already have in mind."
 )
-
-
-class SearchRunner(Protocol):
-    """Minimal seam for executing a ``SearchCriteria`` query."""
-
-    def search(self, criteria: SearchCriteria) -> SearchResult:
-        """Execute a search for ``criteria`` and return a ``SearchResult``."""
-        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +46,11 @@ class WizardState:
     resolved_outcome: SearchOutcome | None
     last_user_text: str | None = None
     error_message: str | None = None
+    locked_relaxations: frozenset[RelaxationAction] = frozenset()
+    relaxation_status: RelaxationStatus = RelaxationStatus.IDLE
+    relaxation_job_id: int | None = None
+    pending_relaxation: RelaxationAttempt | None = None
+    relaxation_error: str | None = None
 
 
 class WizardController:
@@ -58,10 +62,15 @@ class WizardController:
         search_service: SearchRunner,
         llm: LLMClient,
         classifier: Classifier,
+        relaxation_runner: BackgroundRelaxationRunner | None = None,
     ) -> None:
         self._search_service = search_service
         self._llm = llm
         self._classifier = classifier
+        self._relaxation_runner = relaxation_runner or BackgroundRelaxationRunner(
+            search_service=search_service,
+            classifier=classifier,
+        )
 
     @staticmethod
     def initial_state() -> WizardState:
@@ -76,6 +85,93 @@ class WizardController:
             resolved_outcome=None,
         )
 
+    def cancel_relaxation(self, state: WizardState) -> None:
+        """Cancel any in-flight background relaxation associated with ``state``."""
+        self._relaxation_runner.cancel(state.relaxation_job_id)
+
+    def _start_background_relaxation(
+        self,
+        *,
+        criteria: SearchCriteria,
+        result: SearchResult,
+        locked_actions: frozenset[RelaxationAction],
+        last_user_text: str | None,
+    ) -> tuple[RelaxationStatus, int | None]:
+        job_id = self._relaxation_runner.start(
+            criteria=criteria,
+            original_result=result,
+            locked_actions=locked_actions,
+            last_user_text=last_user_text,
+        )
+        if job_id is None:
+            return RelaxationStatus.IDLE, None
+        return RelaxationStatus.RUNNING, job_id
+
+    def poll_relaxation(self, state: WizardState) -> WizardState:
+        """Check whether an in-flight background relaxation job has finished and fold it into state."""
+        if state.relaxation_status is not RelaxationStatus.RUNNING or state.relaxation_job_id is None:
+            return state
+
+        job_result = self._relaxation_runner.poll(state.relaxation_job_id)
+        if job_result is None:
+            return state
+
+        if job_result.cancelled:
+            return replace(
+                state,
+                relaxation_status=RelaxationStatus.IDLE,
+                relaxation_job_id=None,
+            )
+
+        if job_result.error is not None or job_result.attempt is None:
+            return replace(
+                state,
+                relaxation_status=RelaxationStatus.FAILED,
+                relaxation_job_id=None,
+                relaxation_error=job_result.error
+                or "Background relaxation could not produce additional candidates.",
+            )
+
+        attempt = job_result.attempt
+        if attempt.additional_candidates > 0:
+            next_criteria = (
+                attempt.relaxed_criteria
+                if attempt.mode is RelaxationMode.AUTO_APPLY
+                else attempt.original_criteria
+            )
+            next_result: SearchResult | None = attempt.result
+        else:
+            next_criteria = state.criteria
+            next_result = state.last_result
+
+        try:
+            prompt = self._llm.generate_prompt(
+                topic=None,
+                outcome=SearchOutcome.TOO_FEW,
+                criteria=next_criteria,
+                candidate_count=len(next_result.candidates) if next_result is not None else 0,
+                last_user_text=state.last_user_text,
+                relaxation=attempt,
+            )
+        except LLMError as exc:
+            return replace(
+                state,
+                relaxation_status=RelaxationStatus.FAILED,
+                relaxation_job_id=None,
+                relaxation_error=f"Could not summarize relaxation update: {exc}",
+            )
+
+        return replace(
+            state,
+            criteria=next_criteria,
+            current_prompt=prompt,
+            last_result=next_result,
+            relaxation_status=RelaxationStatus.READY,
+            relaxation_job_id=None,
+            pending_relaxation=attempt,
+            relaxation_error=None,
+        )
+
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
         """Process one free-text user reply and return the next ``WizardState``.
 
@@ -83,12 +179,20 @@ class WizardController:
         - Runs ``SearchRunner.search`` once at least one required ``CommuteConstraint`` exists.
         - Uses ``Classifier`` (Jev, with no fallback) whenever ``SearchOutcome`` is ``TOO_MANY``
           and unanswered narrowing topics remain.
+        - On ``TOO_FEW`` (including 0 candidates from non-intersecting required isochrones),
+          returns immediately with the sparse-results prompt and launches concurrent background
+          relaxation via Jev.
         - Applies ``resolve_outcome`` to transition ``TOO_MANY`` -> ``TARGET_REACHED`` once all
           narrowing topics are exhausted, keeping all candidates on ``last_result``.
         """
         cleaned = user_text.strip()
         if not cleaned:
             return replace(state, error_message="Please enter a reply to continue.")
+
+        if state.resolved_outcome is SearchOutcome.TOO_FEW:
+            return self._handle_relaxation_reply(state, cleaned)
+
+        self._relaxation_runner.cancel(state.relaxation_job_id)
 
         update = self._llm.parse_constraints(
             cleaned,
@@ -123,6 +227,7 @@ class WizardController:
                 resolved_outcome=None,
                 last_user_text=cleaned,
                 error_message=None,
+                locked_relaxations=state.locked_relaxations,
             )
 
         try:
@@ -148,8 +253,103 @@ class WizardController:
                 resolved_outcome=state.resolved_outcome,
                 last_user_text=cleaned,
                 error_message=f"{exc}. Please enter a more specific road or jibun address.",
+                locked_relaxations=state.locked_relaxations,
             )
 
+        return self._finalize_search_turn(
+            state=state,
+            new_criteria=new_criteria,
+            answered=frozenset(answered),
+            result=result,
+            cleaned_user_text=cleaned,
+            locked_relaxations=state.locked_relaxations,
+            bg_excluded_actions=state.locked_relaxations,
+        )
+
+    def _handle_relaxation_reply(self, state: WizardState, cleaned: str) -> WizardState:
+        self._relaxation_runner.cancel(state.relaxation_job_id)
+
+        feedback = self._llm.parse_relaxation_reply(
+            cleaned,
+            current_criteria=state.criteria,
+            pending_relaxation=state.pending_relaxation,
+            locked_actions=state.locked_relaxations,
+        )
+
+        locked = (set(state.locked_relaxations) | set(feedback.lock_actions)) - set(
+            feedback.willing_actions
+        )
+        attempt = state.pending_relaxation
+        reverted_set = set(feedback.revert_actions) | set(feedback.lock_actions)
+        has_explicit_update = feedback.constraint_update != ConstraintUpdate()
+
+        already_applied: frozenset[RelaxationAction] = frozenset()
+        if attempt is not None:
+            if reverted_set:
+                new_criteria = revert_relaxation_actions(
+                    original=attempt.original_criteria,
+                    relaxed=attempt.relaxed_criteria,
+                    actions_to_revert=reverted_set,
+                )
+                already_applied = frozenset(attempt.actions_applied) - reverted_set
+            elif feedback.accept_relaxed or attempt.mode is RelaxationMode.AUTO_APPLY:
+                new_criteria = attempt.relaxed_criteria
+                already_applied = frozenset(attempt.actions_applied)
+            else:
+                new_criteria = state.criteria
+        else:
+            new_criteria = state.criteria
+
+        for action in feedback.willing_actions:
+            if action not in locked and action not in already_applied:
+                new_criteria, _ = apply_relaxation_action(new_criteria, action)
+
+        if has_explicit_update:
+            new_criteria = merge_criteria(new_criteria, feedback.constraint_update)
+
+        answered = set(state.answered_topics) | set(
+            topics_populated_by(feedback.constraint_update, new_criteria)
+        )
+
+        if attempt is not None and new_criteria == attempt.relaxed_criteria:
+            result = attempt.result
+        else:
+            try:
+                result = self._search_service.search(new_criteria)
+            except DestinationNotFoundError as exc:
+                return replace(
+                    state,
+                    relaxation_job_id=None,
+                    relaxation_status=RelaxationStatus.READY
+                    if state.pending_relaxation is not None
+                    else RelaxationStatus.IDLE,
+                    last_user_text=cleaned,
+                    error_message=f"{exc}. Please enter a more specific road or jibun address.",
+                )
+
+        locked_frozen = frozenset(locked)
+        bg_excluded = locked_frozen | frozenset(feedback.revert_actions)
+        return self._finalize_search_turn(
+            state=state,
+            new_criteria=new_criteria,
+            answered=frozenset(answered),
+            result=result,
+            cleaned_user_text=cleaned,
+            locked_relaxations=locked_frozen,
+            bg_excluded_actions=bg_excluded,
+        )
+
+    def _finalize_search_turn(
+        self,
+        *,
+        state: WizardState,
+        new_criteria: SearchCriteria,
+        answered: frozenset[QuestionTopic],
+        result: SearchResult,
+        cleaned_user_text: str,
+        locked_relaxations: frozenset[RelaxationAction],
+        bg_excluded_actions: frozenset[RelaxationAction],
+    ) -> WizardState:
         unanswered = [topic for topic in NARROWING_TOPICS if topic not in answered]
         resolved = resolve_outcome(result.outcome, has_unanswered_topics=bool(unanswered))
 
@@ -158,27 +358,44 @@ class WizardController:
                 available_topics=unanswered,
                 criteria=new_criteria,
                 candidate_count=len(result.candidates),
-                last_user_text=cleaned,
+                last_user_text=cleaned_user_text,
+            )
+            relax_status = RelaxationStatus.IDLE
+            relax_job_id: int | None = None
+        elif resolved is SearchOutcome.TOO_FEW:
+            next_topic = None
+            relax_status, relax_job_id = self._start_background_relaxation(
+                criteria=new_criteria,
+                result=result,
+                locked_actions=bg_excluded_actions,
+                last_user_text=cleaned_user_text,
             )
         else:
             next_topic = None
+            relax_status = RelaxationStatus.IDLE
+            relax_job_id = None
 
         prompt = self._llm.generate_prompt(
             topic=next_topic,
             outcome=resolved,
             criteria=new_criteria,
             candidate_count=len(result.candidates),
-            last_user_text=cleaned,
+            last_user_text=cleaned_user_text,
         )
 
         return WizardState(
             criteria=new_criteria,
-            answered_topics=frozenset(answered),
+            answered_topics=answered,
             current_topic=next_topic,
             current_prompt=prompt,
             step_number=state.step_number + 1,
             last_result=result,
             resolved_outcome=resolved,
-            last_user_text=cleaned,
+            last_user_text=cleaned_user_text,
             error_message=None,
+            locked_relaxations=locked_relaxations,
+            relaxation_status=relax_status,
+            relaxation_job_id=relax_job_id,
+            pending_relaxation=None,
+            relaxation_error=None,
         )
