@@ -1,0 +1,260 @@
+"""Core domain types and pure rules mirroring the Lean spec in ``spec/``."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+MIN_CANDIDATES: int = 3
+MAX_CANDIDATES: int = 10
+
+
+class HousingType(StrEnum):
+    """The category of residential building in the housing dataset."""
+
+    APARTMENT = "apartment"
+    VILLA = "villa"
+    DETACHED = "detached"
+    OFFICETEL = "officetel"
+
+
+class Deal(StrEnum):
+    """The transaction or lease structure for a housing listing."""
+
+    SALE = "sale"
+    JEONSE = "jeonse"
+    WOLSE = "wolse"
+
+
+class Precision(StrEnum):
+    """How accurately a housing location was geocoded; un-geocoded records are excluded."""
+
+    JIBUN = "jibun"
+    ROAD_ADDR = "road_addr"
+    ROAD_DONG = "road_dong"
+    ROAD = "road"
+    DONG = "dong"
+
+
+class TransportMode(StrEnum):
+    """Travel mode used when computing commute isochrones."""
+
+    PUBLIC_TRANSPORT = "public_transport"
+    DRIVING = "driving"
+    WALKING = "walking"
+    CYCLING = "cycling"
+
+
+class SearchOutcome(StrEnum):
+    """The result band of a candidate search."""
+
+    TOO_FEW = "too_few"
+    TARGET_REACHED = "target_reached"
+    TOO_MANY = "too_many"
+
+
+@dataclass(frozen=True, slots=True)
+class GeoPoint:
+    """WGS84 geographic coordinate pair."""
+
+    lat: float
+    lon: float
+
+
+@dataclass(frozen=True, slots=True)
+class GeocodedLocation:
+    """A resolved destination address with WGS84 coordinates."""
+
+    query: str
+    lat: float
+    lon: float
+    road_address: str = ""
+    jibun_address: str = ""
+
+    @property
+    def point(self) -> GeoPoint:
+        """Return the WGS84 point for this geocoded location."""
+        return GeoPoint(lat=self.lat, lon=self.lon)
+
+    @property
+    def display_address(self) -> str:
+        """Return the preferred human-readable address string."""
+        return self.road_address or self.jibun_address or self.query
+
+
+@dataclass(frozen=True, slots=True)
+class Transaction:
+    """A single geocoded historical real-estate transaction record."""
+
+    housing_type: HousingType
+    deal: Deal
+    amount_manwon: int
+    monthly_rent_manwon: int
+    floor_space: float | None
+    location_id: int
+    precision: Precision
+    lat: float = 0.0
+    lon: float = 0.0
+    sigungu: str = ""
+    jibun: str = ""
+    road: str = ""
+    building_name: str | None = None
+    contract_date: str = ""
+
+    @property
+    def display_address(self) -> str:
+        """Return a concise human-readable address for this transaction's location."""
+        parts = [p for p in (self.sigungu, self.road or self.jibun) if p]
+        return " ".join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    """Maximum spending limits for housing search, expressed in manwon (10,000 KRW)."""
+
+    max_sale: int | None = None
+    max_deposit: int | None = None
+    max_monthly_rent: int | None = None
+
+    def matches(self, tx: Transaction) -> bool:
+        """Check whether a transaction is affordable under this budget."""
+        if tx.deal is Deal.SALE:
+            return self.max_sale is None or tx.amount_manwon <= self.max_sale
+        if tx.deal is Deal.JEONSE:
+            return self.max_deposit is None or tx.amount_manwon <= self.max_deposit
+        # Deal.WOLSE
+        deposit_ok = self.max_deposit is None or tx.amount_manwon <= self.max_deposit
+        rent_ok = self.max_monthly_rent is None or tx.monthly_rent_manwon <= self.max_monthly_rent
+        return deposit_ok and rent_ok
+
+
+def _matches_min_floor_space(
+    min_floor_space: float | None,
+    floor_space: float | None,
+) -> bool:
+    if min_floor_space is None:
+        return True
+    if floor_space is None or math.isnan(floor_space):
+        return False
+    return floor_space >= min_floor_space
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A deduplicated geocoded location for a single (location_id, housing_type, deal)."""
+
+    location_id: int
+    housing_type: HousingType
+    deal: Deal
+    precision: Precision
+    transaction_count: int
+    lat: float = 0.0
+    lon: float = 0.0
+    address: str = ""
+    building_name: str | None = None
+    latest_amount_manwon: int = 0
+    latest_monthly_rent_manwon: int = 0
+    latest_floor_space: float | None = None
+    latest_contract_date: str = ""
+
+    @classmethod
+    def from_transactions(
+        cls,
+        housing_types: Sequence[HousingType] | None,
+        deals: Sequence[Deal] | None,
+        budget: Budget,
+        min_floor_space: float | None,
+        transactions: Iterable[Transaction],
+    ) -> list[Candidate]:
+        """Filter transactions then group surviving ones by (location_id, housing_type, deal).
+
+        Follows ``Spec.Candidate.fromTransactions``:
+        - ``housing_types is None`` allows all; an empty sequence ``[]`` matches none.
+        - ``deals is None`` allows all; an empty sequence ``[]`` matches none.
+        - ``budget.matches(tx)`` must hold.
+        - When ``min_floor_space`` is set, missing/NaN ``floor_space`` is strictly excluded.
+        - All geocoded ``Precision`` levels are included and preserved.
+        """
+        allowed_housing = None if housing_types is None else frozenset(housing_types)
+        allowed_deals = None if deals is None else frozenset(deals)
+
+        if (allowed_housing is not None and not allowed_housing) or (
+            allowed_deals is not None and not allowed_deals
+        ):
+            return []
+
+        groups: dict[tuple[int, HousingType, Deal], list[Transaction]] = {}
+        for tx in transactions:
+            if allowed_housing is not None and tx.housing_type not in allowed_housing:
+                continue
+            if allowed_deals is not None and tx.deal not in allowed_deals:
+                continue
+            if not budget.matches(tx):
+                continue
+            if not _matches_min_floor_space(min_floor_space, tx.floor_space):
+                continue
+            key = (tx.location_id, tx.housing_type, tx.deal)
+            groups.setdefault(key, []).append(tx)
+
+        candidates: list[Candidate] = []
+        for (location_id, housing_type, deal), txs in groups.items():
+            # Pick the most recent contract as the representative display record.
+            rep = max(txs, key=lambda t: t.contract_date)
+            candidates.append(
+                cls(
+                    location_id=location_id,
+                    housing_type=housing_type,
+                    deal=deal,
+                    precision=rep.precision,
+                    transaction_count=len(txs),
+                    lat=rep.lat,
+                    lon=rep.lon,
+                    address=rep.display_address,
+                    building_name=rep.building_name,
+                    latest_amount_manwon=rep.amount_manwon,
+                    latest_monthly_rent_manwon=rep.monthly_rent_manwon,
+                    latest_floor_space=rep.floor_space,
+                    latest_contract_date=rep.contract_date,
+                )
+            )
+        return candidates
+
+
+def classify_outcome(
+    count: int,
+    min_candidates: int = MIN_CANDIDATES,
+    max_candidates: int = MAX_CANDIDATES,
+) -> SearchOutcome:
+    """Classify a candidate count against the target lower and upper bounds."""
+    if count < min_candidates:
+        return SearchOutcome.TOO_FEW
+    if count <= max_candidates:
+        return SearchOutcome.TARGET_REACHED
+    return SearchOutcome.TOO_MANY
+
+
+@dataclass(frozen=True, slots=True)
+class SearchCriteria:
+    """Inputs for a single-POI commute and budget search."""
+
+    destination_query: str
+    max_travel_minutes: int
+    budget: Budget
+    housing_types: tuple[HousingType, ...] | None = None
+    deals: tuple[Deal, ...] | None = None
+    min_floor_space: float | None = None
+    transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """Complete output of a single-POI commute and budget search."""
+
+    destination: GeocodedLocation
+    isochrone_geojson: dict[str, Any]
+    candidates: list[Candidate]
+    outcome: SearchOutcome
+    total_matching_transactions: int
