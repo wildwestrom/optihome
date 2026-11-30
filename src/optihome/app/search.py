@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from optihome.adapters.geometry import (
     intersect_isochrones,
@@ -13,10 +14,13 @@ from optihome.app._diagnostics import (
     call_geocoder,
     call_housing_query,
     call_isochrone,
+    emit_diagnostic_trace,
 )
+from optihome.app.run_logger import RunLogger
 from optihome.domain import (
     Candidate,
     GeocodeDiagnostics,
+    GeoJsonSummary,
     IsochroneDiagnostics,
     Priority,
     ResolvedCommuteConstraint,
@@ -56,11 +60,53 @@ class SearchService:
         isochrone_provider: IsochroneProvider,
         housing_repo: HousingRepository,
         clock: Callable[[], float] = time.perf_counter,
+        run_logger: RunLogger | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._isochrone_provider = isochrone_provider
         self._housing_repo = housing_repo
         self._clock = clock
+        self._run_logger = run_logger
+
+    def _finalize_search(
+        self,
+        *,
+        run_context: RunContext | None,
+        start: float,
+        resolved: Sequence[ResolvedCommuteConstraint],
+        required_intersection_geojson: dict[str, Any] | None,
+        intersection_summary: GeoJsonSummary | None,
+        geocodes: Sequence[GeocodeDiagnostics],
+        isochrones: Sequence[IsochroneDiagnostics],
+        filter_funnel: TransactionFunnel,
+        candidates: list[Candidate],
+    ) -> SearchResult:
+        outcome = classify_outcome(len(candidates))
+        diagnostics = SearchDiagnostics(
+            run_id=run_context.run_id if run_context is not None else None,
+            step_number=run_context.step_number if run_context is not None else None,
+            geocodes=tuple(geocodes),
+            isochrones=tuple(isochrones),
+            intersection_summary=intersection_summary,
+            filter_funnel=filter_funnel,
+            outcome=outcome,
+            candidate_count=len(candidates),
+            duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+        )
+        emit_diagnostic_trace(
+            self._run_logger,
+            run_context,
+            event="search_completed",
+            diagnostics=diagnostics,
+        )
+        return SearchResult(
+            resolved_constraints=tuple(resolved),
+            required_intersection_geojson=required_intersection_geojson,
+            candidates=candidates,
+            outcome=outcome,
+            total_matching_transactions=sum(c.transaction_count for c in candidates),
+            diagnostics=diagnostics,
+        )
 
     def search(
         self,
@@ -84,7 +130,13 @@ class SearchService:
         isochrone_diags: list[IsochroneDiagnostics] = []
 
         for constraint in criteria.commute_constraints:
-            geo_res = call_geocoder(self._geocoder, constraint.destination_query, clock=self._clock)
+            geo_res = call_geocoder(
+                self._geocoder,
+                constraint.destination_query,
+                clock=self._clock,
+                run_logger=self._run_logger,
+                run_context=run_context,
+            )
             geocode_diags.append(geo_res.diagnostics)
             destination = geo_res.location
             if destination is None:
@@ -103,6 +155,8 @@ class SearchService:
                 destination_label=constraint.label,
                 destination_query=constraint.destination_query,
                 clock=self._clock,
+                run_logger=self._run_logger,
+                run_context=run_context,
             )
             isochrone_diags.append(iso_res.diagnostics)
             resolved.append(
@@ -119,28 +173,18 @@ class SearchService:
 
         required_intersection = intersect_isochrones(required_isochrones)
         intersection_summary = summarize_geojson(required_intersection)
-        run_id = run_context.run_id if run_context is not None else None
-        step_number = run_context.step_number if run_context is not None else None
 
         if required_intersection is None:
-            empty_outcome = classify_outcome(0)
-            return SearchResult(
-                resolved_constraints=tuple(resolved),
+            return self._finalize_search(
+                run_context=run_context,
+                start=start,
+                resolved=resolved,
                 required_intersection_geojson=None,
+                intersection_summary=None,
+                geocodes=geocode_diags,
+                isochrones=isochrone_diags,
+                filter_funnel=TransactionFunnel(),
                 candidates=[],
-                outcome=empty_outcome,
-                total_matching_transactions=0,
-                diagnostics=SearchDiagnostics(
-                    run_id=run_id,
-                    step_number=step_number,
-                    geocodes=tuple(geocode_diags),
-                    isochrones=tuple(isochrone_diags),
-                    intersection_summary=None,
-                    filter_funnel=TransactionFunnel(),
-                    outcome=empty_outcome,
-                    candidate_count=0,
-                    duration_ms=max(0.0, (self._clock() - start) * 1000.0),
-                ),
             )
 
         query_res = call_housing_query(self._housing_repo, required_intersection)
@@ -154,27 +198,16 @@ class SearchService:
             excluded_precision_none=query_res.excluded_precision_none,
         )
         ranked_candidates = rank_candidates_by_preferred(filter_res.candidates, resolved)
-
-        total_matching = sum(c.transaction_count for c in ranked_candidates)
-        outcome = classify_outcome(len(ranked_candidates))
-
-        return SearchResult(
-            resolved_constraints=tuple(resolved),
+        return self._finalize_search(
+            run_context=run_context,
+            start=start,
+            resolved=resolved,
             required_intersection_geojson=required_intersection,
+            intersection_summary=intersection_summary,
+            geocodes=geocode_diags,
+            isochrones=isochrone_diags,
+            filter_funnel=filter_res.funnel,
             candidates=ranked_candidates,
-            outcome=outcome,
-            total_matching_transactions=total_matching,
-            diagnostics=SearchDiagnostics(
-                run_id=run_id,
-                step_number=step_number,
-                geocodes=tuple(geocode_diags),
-                isochrones=tuple(isochrone_diags),
-                intersection_summary=intersection_summary,
-                filter_funnel=filter_res.funnel,
-                outcome=outcome,
-                candidate_count=len(ranked_candidates),
-                duration_ms=max(0.0, (self._clock() - start) * 1000.0),
-            ),
         )
 
     def search_with_context(

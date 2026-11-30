@@ -439,6 +439,15 @@ class _StubClassifier:
         )
 
 
+_LIFECYCLE_EVENTS = frozenset(
+    {"run_started", "run_reset", "turn_started", "turn_completed", "error"}
+)
+
+
+def _lifecycle_records(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [rec for rec in records if rec["event"] in _LIFECYCLE_EVENTS]
+
+
 def _poll_until_settled(runtime: OptiHomeRuntime, state: WizardState) -> WizardState:
     deadline = time.monotonic() + 3.0
     while state.relaxation_status is RelaxationStatus.RUNNING and time.monotonic() < deadline:
@@ -541,7 +550,10 @@ def test_headless_runtime_multiturn_and_start_over_emits_distinct_jsonl_runs(
     assert all(rec["run_id"] == run1_id for rec in run1_records)
     assert all(rec["run_id"] == run2_id for rec in run2_records)
 
-    assert [rec["event"] for rec in run1_records] == [
+    run1_lifecycle = _lifecycle_records(run1_records)
+    run2_lifecycle = _lifecycle_records(run2_records)
+
+    assert [rec["event"] for rec in run1_lifecycle] == [
         "run_started",
         "turn_started",
         "turn_completed",
@@ -553,13 +565,16 @@ def test_headless_runtime_multiturn_and_start_over_emits_distinct_jsonl_runs(
         "turn_completed",
         "run_reset",
     ]
-    assert run1_records[0]["step"] == 1
-    assert run1_records[0]["duration_ms"] is None
-    assert run1_records[0]["payload"]["initial_prompt"] == INITIAL_WIZARD_PROMPT
-    assert run1_records[0]["payload"]["criteria"] == serialize_domain(s0.criteria)
+    assert {"llm_call", "classifier_call", "geocode", "isochrone", "search_completed"} <= {
+        rec["event"] for rec in run1_records
+    }
+    assert run1_lifecycle[0]["step"] == 1
+    assert run1_lifecycle[0]["duration_ms"] is None
+    assert run1_lifecycle[0]["payload"]["initial_prompt"] == INITIAL_WIZARD_PROMPT
+    assert run1_lifecycle[0]["payload"]["criteria"] == serialize_domain(s0.criteria)
 
     # Turn 1 (pre-commute): full user text, canonical criteria, None outcomes, prompt
-    t1_start, t1_done = run1_records[1], run1_records[2]
+    t1_start, t1_done = run1_lifecycle[1], run1_lifecycle[2]
     assert t1_start["step"] == 1
     assert t1_start["payload"]["user_text"] == "전세 보증금 5억 이하로 보고 싶어요"
     assert t1_done["step"] == 1
@@ -573,7 +588,7 @@ def test_headless_runtime_multiturn_and_start_over_emits_distinct_jsonl_runs(
     assert t1_done["payload"]["next_step"] == 2
 
     # Turn 4 (TARGET_REACHED): SearchOutcome and criteria snapshot
-    t4_done = run1_records[8]
+    t4_done = run1_lifecycle[8]
     assert t4_done["step"] == 4
     assert t4_done["payload"]["search_outcome"] == "target_reached"
     assert t4_done["payload"]["resolved_outcome"] == "target_reached"
@@ -581,19 +596,19 @@ def test_headless_runtime_multiturn_and_start_over_emits_distinct_jsonl_runs(
     assert t4_done["payload"]["criteria"] == serialize_domain(s4.criteria)
 
     # run_reset on old run links new_run_id
-    reset_rec = run1_records[9]
+    reset_rec = run1_lifecycle[9]
     assert reset_rec["step"] == 5
     assert reset_rec["payload"]["new_run_id"] == run2_id
     assert reset_rec["payload"]["resolved_outcome"] == "target_reached"
 
     # Run 2 starts cleanly with run_started linking previous_run_id
-    assert [rec["event"] for rec in run2_records] == [
+    assert [rec["event"] for rec in run2_lifecycle] == [
         "run_started",
         "turn_started",
         "turn_completed",
     ]
-    assert run2_records[0]["payload"]["previous_run_id"] == run1_id
-    assert run2_records[2]["payload"]["search_outcome"] == "too_many"
+    assert run2_lifecycle[0]["payload"]["previous_run_id"] == run1_id
+    assert run2_lifecycle[2]["payload"]["search_outcome"] == "too_many"
 
 
 def test_runtime_lazily_emits_run_started_for_external_initial_state_and_rejects_bad_wiring(
@@ -622,7 +637,7 @@ def test_runtime_lazily_emits_run_started_for_external_initial_state_and_rejects
         next_state = runtime.submit_reply(cold_state, "강남역 30분")
         assert next_state.resolved_outcome is SearchOutcome.TARGET_REACHED
 
-        events = [rec["event"] for rec in sink.records(run_id="cold-boot-1")]
+        events = [rec["event"] for rec in _lifecycle_records(sink.records(run_id="cold-boot-1"))]
         assert events == ["run_started", "turn_started", "turn_completed"]
 
         # Direct reset of an externally-created state also emits run_started before run_reset
@@ -712,7 +727,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         assert s_geo_err.error_diagnostics is not None
         assert s_geo_err.criteria.budget.max_deposit == 45_000
 
-        records = sink.records(run_id="run-err-trace")
+        records = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in records] == [
             "run_started",
             "turn_started",
@@ -733,7 +748,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         llm.mode = "llm_error"
         s_llm_err = runtime.submit_reply(s0, "어디든 좋아요")
         assert s_llm_err.error_message == "Could not process reply: Gemini rate limit exceeded"
-        llm_records = sink.records(run_id="run-err-trace")
+        llm_records = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in llm_records] == ["turn_started", "error", "turn_completed"]
         assert llm_records[1]["payload"]["error_type"] == "LLMError"
         assert llm_records[1]["payload"]["message"] == "Gemini rate limit exceeded"
@@ -747,7 +762,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         llm.mode = "unhandled"
         with pytest.raises(RuntimeError, match="unexpected parser crash"):
             runtime.handle_reply(s0, "boom 1")
-        unhandled_recs = sink.records(run_id="run-err-trace")
+        unhandled_recs = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in unhandled_recs] == ["turn_started", "error"]
         assert unhandled_recs[1]["payload"]["error_type"] == "RuntimeError"
         assert unhandled_recs[1]["payload"]["cause_type"] == "KeyError"
@@ -758,11 +773,12 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         sink.clear()
         with pytest.raises(RuntimeError, match="unexpected parser crash"):
             runtime.submit_reply(s0, "boom 2")
-        assert [r["event"] for r in sink.records(run_id="run-err-trace")] == [
+        sub_err_recs = _lifecycle_records(sink.records(run_id="run-err-trace"))
+        assert [r["event"] for r in sub_err_recs] == [
             "turn_started",
             "error",
         ]
-        assert sink.records(run_id="run-err-trace")[1]["payload"]["handled"] is False
+        assert sub_err_recs[1]["payload"]["handled"] is False
 
         # 4. Direct capture_reply_error logs once
         sink.clear()
@@ -781,7 +797,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         settled = _poll_until_settled(runtime, s_ok)
         assert settled.relaxation_status is RelaxationStatus.FAILED
 
-        poll_recs = sink.records(run_id="run-err-trace")
+        poll_recs = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in poll_recs] == ["turn_started", "turn_completed", "error"]
         assert poll_recs[2]["step"] == 1  # Originating step of the relaxation job
         assert poll_recs[2]["payload"]["error_type"] == "ClassificationError"

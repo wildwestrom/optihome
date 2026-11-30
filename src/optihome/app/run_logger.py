@@ -285,6 +285,7 @@ class RunLogger:
         if payload is not None and not isinstance(payload, Mapping):
             raise TypeError(f"payload must be a Mapping or None, got {type(payload).__name__}")
 
+        encoded_payload = serialize_domain(dict(payload)) if payload is not None else {}
         now = self._now_fn().astimezone(UTC)
         envelope = {
             "ts": now.isoformat(),
@@ -292,11 +293,59 @@ class RunLogger:
             "step": step,
             "event": str(event),
             "duration_ms": _normalize_duration_ms(duration_ms),
-            "payload": serialize_domain(dict(payload)) if payload is not None else {},
+            "payload": encoded_payload,
         }
         line = canonical_json(envelope)
         self._sink.write_line(run_id=run_id, timestamp=now, line=line)
         return line
+
+    def log_diagnostic(
+        self,
+        *,
+        run_id: str,
+        step: int | None,
+        event: str,
+        diagnostics: Any,
+        duration_ms: float | None = None,
+    ) -> str | None:
+        """Serialize a domain diagnostic object and emit one uniform JSONL trace record."""
+        return self._run_best_effort(
+            lambda: self._emit_diagnostic(
+                run_id=run_id,
+                step=step,
+                event=event,
+                diagnostics=diagnostics,
+                duration_ms=duration_ms,
+            ),
+            None,
+        )
+
+    def _emit_diagnostic(
+        self,
+        *,
+        run_id: str,
+        step: int | None,
+        event: str,
+        diagnostics: Any,
+        duration_ms: float | None,
+    ) -> str:
+        serialized = serialize_domain(diagnostics)
+        if not isinstance(serialized, Mapping):
+            raise TypeError(
+                f"Diagnostic payload must serialize to a Mapping, got {type(serialized).__name__}"
+            )
+        resolved_duration = (
+            duration_ms
+            if duration_ms is not None
+            else getattr(diagnostics, "duration_ms", None)
+        )
+        return self._emit(
+            run_id=run_id,
+            step=step,
+            event=event,
+            payload=serialized,
+            duration_ms=resolved_duration,
+        )
 
     def log_error(
         self,

@@ -13,6 +13,7 @@ from optihome.app._diagnostics import (
     run_search_with_context,
 )
 from optihome.app.relaxation import BackgroundRelaxationRunner, SearchRunner
+from optihome.app.run_logger import RunLogger
 from optihome.app.search import DestinationNotFoundError
 from optihome.domain import (
     NARROWING_TOPICS,
@@ -119,13 +120,16 @@ class WizardController:
         llm: LLMClient,
         classifier: Classifier,
         relaxation_runner: BackgroundRelaxationRunner | None = None,
+        run_logger: RunLogger | None = None,
     ) -> None:
         self._search_service = search_service
         self._llm = llm
         self._classifier = classifier
+        self._run_logger = run_logger
         self._relaxation_runner = relaxation_runner or BackgroundRelaxationRunner(
             search_service=search_service,
             classifier=classifier,
+            run_logger=run_logger,
         )
 
     @staticmethod
@@ -297,6 +301,8 @@ class WizardController:
                 candidate_count=len(next_result.candidates) if next_result is not None else 0,
                 last_user_text=state.last_user_text,
                 relaxation=attempt,
+                run_logger=self._run_logger,
+                run_context=poll_ctx,
             )
         except LLMError as exc:
             err_diag = ErrorDiagnostics.from_exception(exc, run_context=poll_ctx)
@@ -385,6 +391,8 @@ class WizardController:
             cleaned,
             current_criteria=state.criteria,
             current_topic=state.current_topic,
+            run_logger=self._run_logger,
+            run_context=run_context,
         )
         update = parse_res.value
         new_criteria = merge_criteria(state.criteria, update)
@@ -405,6 +413,8 @@ class WizardController:
                 criteria=new_criteria,
                 candidate_count=None,
                 last_user_text=cleaned,
+                run_logger=self._run_logger,
+                run_context=run_context,
             )
             return WizardState(
                 criteria=new_criteria,
@@ -493,6 +503,8 @@ class WizardController:
             current_criteria=state.criteria,
             pending_relaxation=state.pending_relaxation,
             locked_actions=state.locked_relaxations,
+            run_logger=self._run_logger,
+            run_context=run_context,
         )
         feedback = feedback_res.value
 
@@ -596,6 +608,8 @@ class WizardController:
                 criteria=new_criteria,
                 candidate_count=len(result.candidates),
                 last_user_text=cleaned_user_text,
+                run_logger=self._run_logger,
+                run_context=run_context,
             )
             next_topic: QuestionTopic | None = topic_res.topic
             classifier_calls.append(topic_res.diagnostics)
@@ -622,6 +636,8 @@ class WizardController:
             criteria=new_criteria,
             candidate_count=len(result.candidates),
             last_user_text=cleaned_user_text,
+            run_logger=self._run_logger,
+            run_context=run_context,
         )
 
         return WizardState(

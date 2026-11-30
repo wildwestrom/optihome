@@ -187,18 +187,21 @@ class OptiHomeRuntime:
             geocoder=self._geocoder,
             isochrone_provider=self._isochrone_provider,
             housing_repo=self._housing_repo,
+            run_logger=self._run_logger,
         )
         self._relaxation_runner = BackgroundRelaxationRunner(
             search_service=self._search_service,
             classifier=self._classifier,
             max_workers=max_relaxation_workers,
             max_steps=max_relaxation_steps,
+            run_logger=self._run_logger,
         )
         self._wizard_controller = WizardController(
             search_service=self._search_service,
             llm=self._llm,
             classifier=self._classifier,
             relaxation_runner=self._relaxation_runner,
+            run_logger=self._run_logger,
         )
 
     @property

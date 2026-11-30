@@ -14,7 +14,9 @@ from optihome.app._diagnostics import (
     SearchRunner,
     call_classifier_relaxation,
     run_search_with_context,
+    trace_cancellation_guard,
 )
+from optihome.app.run_logger import RunLogger
 from optihome.domain import (
     MIN_CANDIDATES,
     ClassifierCallDiagnostics,
@@ -98,11 +100,13 @@ class BackgroundRelaxationRunner:
         max_workers: int = 2,
         max_steps: int = 2,
         clock: Callable[[], float] = time.perf_counter,
+        run_logger: RunLogger | None = None,
     ) -> None:
         self._search_service = search_service
         self._classifier = classifier
         self._max_steps = max(1, max_steps)
         self._clock = clock
+        self._run_logger = run_logger
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers,
             thread_name_prefix="optihome-relax",
@@ -193,60 +197,66 @@ class BackgroundRelaxationRunner:
         chosen_mode: RelaxationMode | None = None
 
         try:
-            for _ in range(self._max_steps):
-                if cancel_event.is_set():
-                    return RelaxationJobResult(
-                        cancelled=True,
-                        run_id=run_id,
-                        step_number=step_number,
-                        classifier_calls=tuple(classifier_calls),
-                        duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+            with trace_cancellation_guard(cancel_event):
+                for _ in range(self._max_steps):
+                    if cancel_event.is_set():
+                        return RelaxationJobResult(
+                            cancelled=True,
+                            run_id=run_id,
+                            step_number=step_number,
+                            classifier_calls=tuple(classifier_calls),
+                            duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+                        )
+
+                    empty_intersection = working_result.required_intersection_geojson is None
+                    available = applicable_relaxation_actions(
+                        working_criteria,
+                        locked_actions=locked_actions | frozenset(applied),
+                        empty_required_intersection=empty_intersection,
                     )
+                    if not available:
+                        break
 
-                empty_intersection = working_result.required_intersection_geojson is None
-                available = applicable_relaxation_actions(
-                    working_criteria,
-                    locked_actions=locked_actions | frozenset(applied),
-                    empty_required_intersection=empty_intersection,
-                )
-                if not available:
-                    break
-
-                classification = call_classifier_relaxation(
-                    self._classifier,
-                    available_actions=available,
-                    criteria=working_criteria,
-                    candidate_count=len(working_result.candidates),
-                    last_user_text=last_user_text,
-                    clock=self._clock,
-                )
-                classifier_calls.append(classification.diagnostics)
-                decision = classification.decision
-                if cancel_event.is_set():
-                    return RelaxationJobResult(
-                        cancelled=True,
-                        run_id=run_id,
-                        step_number=step_number,
-                        classifier_calls=tuple(classifier_calls),
-                        duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+                    classification = call_classifier_relaxation(
+                        self._classifier,
+                        available_actions=available,
+                        criteria=working_criteria,
+                        candidate_count=len(working_result.candidates),
+                        last_user_text=last_user_text,
+                        clock=self._clock,
+                        run_logger=self._run_logger,
+                        run_context=run_context,
                     )
+                    classifier_calls.append(classification.diagnostics)
+                    decision = classification.decision
+                    if cancel_event.is_set():
+                        return RelaxationJobResult(
+                            cancelled=True,
+                            run_id=run_id,
+                            step_number=step_number,
+                            classifier_calls=tuple(classifier_calls),
+                            duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+                        )
 
-                # PROPOSE is stricter than AUTO_APPLY: if any step asks for confirmation,
-                # the overall attempt must be proposed rather than silently auto-applied.
-                if chosen_mode is None or decision.mode is RelaxationMode.PROPOSE:
-                    chosen_mode = decision.mode
+                    # PROPOSE is stricter than AUTO_APPLY: if any step asks for confirmation,
+                    # the overall attempt must be proposed rather than silently auto-applied.
+                    if chosen_mode is None or decision.mode is RelaxationMode.PROPOSE:
+                        chosen_mode = decision.mode
 
-                working_criteria, desc = apply_relaxation_action(working_criteria, decision.action)
-                working_result = run_search_with_context(
-                    self._search_service,
-                    working_criteria,
-                    run_context=run_context,
-                )
-                applied.append(decision.action)
-                descriptions.append(desc)
+                    working_criteria, desc = apply_relaxation_action(
+                        working_criteria,
+                        decision.action,
+                    )
+                    working_result = run_search_with_context(
+                        self._search_service,
+                        working_criteria,
+                        run_context=run_context,
+                    )
+                    applied.append(decision.action)
+                    descriptions.append(desc)
 
-                if len(working_result.candidates) >= MIN_CANDIDATES:
-                    break
+                    if len(working_result.candidates) >= MIN_CANDIDATES:
+                        break
         except Exception as exc:  # noqa: BLE001 - capture any worker exception into ErrorDiagnostics
             if isinstance(exc, ClassificationError) and exc.diagnostics is not None:
                 classifier_calls.append(exc.diagnostics)
