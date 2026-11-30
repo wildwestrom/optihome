@@ -4,13 +4,13 @@
 
 **Blocked by:** 01 (Domain Models, Criteria Filtering, and LiveListingProvider Port)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `SqliteApiCache` provides `get_entry(namespace, cache_key)` returning `(payload, created_at)` (or `None` on miss) without breaking existing `get()`/`set()` callers.
-- [ ] `normalize_live_listings_key(candidate)` keys on building/location identity (`location_id`, `housing_type`, normalized `address`, normalized `building_name`) — intentionally *excluding* `deal`, `budget`, and `min_floor_space` so criteria changes reuse the cached scrape.
-- [ ] `CachedLiveListingProvider` (namespace `"live_listings"`):
+- [x] `SqliteApiCache` provides `get_entry(namespace, cache_key)` returning `(payload, created_at)` (or `None` on miss) without breaking existing `get()`/`set()` callers.
+- [x] `normalize_live_listings_key(candidate)` keys on building/location identity (`location_id`, `housing_type`, normalized `address`, normalized `building_name`) — intentionally *excluding* `deal`, `budget`, and `min_floor_space` so criteria changes reuse the cached scrape.
+- [x] `CachedLiveListingProvider` (namespace `"live_listings"`):
   - Returns cached unfiltered listings with `cache_hit=True` and `fetched_at=created_at` on normal calls (`force_refresh=False`).
   - Only invokes the inner scraper on a cache miss or when `force_refresh=True`, overwriting only that building's cache entry on success.
   - Exposes `get_cached_listings(candidate)` to read cached listings without ever invoking the inner scraper.
   - Does not cache `FAILED` errors (or corrupt payloads), while cleanly handling empty/zero-listing valid scrape results.
-- [ ] Unit tests verify cache hit/miss, criteria-independence of the cache key, single-candidate `force_refresh=True` invalidation without affecting other cached buildings, and `get_cached_listings` never calling the inner provider.
+- [x] Unit tests verify cache hit/miss, criteria-independence of the cache key, single-candidate `force_refresh=True` invalidation without affecting other cached buildings, and `get_cached_listings` never calling the inner provider.
