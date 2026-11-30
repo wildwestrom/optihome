@@ -156,6 +156,7 @@ class JsonlFileSink:
         self._lock = threading.Lock()
         self._paths: dict[str, Path] = {}
         self._handles: dict[str, TextIO] = {}
+        self._closed_runs: set[str] = set()
         self._closed = False
 
     @property
@@ -169,6 +170,10 @@ class JsonlFileSink:
             if self._closed:
                 if self.strict:
                     raise RuntimeError("JsonlFileSink is closed.")
+                return
+            if run_id in self._closed_runs:
+                if self.strict:
+                    raise RuntimeError(f"JsonlFileSink run {run_id!r} is closed.")
                 return
             self._write_line_locked(run_id=run_id, timestamp=timestamp, line=line)
 
@@ -196,6 +201,7 @@ class JsonlFileSink:
     def close_run(self, run_id: str) -> None:
         """Flush and close the open file handle for ``run_id``, if any."""
         with self._lock:
+            self._closed_runs.add(run_id)
             handle = self._handles.pop(run_id, None)
         if handle is not None:
             try:
@@ -232,6 +238,7 @@ class RunLogger:
             raise ValueError("Pass either 'sink' or 'log_dir' to RunLogger, not both.")
         self._sink: RunLogSink = sink if sink is not None else JsonlFileSink(log_dir=log_dir)
         self._now_fn = now_fn
+        self._emit_lock = threading.Lock()
 
     @property
     def sink(self) -> RunLogSink:
@@ -254,6 +261,7 @@ class RunLogger:
         event: str,
         payload: Mapping[str, Any] | None = None,
         duration_ms: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> str | None:
         """Serialize and emit one uniform JSONL envelope record."""
         return self._run_best_effort(
@@ -263,6 +271,7 @@ class RunLogger:
                 event=event,
                 payload=payload,
                 duration_ms=duration_ms,
+                cancel_event=cancel_event,
             ),
             None,
         )
@@ -275,7 +284,8 @@ class RunLogger:
         event: str,
         payload: Mapping[str, Any] | None,
         duration_ms: float | None,
-    ) -> str:
+        cancel_event: threading.Event | None = None,
+    ) -> str | None:
         if not isinstance(run_id, str) or not run_id.strip():
             raise ValueError("run_id must be a non-empty string.")
         if not isinstance(event, str) or not event.strip():
@@ -286,17 +296,21 @@ class RunLogger:
             raise TypeError(f"payload must be a Mapping or None, got {type(payload).__name__}")
 
         encoded_payload = serialize_domain(dict(payload)) if payload is not None else {}
-        now = self._now_fn().astimezone(UTC)
-        envelope = {
-            "ts": now.isoformat(),
-            "run_id": run_id,
-            "step": step,
-            "event": str(event),
-            "duration_ms": _normalize_duration_ms(duration_ms),
-            "payload": encoded_payload,
-        }
-        line = canonical_json(envelope)
-        self._sink.write_line(run_id=run_id, timestamp=now, line=line)
+        normalized_duration = _normalize_duration_ms(duration_ms)
+        with self._emit_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+            now = self._now_fn().astimezone(UTC)
+            envelope = {
+                "ts": now.isoformat(),
+                "run_id": run_id,
+                "step": step,
+                "event": str(event),
+                "duration_ms": normalized_duration,
+                "payload": encoded_payload,
+            }
+            line = canonical_json(envelope)
+            self._sink.write_line(run_id=run_id, timestamp=now, line=line)
         return line
 
     def log_diagnostic(
@@ -307,6 +321,7 @@ class RunLogger:
         event: str,
         diagnostics: Any,
         duration_ms: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> str | None:
         """Serialize a domain diagnostic object and emit one uniform JSONL trace record."""
         return self._run_best_effort(
@@ -316,6 +331,7 @@ class RunLogger:
                 event=event,
                 diagnostics=diagnostics,
                 duration_ms=duration_ms,
+                cancel_event=cancel_event,
             ),
             None,
         )
@@ -328,7 +344,8 @@ class RunLogger:
         event: str,
         diagnostics: Any,
         duration_ms: float | None,
-    ) -> str:
+        cancel_event: threading.Event | None = None,
+    ) -> str | None:
         serialized = serialize_domain(diagnostics)
         if not isinstance(serialized, Mapping):
             raise TypeError(
@@ -345,6 +362,7 @@ class RunLogger:
             event=event,
             payload=serialized,
             duration_ms=resolved_duration,
+            cancel_event=cancel_event,
         )
 
     def log_error(

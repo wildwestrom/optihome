@@ -22,6 +22,7 @@ from optihome.domain.diagnostics import (
 from optihome.domain.inspection import (
     CandidateInspection,
     CandidateKey,
+    CandidateSelectionSource,
     CommuteFitItem,
     InspectionAttribute,
     NeighborhoodAssessment,
@@ -86,6 +87,7 @@ __all__ = [
     "Candidate",
     "CandidateInspection",
     "CandidateKey",
+    "CandidateSelectionSource",
     "ClassificationChoiceDiagnostics",
     "ClassifierCallDiagnostics",
     "CommuteConstraint",

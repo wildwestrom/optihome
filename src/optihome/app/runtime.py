@@ -32,8 +32,10 @@ from optihome.app.search import SearchService
 from optihome.app.wizard import WizardController, WizardState, generate_run_id
 from optihome.domain import (
     AssessmentDiagnostics,
+    Candidate,
     CandidateInspection,
     CandidateKey,
+    CandidateSelectionSource,
     ClassifierCallDiagnostics,
     ErrorDiagnostics,
     LLMCallDiagnostics,
@@ -42,6 +44,7 @@ from optihome.domain import (
     RelaxationStatus,
     RunContext,
     TurnDiagnostics,
+    candidate_key,
 )
 from optihome.ports import (
     ClassificationError,
@@ -187,6 +190,7 @@ class OptiHomeRuntime:
             geocoder=self._geocoder,
             isochrone_provider=self._isochrone_provider,
             housing_repo=self._housing_repo,
+            clock=self._clock,
             run_logger=self._run_logger,
         )
         self._relaxation_runner = BackgroundRelaxationRunner(
@@ -194,6 +198,7 @@ class OptiHomeRuntime:
             classifier=self._classifier,
             max_workers=max_relaxation_workers,
             max_steps=max_relaxation_steps,
+            clock=self._clock,
             run_logger=self._run_logger,
         )
         self._wizard_controller = WizardController(
@@ -544,13 +549,42 @@ class OptiHomeRuntime:
         self,
         state: WizardState,
         selected_key: CandidateKey | None,
+        *,
+        source: CandidateSelectionSource | None = None,
     ) -> WizardState:
         """Select a ``Candidate`` for inspection or clear the current selection."""
-        return self._call_logged(
+        self._ensure_run_started(state)
+        next_state = self._call_logged(
             state,
             "select_candidate",
             lambda: self._wizard_controller.select_candidate(state, selected_key),
         )
+        if next_state is not state and selected_key is not None:
+            candidates = next_state.last_result.candidates if next_state.last_result is not None else ()
+            match = next(
+                (
+                    (idx, item)
+                    for idx, item in enumerate(candidates, start=1)
+                    if candidate_key(item) == selected_key
+                ),
+                None,
+            )
+            if match is not None:
+                rank, candidate = match
+                self._run_logger.log(
+                    run_id=state.run_id,
+                    step=state.step_number,
+                    event="candidate_selected",
+                    payload={
+                        "candidate_key": selected_key,
+                        "candidate": candidate,
+                        "rank": rank,
+                        "previous_candidate_key": state.selected_candidate_key,
+                        "selection_source": source,
+                    },
+                    duration_ms=None,
+                )
+        return next_state
 
     def inspect_candidate(self, state: WizardState) -> CandidateInspection | None:
         """Build the user-driven ``CandidateInspection`` view for the selected candidate."""
@@ -560,11 +594,79 @@ class OptiHomeRuntime:
             lambda: self._wizard_controller.inspect_candidate(state),
         )
 
+    def _failed_assessment_diagnostics(
+        self,
+        *,
+        candidate: Candidate,
+        run_context: RunContext,
+        error: ErrorDiagnostics,
+        duration_ms: float,
+        base: AssessmentDiagnostics | None = None,
+    ) -> AssessmentDiagnostics:
+        cand_key = candidate_key(candidate)
+        if base is not None:
+            return replace(
+                base,
+                outcome=NeighborhoodAssessmentStatus.FAILED,
+                duration_ms=duration_ms,
+                error=error,
+                run_id=run_context.run_id,
+                step_number=run_context.step_number,
+                candidate_key=cand_key,
+            )
+        return AssessmentDiagnostics(
+            cache_hit=False,
+            outcome=NeighborhoodAssessmentStatus.FAILED,
+            model=getattr(self._neighborhood_assessor, "model", None),
+            duration_ms=duration_ms,
+            error=error,
+            run_id=run_context.run_id,
+            step_number=run_context.step_number,
+            candidate_key=cand_key,
+        )
+
+    def _record_failed_assessment(
+        self,
+        *,
+        exc: BaseException,
+        candidate: Candidate | None,
+        run_context: RunContext,
+        duration_ms: float,
+        handled: bool,
+        base: AssessmentDiagnostics | None = None,
+    ) -> tuple[ErrorDiagnostics, AssessmentDiagnostics | None]:
+        error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
+        assessment_diag: AssessmentDiagnostics | None = None
+        if candidate is not None:
+            assessment_diag = self._failed_assessment_diagnostics(
+                candidate=candidate,
+                run_context=run_context,
+                error=error_diag,
+                duration_ms=duration_ms,
+                base=base,
+            )
+            self._run_logger.log_diagnostic(
+                run_id=run_context.run_id,
+                step=run_context.step_number,
+                event="neighborhood_assessment",
+                diagnostics=assessment_diag,
+            )
+        self._run_logger.log_error(
+            run_id=run_context.run_id,
+            step=run_context.step_number,
+            error=error_diag,
+            operation="assess_neighborhood",
+            handled=handled,
+            duration_ms=duration_ms,
+        )
+        return error_diag, assessment_diag
+
     def assess_neighborhood(self, state: WizardState) -> WizardState:
         """Produce a qualitative neighborhood assessment for the currently selected candidate."""
         self._ensure_run_started(state)
         start = self._clock()
         run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+        candidate: Candidate | None = None
         try:
             candidate = WizardController.selected_candidate(state)
             if candidate is None:
@@ -574,51 +676,33 @@ class OptiHomeRuntime:
                 candidate,
                 criteria=state.criteria,
                 run_context=run_context,
+                clock=self._clock,
             )
         except NeighborhoodAssessmentError as exc:
-            duration_ms = self._elapsed_ms(start)
-            error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
-            next_assessment = NeighborhoodAssessmentState(
-                status=NeighborhoodAssessmentStatus.FAILED,
-                error=str(exc).strip() or type(exc).__name__,
-            )
-            assessment_diag = (
-                replace(
-                    exc.diagnostics,
-                    outcome=NeighborhoodAssessmentStatus.FAILED,
-                    error=error_diag,
-                    run_id=run_context.run_id,
-                    step_number=run_context.step_number,
-                )
-                if exc.diagnostics is not None
-                else AssessmentDiagnostics(
-                    cache_hit=False,
-                    outcome=NeighborhoodAssessmentStatus.FAILED,
-                    error=error_diag,
-                    run_id=run_context.run_id,
-                    step_number=run_context.step_number,
-                )
-            )
-            self._run_logger.log_error(
-                run_id=run_context.run_id,
-                step=run_context.step_number,
-                error=error_diag,
-                operation="assess_neighborhood",
+            error_diag, assessment_diag = self._record_failed_assessment(
+                exc=exc,
+                candidate=candidate,
+                run_context=run_context,
+                duration_ms=self._elapsed_ms(start),
                 handled=True,
-                duration_ms=duration_ms,
+                base=exc.diagnostics,
             )
             return replace(
                 state,
-                neighborhood_assessment=next_assessment,
+                neighborhood_assessment=NeighborhoodAssessmentState(
+                    status=NeighborhoodAssessmentStatus.FAILED,
+                    error=str(exc).strip() or type(exc).__name__,
+                ),
                 assessment_diagnostics=assessment_diag,
                 error_diagnostics=error_diag,
             )
         except Exception as exc:
-            self._log_unhandled_exception(
-                state,
-                exc,
-                operation="assess_neighborhood",
+            self._record_failed_assessment(
+                exc=exc,
+                candidate=candidate,
+                run_context=run_context,
                 duration_ms=self._elapsed_ms(start),
+                handled=False,
             )
             raise
 
@@ -632,6 +716,12 @@ class OptiHomeRuntime:
                 assessment=res.assessment,
             )
 
+        self._run_logger.log_diagnostic(
+            run_id=run_context.run_id,
+            step=run_context.step_number,
+            event="neighborhood_assessment",
+            diagnostics=res.diagnostics,
+        )
         return replace(
             state,
             neighborhood_assessment=next_assessment,

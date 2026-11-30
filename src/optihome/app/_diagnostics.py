@@ -32,6 +32,7 @@ from optihome.domain import (
     SearchOutcome,
     SearchResult,
     TransportMode,
+    candidate_key,
     serialize_domain,
     summarize_geojson,
 )
@@ -98,6 +99,11 @@ def _elapsed_ms(start: float, clock: Callable[[], float]) -> float:
     return max(0.0, (clock() - start) * 1000.0)
 
 
+def elapsed_ms(start: float, clock: Callable[[], float]) -> float:
+    """Return non-negative elapsed milliseconds since ``start``."""
+    return _elapsed_ms(start, clock)
+
+
 def _adapter_model_name(adapter: Any) -> str:
     return str(getattr(adapter, "model", type(adapter).__name__))
 
@@ -110,6 +116,30 @@ def trace_cancellation_guard(cancel_event: threading.Event | None) -> Iterator[N
         yield
     finally:
         _TRACE_CANCEL_EVENT.reset(token)
+
+
+def emit_trace_event(
+    run_logger: RunLogger | None,
+    run_context: RunContext | None,
+    *,
+    event: str,
+    payload: Mapping[str, Any] | None = None,
+    duration_ms: float | None = None,
+) -> None:
+    """Emit a payload trace event to ``run_logger`` unless suppressed by a cancelled worker guard."""
+    if run_logger is None or run_context is None:
+        return
+    cancel_event = _TRACE_CANCEL_EVENT.get()
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    run_logger.log(
+        run_id=run_context.run_id,
+        step=run_context.step_number,
+        event=event,
+        payload=payload,
+        duration_ms=duration_ms,
+        cancel_event=cancel_event,
+    )
 
 
 def emit_diagnostic_trace(
@@ -130,6 +160,7 @@ def emit_diagnostic_trace(
         step=run_context.step_number,
         event=event,
         diagnostics=diagnostics,
+        cancel_event=cancel_event,
     )
 
 
@@ -649,6 +680,7 @@ def call_assessor(
     clock: Callable[[], float] = time.perf_counter,
 ) -> NeighborhoodAssessmentResult:
     """Run neighborhood assessment via its diagnostic seam if supported."""
+    cand_key = candidate_key(candidate)
     if isinstance(assessor, DiagnosticNeighborhoodAssessor):
         res = assessor.assess_with_diagnostics(candidate, criteria=criteria)
         diag = res.diagnostics
@@ -660,6 +692,7 @@ def call_assessor(
                 step_number=(
                     run_context.step_number if run_context is not None else diag.step_number
                 ),
+                candidate_key=cand_key,
             ),
         )
 
@@ -678,6 +711,7 @@ def call_assessor(
             duration_ms=_elapsed_ms(start, clock),
             run_id=run_context.run_id if run_context is not None else None,
             step_number=run_context.step_number if run_context is not None else None,
+            candidate_key=cand_key,
         ),
     )
 

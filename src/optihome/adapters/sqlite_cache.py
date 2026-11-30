@@ -370,6 +370,12 @@ class CachedNeighborhoodAssessor(_CachedAdapter):
         super().__init__(cache, clock=clock)
         self._inner = inner
 
+    @property
+    def model(self) -> str | None:
+        """Return the underlying assessor's model identifier, if exposed."""
+        model = getattr(self._inner, "model", None)
+        return str(model) if model is not None else None
+
     def assess_with_diagnostics(
         self,
         candidate: Candidate,

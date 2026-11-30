@@ -5,7 +5,7 @@ from __future__ import annotations
 import itertools
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -13,6 +13,8 @@ from optihome.app._diagnostics import (
     DiagnosticSearchRunner,
     SearchRunner,
     call_classifier_relaxation,
+    elapsed_ms,
+    emit_trace_event,
     run_search_with_context,
     trace_cancellation_guard,
 )
@@ -23,9 +25,11 @@ from optihome.domain import (
     ErrorDiagnostics,
     RelaxationAction,
     RelaxationAttempt,
+    RelaxationDecision,
     RelaxationMode,
     RunContext,
     SearchCriteria,
+    SearchOutcome,
     SearchResult,
     applicable_relaxation_actions,
     apply_relaxation_action,
@@ -142,9 +146,11 @@ class BackgroundRelaxationRunner:
             job_id = next(self._id_counter)
             future = self._executor.submit(
                 self._run_job,
+                job_id=job_id,
                 criteria=criteria,
                 original_result=original_result,
                 locked_actions=locked_actions,
+                initial_actions=initial_actions,
                 last_user_text=last_user_text,
                 cancel_event=cancel_event,
                 run_context=run_context,
@@ -175,12 +181,66 @@ class BackgroundRelaxationRunner:
         if job is not None:
             job.cancel()
 
+    def _emit_completed(
+        self,
+        *,
+        job_id: int,
+        run_context: RunContext | None,
+        status: str,
+        duration_ms: float,
+        original_count: int,
+        applied: Sequence[RelaxationAction],
+        decisions: Sequence[RelaxationDecision],
+        descriptions: Sequence[str],
+        mode: RelaxationMode | None,
+        result: SearchResult | None = None,
+        relaxed_criteria: SearchCriteria | None = None,
+        error: ErrorDiagnostics | None = None,
+    ) -> None:
+        if result is not None:
+            count = len(result.candidates)
+            candidate_count: int | None = count
+            additional_candidates: int | None = max(0, count - original_count)
+            outcome: SearchOutcome | None = result.outcome
+        elif status == "no_actions":
+            candidate_count = original_count
+            additional_candidates = 0
+            outcome = None
+        else:
+            candidate_count = None
+            additional_candidates = None
+            outcome = None
+
+        emit_trace_event(
+            self._run_logger,
+            run_context,
+            event="relaxation_completed",
+            payload={
+                "job_id": job_id,
+                "worker_thread": threading.current_thread().name,
+                "status": status,
+                "actions_applied": tuple(applied),
+                "decisions": tuple(decisions),
+                "mode": mode,
+                "descriptions": tuple(descriptions),
+                "original_candidate_count": original_count,
+                "candidate_count": candidate_count,
+                "additional_candidates": additional_candidates,
+                "outcome": outcome,
+                "relaxed_criteria": relaxed_criteria,
+                "error": error,
+            },
+            duration_ms=duration_ms,
+        )
+
     def _run_job(
         self,
         *,
+        job_id: int,
         criteria: SearchCriteria,
         original_result: SearchResult,
         locked_actions: frozenset[RelaxationAction],
+        initial_actions: tuple[RelaxationAction, ...],
         last_user_text: str | None,
         cancel_event: threading.Event,
         run_context: RunContext | None = None,
@@ -192,12 +252,38 @@ class BackgroundRelaxationRunner:
         working_criteria = criteria
         working_result = original_result
         applied: list[RelaxationAction] = []
+        decisions: list[RelaxationDecision] = []
         descriptions: list[str] = []
         classifier_calls: list[ClassifierCallDiagnostics] = []
         chosen_mode: RelaxationMode | None = None
 
-        try:
-            with trace_cancellation_guard(cancel_event):
+        with trace_cancellation_guard(cancel_event):
+            if cancel_event.is_set():
+                return RelaxationJobResult(
+                    cancelled=True,
+                    run_id=run_id,
+                    step_number=step_number,
+                    duration_ms=elapsed_ms(start, self._clock),
+                )
+
+            emit_trace_event(
+                self._run_logger,
+                run_context,
+                event="relaxation_started",
+                payload={
+                    "job_id": job_id,
+                    "worker_thread": threading.current_thread().name,
+                    "original_candidate_count": original_count,
+                    "available_actions": initial_actions,
+                    "locked_actions": locked_actions,
+                    "max_steps": self._max_steps,
+                    "criteria": criteria,
+                    "last_user_text": last_user_text,
+                },
+                duration_ms=None,
+            )
+
+            try:
                 for _ in range(self._max_steps):
                     if cancel_event.is_set():
                         return RelaxationJobResult(
@@ -205,7 +291,7 @@ class BackgroundRelaxationRunner:
                             run_id=run_id,
                             step_number=step_number,
                             classifier_calls=tuple(classifier_calls),
-                            duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+                            duration_ms=elapsed_ms(start, self._clock),
                         )
 
                     empty_intersection = working_result.required_intersection_geojson is None
@@ -229,13 +315,14 @@ class BackgroundRelaxationRunner:
                     )
                     classifier_calls.append(classification.diagnostics)
                     decision = classification.decision
+                    decisions.append(decision)
                     if cancel_event.is_set():
                         return RelaxationJobResult(
                             cancelled=True,
                             run_id=run_id,
                             step_number=step_number,
                             classifier_calls=tuple(classifier_calls),
-                            duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+                            duration_ms=elapsed_ms(start, self._clock),
                         )
 
                     # PROPOSE is stricter than AUTO_APPLY: if any step asks for confirmation,
@@ -257,50 +344,96 @@ class BackgroundRelaxationRunner:
 
                     if len(working_result.candidates) >= MIN_CANDIDATES:
                         break
-        except Exception as exc:  # noqa: BLE001 - capture any worker exception into ErrorDiagnostics
-            if isinstance(exc, ClassificationError) and exc.diagnostics is not None:
-                classifier_calls.append(exc.diagnostics)
-            error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
-            return RelaxationJobResult(
-                error=str(exc) or type(exc).__name__,
-                run_id=run_id,
-                step_number=step_number,
-                classifier_calls=tuple(classifier_calls),
-                error_diagnostics=error_diag,
-                duration_ms=max(0.0, (self._clock() - start) * 1000.0),
-            )
+            except Exception as exc:  # noqa: BLE001 - capture any worker exception into ErrorDiagnostics
+                duration_ms = elapsed_ms(start, self._clock)
+                if isinstance(exc, ClassificationError) and exc.diagnostics is not None:
+                    classifier_calls.append(exc.diagnostics)
+                error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
+                self._emit_completed(
+                    job_id=job_id,
+                    run_context=run_context,
+                    status="error",
+                    duration_ms=duration_ms,
+                    original_count=original_count,
+                    applied=applied,
+                    decisions=decisions,
+                    descriptions=descriptions,
+                    mode=chosen_mode,
+                    error=error_diag,
+                )
+                return RelaxationJobResult(
+                    error=str(exc) or type(exc).__name__,
+                    run_id=run_id,
+                    step_number=step_number,
+                    classifier_calls=tuple(classifier_calls),
+                    error_diagnostics=error_diag,
+                    duration_ms=duration_ms,
+                )
 
-        duration_ms = max(0.0, (self._clock() - start) * 1000.0)
-        if cancel_event.is_set() or not applied or chosen_mode is None:
-            return RelaxationJobResult(
-                cancelled=cancel_event.is_set(),
+            duration_ms = elapsed_ms(start, self._clock)
+            if cancel_event.is_set():
+                return RelaxationJobResult(
+                    cancelled=True,
+                    run_id=run_id,
+                    step_number=step_number,
+                    classifier_calls=tuple(classifier_calls),
+                    duration_ms=duration_ms,
+                )
+            if not applied or chosen_mode is None:
+                self._emit_completed(
+                    job_id=job_id,
+                    run_context=run_context,
+                    status="no_actions",
+                    duration_ms=duration_ms,
+                    original_count=original_count,
+                    applied=applied,
+                    decisions=decisions,
+                    descriptions=descriptions,
+                    mode=chosen_mode,
+                    result=working_result,
+                )
+                return RelaxationJobResult(
+                    cancelled=False,
+                    run_id=run_id,
+                    step_number=step_number,
+                    classifier_calls=tuple(classifier_calls),
+                    duration_ms=duration_ms,
+                )
+
+            attempt = RelaxationAttempt(
+                original_criteria=criteria,
+                relaxed_criteria=working_criteria,
+                actions_applied=tuple(applied),
+                descriptions=tuple(descriptions),
+                mode=chosen_mode,
+                result=working_result,
+                original_count=original_count,
+                additional_candidates=max(0, len(working_result.candidates) - original_count),
                 run_id=run_id,
                 step_number=step_number,
                 classifier_calls=tuple(classifier_calls),
                 duration_ms=duration_ms,
             )
-
-        attempt = RelaxationAttempt(
-            original_criteria=criteria,
-            relaxed_criteria=working_criteria,
-            actions_applied=tuple(applied),
-            descriptions=tuple(descriptions),
-            mode=chosen_mode,
-            result=working_result,
-            original_count=original_count,
-            additional_candidates=max(0, len(working_result.candidates) - original_count),
-            run_id=run_id,
-            step_number=step_number,
-            classifier_calls=tuple(classifier_calls),
-            duration_ms=duration_ms,
-        )
-        return RelaxationJobResult(
-            attempt=attempt,
-            run_id=run_id,
-            step_number=step_number,
-            classifier_calls=tuple(classifier_calls),
-            duration_ms=duration_ms,
-        )
+            self._emit_completed(
+                job_id=job_id,
+                run_context=run_context,
+                status="ok",
+                duration_ms=duration_ms,
+                original_count=original_count,
+                applied=applied,
+                decisions=decisions,
+                descriptions=descriptions,
+                mode=chosen_mode,
+                result=working_result,
+                relaxed_criteria=working_criteria,
+            )
+            return RelaxationJobResult(
+                attempt=attempt,
+                run_id=run_id,
+                step_number=step_number,
+                classifier_calls=tuple(classifier_calls),
+                duration_ms=duration_ms,
+            )
 
     def shutdown(self, *, wait: bool = False) -> None:
         """Cancel tracked relaxation jobs and shut down the underlying thread pool."""

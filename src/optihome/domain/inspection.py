@@ -20,6 +20,13 @@ from optihome.domain.wizard import QuestionTopic
 
 CandidateKey = tuple[int, HousingType, Deal]
 
+
+class CandidateSelectionSource(StrEnum):
+    """UI surface from which a user selected a ``Candidate`` for inspection."""
+
+    RANKED_LIST = "ranked_list"
+    MAP_PIN = "map_pin"
+
 _HOUSING_DISPLAY: dict[HousingType, str] = {
     HousingType.APARTMENT: "Apartment (아파트)",
     HousingType.VILLA: "Villa (연립다세대)",

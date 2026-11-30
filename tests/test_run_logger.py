@@ -811,7 +811,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         sink.clear()
         failed_assess = runtime.assess_neighborhood(selected)
         assert failed_assess.error_diagnostics is not None
-        assess_err_recs = sink.records(run_id="run-err-trace")
+        assess_err_recs = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in assess_err_recs] == ["error"]
         assert assess_err_recs[0]["step"] == 2
         assert assess_err_recs[0]["payload"]["error_type"] == "NeighborhoodAssessmentError"
@@ -823,7 +823,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         assessor.unhandled = True
         with pytest.raises(RuntimeError, match="Unexpected assessor boom"):
             runtime.assess_neighborhood(selected)
-        unhandled_assess_recs = sink.records(run_id="run-err-trace")
+        unhandled_assess_recs = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in unhandled_assess_recs] == ["error"]
         assert unhandled_assess_recs[0]["payload"]["error_type"] == "RuntimeError"
         assert unhandled_assess_recs[0]["payload"]["handled"] is False

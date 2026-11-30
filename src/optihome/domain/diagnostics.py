@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
-    from optihome.domain.inspection import NeighborhoodAssessmentStatus
+    from optihome.domain.inspection import CandidateKey, NeighborhoodAssessmentStatus
     from optihome.domain.models import SearchOutcome, TransportMode
 
 
@@ -314,6 +314,7 @@ class AssessmentDiagnostics:
     error: ErrorDiagnostics | None = None
     run_id: str | None = None
     step_number: int | None = None
+    candidate_key: CandidateKey | None = None
 
 
 @dataclass(frozen=True, slots=True)

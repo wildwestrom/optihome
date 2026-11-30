@@ -14,6 +14,7 @@ from optihome.domain import (
     MIN_CANDIDATES,
     Candidate,
     CandidateKey,
+    CandidateSelectionSource,
     RelaxationStatus,
     SearchOutcome,
     SearchResult,
@@ -86,8 +87,14 @@ def _select_candidate_and_rerun(
     runtime: OptiHomeRuntime,
     state: WizardState,
     selected_key: CandidateKey | None,
+    *,
+    source: CandidateSelectionSource | None = None,
 ) -> None:
-    st.session_state["wizard_state"] = runtime.select_candidate(state, selected_key)
+    st.session_state["wizard_state"] = runtime.select_candidate(
+        state,
+        selected_key,
+        source=source,
+    )
     st.rerun()
 
 
@@ -181,7 +188,12 @@ def run() -> None:
                 selected_candidate_key=state.selected_candidate_key,
             )
             if clicked_ranked_key is not None:
-                _select_candidate_and_rerun(_get_active_runtime(), state, clicked_ranked_key)
+                _select_candidate_and_rerun(
+                    _get_active_runtime(),
+                    state,
+                    clicked_ranked_key,
+                    source=CandidateSelectionSource.RANKED_LIST,
+                )
 
     with map_col:
         if state.last_result is not None:
@@ -200,7 +212,12 @@ def run() -> None:
             if clicked_candidate is not None:
                 next_key = candidate_key(clicked_candidate)
                 if next_key != rendered_selected_key:
-                    _select_candidate_and_rerun(_get_active_runtime(), state, next_key)
+                    _select_candidate_and_rerun(
+                        _get_active_runtime(),
+                        state,
+                        next_key,
+                        source=CandidateSelectionSource.MAP_PIN,
+                    )
 
             if rendered_selected_key is not None:
                 runtime = _get_active_runtime()

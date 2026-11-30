@@ -34,7 +34,7 @@ from optihome.domain.models import (
     GeoPoint,
     SearchCriteria,
 )
-from optihome.domain.relaxation import RelaxationAttempt
+from optihome.domain.relaxation import RelaxationAttempt, RelaxationDecision
 
 
 def _dump_canonical_json(encoded: Any) -> str:
@@ -128,6 +128,13 @@ def _serialize_candidate(candidate: Candidate) -> dict[str, Any]:
         "latest_floor_space_m2": _optional_finite_float(candidate.latest_floor_space),
         "latest_contract_date": candidate.latest_contract_date,
         "matched_preferred_commutes": list(candidate.matched_preferred),
+    }
+
+
+def _serialize_relaxation_decision(decision: RelaxationDecision) -> dict[str, Any]:
+    return {
+        "action": decision.action.value,
+        "mode": decision.mode.value,
     }
 
 
@@ -317,6 +324,9 @@ def _serialize_assessment_diagnostics(diag: AssessmentDiagnostics) -> dict[str, 
         "error": _serialize_error_diagnostics(diag.error) if diag.error is not None else None,
         "run_id": diag.run_id,
         "step_number": diag.step_number,
+        "candidate_key": (
+            serialize_domain(diag.candidate_key) if diag.candidate_key is not None else None
+        ),
     }
 
 
@@ -380,6 +390,7 @@ _SERIALIZERS: dict[type[Any], _DomainSerializer] = {
     IsochroneDiagnostics: _serialize_isochrone_diagnostics,
     LLMCallDiagnostics: _serialize_llm_call_diagnostics,
     RelaxationAttempt: _serialize_relaxation_attempt,
+    RelaxationDecision: _serialize_relaxation_decision,
     RelaxationDiagnostics: _serialize_relaxation_diagnostics,
     RunContext: _serialize_run_context,
     SearchCriteria: _serialize_search_criteria,
@@ -408,6 +419,7 @@ def serialize_domain(
         | IsochroneDiagnostics
         | LLMCallDiagnostics
         | RelaxationAttempt
+        | RelaxationDecision
         | RelaxationDiagnostics
         | RunContext
         | SearchCriteria
