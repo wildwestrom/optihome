@@ -14,6 +14,7 @@ from optihome.app._diagnostics import (
     call_geocoder,
     call_housing_query,
     call_isochrone,
+    elapsed_ms,
     emit_diagnostic_trace,
 )
 from optihome.app.run_logger import RunLogger
@@ -91,7 +92,7 @@ class SearchService:
             filter_funnel=filter_funnel,
             outcome=outcome,
             candidate_count=len(candidates),
-            duration_ms=max(0.0, (self._clock() - start) * 1000.0),
+            duration_ms=elapsed_ms(start, self._clock),
         )
         emit_diagnostic_trace(
             self._run_logger,

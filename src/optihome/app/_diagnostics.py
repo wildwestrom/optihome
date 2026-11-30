@@ -95,13 +95,9 @@ class DiagnosticSearchRunner(Protocol):
         ...
 
 
-def _elapsed_ms(start: float, clock: Callable[[], float]) -> float:
-    return max(0.0, (clock() - start) * 1000.0)
-
-
 def elapsed_ms(start: float, clock: Callable[[], float]) -> float:
     """Return non-negative elapsed milliseconds since ``start``."""
-    return _elapsed_ms(start, clock)
+    return max(0.0, (clock() - start) * 1000.0)
 
 
 def _adapter_model_name(adapter: Any) -> str:
@@ -199,7 +195,7 @@ def _invoke_logged_diagnostic(
                 error=_attach_run_context_error(exc.diagnostics.error, exc, run_context),
             )
         else:
-            diag = fallback_error_diag(exc, _elapsed_ms(start, clock))
+            diag = fallback_error_diag(exc, elapsed_ms(start, clock))
         emit_diagnostic_trace(run_logger, run_context, event=event, diagnostics=diag)
         raise
     emit_diagnostic_trace(run_logger, run_context, event=event, diagnostics=res.diagnostics)
@@ -294,7 +290,7 @@ def call_geocoder(
         provider = getattr(geocoder, "provider_name", None)
         cleaned = query.strip()
         attempted = (provider,) if provider is not None and cleaned else ()
-        duration_ms = _elapsed_ms(start, clock)
+        duration_ms = elapsed_ms(start, clock)
         if location is None:
             res = GeocodeLookupResult.not_found(
                 query=cleaned,
@@ -357,7 +353,7 @@ def call_isochrone(
                 transport_mode=transport_mode,
                 cache_hit=False,
                 geometry_summary=summarize_geojson(geometry),
-                duration_ms=_elapsed_ms(start, clock),
+                duration_ms=elapsed_ms(start, clock),
             ),
         )
     emit_diagnostic_trace(run_logger, run_context, event="isochrone", diagnostics=res.diagnostics)
@@ -415,7 +411,7 @@ def call_llm_parse_constraints(
                 raw_text=None,
                 parsed_output=repr(update),
                 dropped_fields=(),
-                duration_ms=_elapsed_ms(start, clock),
+                duration_ms=elapsed_ms(start, clock),
             ),
         )
 
@@ -467,7 +463,7 @@ def call_llm_parse_relaxation_reply(
                 raw_text=None,
                 parsed_output=repr(feedback),
                 dropped_fields=(),
-                duration_ms=_elapsed_ms(start, clock),
+                duration_ms=elapsed_ms(start, clock),
             ),
         )
 
@@ -525,7 +521,7 @@ def call_llm_generate_prompt(
                 raw_text=prompt,
                 parsed_output=prompt,
                 dropped_fields=(),
-                duration_ms=_elapsed_ms(start, clock),
+                duration_ms=elapsed_ms(start, clock),
             ),
         )
 
@@ -587,7 +583,7 @@ def call_classifier_topic(
                         probabilities={},
                     )
                 },
-                duration_ms=_elapsed_ms(start, clock),
+                duration_ms=elapsed_ms(start, clock),
             ),
         )
 
@@ -656,7 +652,7 @@ def call_classifier_relaxation(
                         probabilities={},
                     ),
                 },
-                duration_ms=_elapsed_ms(start, clock),
+                duration_ms=elapsed_ms(start, clock),
             ),
         )
 
@@ -708,7 +704,7 @@ def call_assessor(
                 else NeighborhoodAssessmentStatus.UNAVAILABLE
             ),
             model=_adapter_model_name(assessor),
-            duration_ms=_elapsed_ms(start, clock),
+            duration_ms=elapsed_ms(start, clock),
             run_id=run_context.run_id if run_context is not None else None,
             step_number=run_context.step_number if run_context is not None else None,
             candidate_key=cand_key,

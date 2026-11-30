@@ -25,7 +25,7 @@ from optihome.adapters import (
     TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
 )
-from optihome.app._diagnostics import call_assessor
+from optihome.app._diagnostics import call_assessor, elapsed_ms
 from optihome.app.relaxation import BackgroundRelaxationRunner
 from optihome.app.run_logger import RunLogger, RunLogSink
 from optihome.app.search import SearchService
@@ -334,7 +334,7 @@ class OptiHomeRuntime:
         return new_state
 
     def _elapsed_ms(self, start: float) -> float:
-        return max(0.0, (self._clock() - start) * 1000.0)
+        return elapsed_ms(start, self._clock)
 
     def _log_unhandled_exception(
         self,
