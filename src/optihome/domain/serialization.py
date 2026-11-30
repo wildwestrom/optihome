@@ -19,6 +19,7 @@ from optihome.domain.diagnostics import (
     GeocodeDiagnostics,
     GeoJsonSummary,
     IsochroneDiagnostics,
+    LiveListingDiagnostics,
     LLMCallDiagnostics,
     RelaxationDiagnostics,
     RunContext,
@@ -27,6 +28,11 @@ from optihome.domain.diagnostics import (
     TurnDiagnostics,
 )
 from optihome.domain.inspection import precision_caveat
+from optihome.domain.listings import (
+    LiveListing,
+    LiveListingFetchResult,
+    LiveListingsState,
+)
 from optihome.domain.models import (
     Budget,
     Candidate,
@@ -330,6 +336,62 @@ def _serialize_assessment_diagnostics(diag: AssessmentDiagnostics) -> dict[str, 
     }
 
 
+def _serialize_live_listing(listing: LiveListing) -> dict[str, Any]:
+    return {
+        "article_id": listing.article_id,
+        "housing_type": listing.housing_type.value,
+        "deal": listing.deal.value,
+        "amount_manwon": int(listing.amount_manwon),
+        "monthly_rent_manwon": int(listing.monthly_rent_manwon),
+        "floor_space_m2": _optional_finite_float(listing.floor_space_m2),
+        "floor_info": listing.floor_info,
+        "building_name": listing.building_name,
+        "complex_id": listing.complex_id,
+        "listing_url": listing.listing_url,
+        "broker_office": listing.broker_office,
+        "feature": listing.feature,
+    }
+
+
+def _serialize_live_listing_fetch_result(result: LiveListingFetchResult) -> dict[str, Any]:
+    return {
+        "status": result.status.value,
+        "listings": [_serialize_live_listing(item) for item in result.listings],
+        "fetched_at": result.fetched_at,
+        "cache_hit": bool(result.cache_hit),
+    }
+
+
+def _serialize_live_listings_state(state: LiveListingsState) -> dict[str, Any]:
+    return {
+        "status": state.status.value,
+        "listings": [_serialize_live_listing(item) for item in state.listings],
+        "total_cached_count": int(state.total_cached_count),
+        "fetched_at": state.fetched_at,
+        "cache_hit": bool(state.cache_hit),
+        "error": state.error,
+    }
+
+
+def _serialize_live_listing_diagnostics(diag: LiveListingDiagnostics) -> dict[str, Any]:
+    return {
+        "cache_hit": bool(diag.cache_hit),
+        "outcome": serialize_domain(diag.outcome),
+        "force_refresh": bool(diag.force_refresh),
+        "total_fetched_count": int(diag.total_fetched_count),
+        "matched_count": int(diag.matched_count) if diag.matched_count is not None else None,
+        "complex_id": diag.complex_id,
+        "fetched_at": diag.fetched_at,
+        "duration_ms": _finite_float(diag.duration_ms, ndigits=3),
+        "error": _serialize_error_diagnostics(diag.error) if diag.error is not None else None,
+        "run_id": diag.run_id,
+        "step_number": diag.step_number,
+        "candidate_key": (
+            serialize_domain(diag.candidate_key) if diag.candidate_key is not None else None
+        ),
+    }
+
+
 def _serialize_relaxation_diagnostics(diag: RelaxationDiagnostics) -> dict[str, Any]:
     return {
         "run_id": diag.run_id,
@@ -389,6 +451,10 @@ _SERIALIZERS: dict[type[Any], _DomainSerializer] = {
     GeocodeDiagnostics: _serialize_geocode_diagnostics,
     IsochroneDiagnostics: _serialize_isochrone_diagnostics,
     LLMCallDiagnostics: _serialize_llm_call_diagnostics,
+    LiveListing: _serialize_live_listing,
+    LiveListingDiagnostics: _serialize_live_listing_diagnostics,
+    LiveListingFetchResult: _serialize_live_listing_fetch_result,
+    LiveListingsState: _serialize_live_listings_state,
     RelaxationAttempt: _serialize_relaxation_attempt,
     RelaxationDecision: _serialize_relaxation_decision,
     RelaxationDiagnostics: _serialize_relaxation_diagnostics,
@@ -418,6 +484,10 @@ def serialize_domain(
         | GeocodeDiagnostics
         | IsochroneDiagnostics
         | LLMCallDiagnostics
+        | LiveListing
+        | LiveListingDiagnostics
+        | LiveListingFetchResult
+        | LiveListingsState
         | RelaxationAttempt
         | RelaxationDecision
         | RelaxationDiagnostics

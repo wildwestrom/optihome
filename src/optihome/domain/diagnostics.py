@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
     from optihome.domain.inspection import CandidateKey, NeighborhoodAssessmentStatus
+    from optihome.domain.listings import LiveListingsStatus
     from optihome.domain.models import SearchOutcome, TransportMode
 
 
@@ -310,6 +311,24 @@ class AssessmentDiagnostics:
     model: str | None = None
     raw_text: str | None = None
     dropped_fields: tuple[DroppedFieldDiagnostic, ...] = ()
+    duration_ms: float = 0.0
+    error: ErrorDiagnostics | None = None
+    run_id: str | None = None
+    step_number: int | None = None
+    candidate_key: CandidateKey | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LiveListingDiagnostics:
+    """Diagnostic metadata captured for an on-demand live listing lookup."""
+
+    cache_hit: bool
+    outcome: LiveListingsStatus
+    force_refresh: bool = False
+    total_fetched_count: int = 0
+    matched_count: int | None = None
+    complex_id: str | None = None
+    fetched_at: str | None = None
     duration_ms: float = 0.0
     error: ErrorDiagnostics | None = None
     run_id: str | None = None

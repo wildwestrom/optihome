@@ -133,22 +133,37 @@ class Budget:
     max_deposit: int | None = None
     max_monthly_rent: int | None = None
 
-    def matches(self, tx: Transaction) -> bool:
-        """Check whether a transaction is affordable under this budget."""
-        if tx.deal is Deal.SALE:
-            return self.max_sale is None or tx.amount_manwon <= self.max_sale
-        if tx.deal is Deal.JEONSE:
-            return self.max_deposit is None or tx.amount_manwon <= self.max_deposit
+    def matches_amounts(
+        self,
+        *,
+        deal: Deal,
+        amount_manwon: int,
+        monthly_rent_manwon: int = 0,
+    ) -> bool:
+        """Check whether a deal and price/rent pair are affordable under this budget."""
+        if deal is Deal.SALE:
+            return self.max_sale is None or amount_manwon <= self.max_sale
+        if deal is Deal.JEONSE:
+            return self.max_deposit is None or amount_manwon <= self.max_deposit
         # Deal.WOLSE
-        deposit_ok = self.max_deposit is None or tx.amount_manwon <= self.max_deposit
-        rent_ok = self.max_monthly_rent is None or tx.monthly_rent_manwon <= self.max_monthly_rent
+        deposit_ok = self.max_deposit is None or amount_manwon <= self.max_deposit
+        rent_ok = self.max_monthly_rent is None or monthly_rent_manwon <= self.max_monthly_rent
         return deposit_ok and rent_ok
 
+    def matches(self, tx: Transaction) -> bool:
+        """Check whether a transaction is affordable under this budget."""
+        return self.matches_amounts(
+            deal=tx.deal,
+            amount_manwon=tx.amount_manwon,
+            monthly_rent_manwon=tx.monthly_rent_manwon,
+        )
 
-def _matches_min_floor_space(
+
+def matches_min_floor_space(
     min_floor_space: float | None,
     floor_space: float | None,
 ) -> bool:
+    """Check whether ``floor_space`` meets ``min_floor_space`` (excluding None/NaN when set)."""
     if min_floor_space is None:
         return True
     if floor_space is None or math.isnan(floor_space):
@@ -224,7 +239,7 @@ class Candidate:
             housing_ok = allowed_housing is None or tx.housing_type in allowed_housing
             deal_ok = allowed_deals is None or tx.deal in allowed_deals
             budget_ok = budget.matches(tx)
-            floor_ok = _matches_min_floor_space(min_floor_space, tx.floor_space)
+            floor_ok = matches_min_floor_space(min_floor_space, tx.floor_space)
 
             if not housing_ok:
                 ind_fail_housing += 1
