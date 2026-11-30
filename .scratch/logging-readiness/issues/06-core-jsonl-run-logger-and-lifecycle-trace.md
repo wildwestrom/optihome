@@ -4,10 +4,10 @@
 
 **Blocked by:** 01 (Extract a Single Runtime Composition Module), 03 (Consolidate Canonical Domain Serialization)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] A run logger module writes one `.jsonl` file per `run_id` under `logs/` (gitignored, overridable via `OPTIHOME_LOG_DIR`), guarding every write with a `threading.Lock` and flushing after every line.
-- [ ] Every emitted line uses the uniform envelope (`ts`, `run_id`, `step`, `event`, `duration_ms`, `payload`) and serializes domain state via the canonical domain serializer.
-- [ ] Run lifecycle (`run_started`, `run_reset`), turn lifecycle (`turn_started`, `turn_completed`), and `error` events (including exception class, message, and full traceback) are emitted for every session.
-- [ ] Log-write failures in live Streamlit sessions are handled best-effort and never crash the app; an in-memory test sink fails strictly on serialization errors.
-- [ ] A headless test drives a multi-turn wizard session plus "Start over" through the runtime and asserts that valid JSONL records are emitted with distinct `run_id`s and intact envelopes.
+- [x] A run logger module writes one `.jsonl` file per `run_id` under `logs/` (gitignored, overridable via `OPTIHOME_LOG_DIR`), guarding every write with a `threading.Lock` and flushing after every line.
+- [x] Every emitted line uses the uniform envelope (`ts`, `run_id`, `step`, `event`, `duration_ms`, `payload`) and serializes domain state via the canonical domain serializer.
+- [x] Run lifecycle (`run_started`, `run_reset`), turn lifecycle (`turn_started`, `turn_completed`), and `error` events (including exception class, message, and full traceback) are emitted for every session.
+- [x] Log-write failures in live Streamlit sessions are handled best-effort and never crash the app; an in-memory test sink fails strictly on serialization errors.
+- [x] A headless test drives a multi-turn wizard session plus "Start over" through the runtime and asserts that valid JSONL records are emitted with distinct `run_id`s and intact envelopes.

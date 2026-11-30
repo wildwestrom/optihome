@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
@@ -25,6 +27,7 @@ from optihome.adapters import (
 )
 from optihome.app._diagnostics import call_assessor
 from optihome.app.relaxation import BackgroundRelaxationRunner
+from optihome.app.run_logger import RunLogger, RunLogSink
 from optihome.app.search import SearchService
 from optihome.app.wizard import WizardController, WizardState, generate_run_id
 from optihome.domain import (
@@ -36,6 +39,7 @@ from optihome.domain import (
     LLMCallDiagnostics,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
+    RelaxationStatus,
     RunContext,
     TurnDiagnostics,
 )
@@ -61,6 +65,16 @@ class _CacheBacked(Protocol):
 
 _RawT = TypeVar("_RawT")
 _CachedT = TypeVar("_CachedT", bound=_CacheBacked)
+_ReturnT = TypeVar("_ReturnT")
+
+_RECOVERABLE_REPLY_ERRORS: tuple[type[Exception], ...] = (
+    LLMError,
+    ClassificationError,
+    GeocodingError,
+    IsochroneError,
+    FileNotFoundError,
+    ValueError,
+)
 
 
 def _bind_shared_cache(
@@ -102,7 +116,23 @@ class OptiHomeRuntime:
         neighborhood_assessor: NeighborhoodAssessor | None = None,
         max_relaxation_workers: int = 2,
         max_relaxation_steps: int = 2,
+        log_dir: str | Path | None = None,
+        log_sink: RunLogSink | None = None,
+        run_logger: RunLogger | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
+        if run_logger is not None and (log_dir is not None or log_sink is not None):
+            raise ValueError(
+                "Pass either 'run_logger' or 'log_dir'/'log_sink' to OptiHomeRuntime, not both."
+            )
+        self._clock = clock
+        self._run_logger = (
+            run_logger
+            if run_logger is not None
+            else RunLogger(sink=log_sink, log_dir=log_dir)
+        )
+        self._runs_lock = threading.Lock()
+        self._started_runs: set[str] = set()
         self._api_cache = (
             api_cache
             if api_cache is not None
@@ -221,25 +251,221 @@ class OptiHomeRuntime:
         """Return the wired (cached) qualitative neighborhood assessor."""
         return self._neighborhood_assessor
 
+    @property
+    def run_logger(self) -> RunLogger:
+        """Return the wired JSONL lifecycle and trace logger."""
+        return self._run_logger
+
+    def _log_run_started(
+        self,
+        state: WizardState,
+        *,
+        previous_run_id: str | None = None,
+        only_if_unstarted: bool = False,
+    ) -> None:
+        with self._runs_lock:
+            if only_if_unstarted and state.run_id in self._started_runs:
+                return
+            self._started_runs.add(state.run_id)
+        payload: dict[str, object] = {
+            "current_topic": state.current_topic,
+            "initial_prompt": state.current_prompt,
+            "criteria": state.criteria,
+        }
+        if previous_run_id is not None:
+            payload["previous_run_id"] = previous_run_id
+        self._run_logger.log(
+            run_id=state.run_id,
+            step=state.step_number,
+            event="run_started",
+            payload=payload,
+            duration_ms=None,
+        )
+
+    def _ensure_run_started(self, state: WizardState) -> None:
+        self._log_run_started(state, only_if_unstarted=True)
+
     def initial_state(self, *, run_id: str | None = None) -> WizardState:
         """Create the initial ``WizardState`` for a fresh session run."""
-        return WizardController.initial_state(run_id=run_id)
+        state = WizardController.initial_state(run_id=run_id)
+        self._log_run_started(state)
+        return state
 
     def reset_session(self, state: WizardState | None = None) -> WizardState:
         """Cancel any active relaxation on ``state`` and start a fresh session with a new ``run_id``."""
         if state is not None:
-            self._wizard_controller.cancel_relaxation(state)
+            self._ensure_run_started(state)
+            self._call_logged(
+                state,
+                "reset_session",
+                lambda: self._wizard_controller.cancel_relaxation(state),
+            )
         new_id = generate_run_id()
         while state is not None and new_id == state.run_id:
             new_id = generate_run_id()
-        return self.initial_state(run_id=new_id)
+        new_state = WizardController.initial_state(run_id=new_id)
+        if state is not None:
+            self._run_logger.log(
+                run_id=state.run_id,
+                step=state.step_number,
+                event="run_reset",
+                payload={
+                    "new_run_id": new_state.run_id,
+                    "previous_step": state.step_number,
+                    "had_running_relaxation": state.relaxation_status is RelaxationStatus.RUNNING,
+                    "criteria": state.criteria,
+                    "resolved_outcome": state.resolved_outcome,
+                },
+                duration_ms=None,
+            )
+            self._run_logger.close_run(state.run_id)
+        self._log_run_started(
+            new_state,
+            previous_run_id=state.run_id if state is not None else None,
+        )
+        return new_state
+
+    def _elapsed_ms(self, start: float) -> float:
+        return max(0.0, (self._clock() - start) * 1000.0)
+
+    def _log_unhandled_exception(
+        self,
+        state: WizardState,
+        exc: BaseException,
+        *,
+        operation: str,
+        duration_ms: float | None = None,
+        extra: Mapping[str, object] | None = None,
+    ) -> None:
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+        error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
+        self._run_logger.log_error(
+            run_id=state.run_id,
+            step=state.step_number,
+            error=error_diag,
+            operation=operation,
+            handled=False,
+            duration_ms=duration_ms,
+            extra=extra,
+        )
+
+    def _call_logged(
+        self,
+        state: WizardState,
+        operation: str,
+        fn: Callable[[], _ReturnT],
+    ) -> _ReturnT:
+        start = self._clock()
+        try:
+            return fn()
+        except Exception as exc:
+            self._ensure_run_started(state)
+            self._log_unhandled_exception(
+                state,
+                exc,
+                operation=operation,
+                duration_ms=self._elapsed_ms(start),
+            )
+            raise
+
+    def _log_turn_completed(
+        self,
+        *,
+        pre_state: WizardState,
+        next_state: WizardState,
+        user_text: str,
+        duration_ms: float,
+    ) -> None:
+        self._run_logger.log(
+            run_id=next_state.run_id,
+            step=pre_state.step_number,
+            event="turn_completed",
+            duration_ms=duration_ms,
+            payload={
+                "status": "error" if next_state.error_message is not None else "ok",
+                "user_text": user_text,
+                "criteria": next_state.criteria,
+                "search_outcome": (
+                    next_state.last_result.outcome if next_state.last_result is not None else None
+                ),
+                "resolved_outcome": next_state.resolved_outcome,
+                "assistant_prompt": next_state.current_prompt,
+                "current_topic": next_state.current_topic,
+                "answered_topics": next_state.answered_topics,
+                "candidate_count": (
+                    len(next_state.last_result.candidates)
+                    if next_state.last_result is not None
+                    else None
+                ),
+                "next_step": next_state.step_number,
+                "relaxation_status": next_state.relaxation_status,
+                "error_message": next_state.error_message,
+            },
+        )
+
+    def _execute_turn(
+        self,
+        state: WizardState,
+        user_text: str,
+        *,
+        catch_recoverable: bool,
+    ) -> WizardState:
+        self._ensure_run_started(state)
+        self._run_logger.log(
+            run_id=state.run_id,
+            step=state.step_number,
+            event="turn_started",
+            payload={
+                "user_text": user_text,
+                "current_topic": state.current_topic,
+                "criteria": state.criteria,
+                "resolved_outcome": state.resolved_outcome,
+            },
+            duration_ms=None,
+        )
+        start = self._clock()
+        try:
+            next_state = self._wizard_controller.handle_reply(state, user_text)
+        except Exception as exc:
+            duration_ms = self._elapsed_ms(start)
+            if catch_recoverable and isinstance(exc, _RECOVERABLE_REPLY_ERRORS):
+                next_state = self._build_reply_error_state(state, exc)
+            else:
+                self._log_unhandled_exception(
+                    state,
+                    exc,
+                    operation="wizard_turn",
+                    duration_ms=duration_ms,
+                    extra={"user_text": user_text},
+                )
+                raise
+        else:
+            duration_ms = self._elapsed_ms(start)
+
+        if next_state.error_diagnostics is not None:
+            self._run_logger.log_error(
+                run_id=next_state.run_id,
+                step=state.step_number,
+                error=next_state.error_diagnostics,
+                operation="wizard_turn",
+                handled=True,
+                duration_ms=duration_ms,
+                extra={"user_text": user_text},
+            )
+        self._log_turn_completed(
+            pre_state=state,
+            next_state=next_state,
+            user_text=user_text,
+            duration_ms=duration_ms,
+        )
+        return next_state
 
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
         """Process one user reply within the current wizard session."""
-        return self._wizard_controller.handle_reply(state, user_text)
+        return self._execute_turn(state, user_text, catch_recoverable=False)
 
-    def capture_reply_error(self, state: WizardState, exc: BaseException) -> WizardState:
-        """Preserve full exception type and traceback before formatting a UI error message."""
+    @staticmethod
+    def _build_reply_error_state(state: WizardState, exc: BaseException) -> WizardState:
         run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
         error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
         llm_calls: tuple[LLMCallDiagnostics, ...] = ()
@@ -266,23 +492,50 @@ class OptiHomeRuntime:
             turn_diagnostics=turn_diag,
         )
 
+    def capture_reply_error(self, state: WizardState, exc: BaseException) -> WizardState:
+        """Preserve full exception type and traceback before formatting a UI error message."""
+        self._ensure_run_started(state)
+        error_state = self._build_reply_error_state(state, exc)
+        if error_state.error_diagnostics is not None:
+            self._run_logger.log_error(
+                run_id=state.run_id,
+                step=state.step_number,
+                error=error_state.error_diagnostics,
+                operation="capture_reply_error",
+                handled=True,
+            )
+        return error_state
+
     def submit_reply(self, state: WizardState, user_text: str) -> WizardState:
         """Process a UI reply, preserving ``ErrorDiagnostics`` on recoverable failures."""
-        try:
-            return self.handle_reply(state, user_text)
-        except (
-            LLMError,
-            ClassificationError,
-            GeocodingError,
-            IsochroneError,
-            FileNotFoundError,
-            ValueError,
-        ) as exc:
-            return self.capture_reply_error(state, exc)
+        return self._execute_turn(state, user_text, catch_recoverable=True)
 
     def poll_relaxation(self, state: WizardState) -> WizardState:
         """Poll any in-flight background relaxation job for ``state``."""
-        return self._wizard_controller.poll_relaxation(state)
+        if state.relaxation_status is not RelaxationStatus.RUNNING or state.relaxation_job_id is None:
+            return state
+        self._ensure_run_started(state)
+        polled = self._call_logged(
+            state,
+            "poll_relaxation",
+            lambda: self._wizard_controller.poll_relaxation(state),
+        )
+        if polled is not state and polled.relaxation_error_diagnostics is not None:
+            err_diag = polled.relaxation_error_diagnostics
+            relax_duration = (
+                polled.relaxation_diagnostics.duration_ms
+                if polled.relaxation_diagnostics is not None
+                else None
+            )
+            self._run_logger.log_error(
+                run_id=err_diag.run_id if err_diag.run_id is not None else state.run_id,
+                step=err_diag.step_number if err_diag.step_number is not None else state.step_number,
+                error=err_diag,
+                operation="poll_relaxation",
+                handled=True,
+                duration_ms=relax_duration,
+            )
+        return polled
 
     def select_candidate(
         self,
@@ -290,20 +543,29 @@ class OptiHomeRuntime:
         selected_key: CandidateKey | None,
     ) -> WizardState:
         """Select a ``Candidate`` for inspection or clear the current selection."""
-        return self._wizard_controller.select_candidate(state, selected_key)
+        return self._call_logged(
+            state,
+            "select_candidate",
+            lambda: self._wizard_controller.select_candidate(state, selected_key),
+        )
 
     def inspect_candidate(self, state: WizardState) -> CandidateInspection | None:
         """Build the user-driven ``CandidateInspection`` view for the selected candidate."""
-        return self._wizard_controller.inspect_candidate(state)
+        return self._call_logged(
+            state,
+            "inspect_candidate",
+            lambda: self._wizard_controller.inspect_candidate(state),
+        )
 
     def assess_neighborhood(self, state: WizardState) -> WizardState:
         """Produce a qualitative neighborhood assessment for the currently selected candidate."""
-        candidate = WizardController.selected_candidate(state)
-        if candidate is None:
-            raise ValueError("No candidate is currently selected for neighborhood assessment.")
-
+        self._ensure_run_started(state)
+        start = self._clock()
         run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
         try:
+            candidate = WizardController.selected_candidate(state)
+            if candidate is None:
+                raise ValueError("No candidate is currently selected for neighborhood assessment.")
             res = call_assessor(
                 self._neighborhood_assessor,
                 candidate,
@@ -311,6 +573,7 @@ class OptiHomeRuntime:
                 run_context=run_context,
             )
         except NeighborhoodAssessmentError as exc:
+            duration_ms = self._elapsed_ms(start)
             error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
             next_assessment = NeighborhoodAssessmentState(
                 status=NeighborhoodAssessmentStatus.FAILED,
@@ -333,12 +596,28 @@ class OptiHomeRuntime:
                     step_number=run_context.step_number,
                 )
             )
+            self._run_logger.log_error(
+                run_id=run_context.run_id,
+                step=run_context.step_number,
+                error=error_diag,
+                operation="assess_neighborhood",
+                handled=True,
+                duration_ms=duration_ms,
+            )
             return replace(
                 state,
                 neighborhood_assessment=next_assessment,
                 assessment_diagnostics=assessment_diag,
                 error_diagnostics=error_diag,
             )
+        except Exception as exc:
+            self._log_unhandled_exception(
+                state,
+                exc,
+                operation="assess_neighborhood",
+                duration_ms=self._elapsed_ms(start),
+            )
+            raise
 
         if res.assessment is None:
             next_assessment = NeighborhoodAssessmentState(
@@ -358,8 +637,9 @@ class OptiHomeRuntime:
         )
 
     def shutdown(self, *, wait: bool = True) -> None:
-        """Cancel active relaxation jobs and close the background relaxation worker pool."""
+        """Cancel active relaxation jobs, close the worker pool, and close the run logger."""
         self._relaxation_runner.shutdown(wait=wait)
+        self._run_logger.close()
 
     def __enter__(self) -> Self:
         return self

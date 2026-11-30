@@ -9,5 +9,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .cache/
+logs/
 .agents/skills/developing-with-streamlit
 .claude/skills/developing-with-streamlit
