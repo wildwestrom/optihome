@@ -11,6 +11,7 @@ from optihome.adapters.geometry import (
 from optihome.adapters.housing_db import HousingDBRepository
 from optihome.adapters.jev_classifier import DEFAULT_JEV_MODEL, JevClassifier
 from optihome.adapters.naver_geocoder import NaverGeocoder
+from optihome.adapters.naver_land import NaverLandListingProvider
 from optihome.adapters.sqlite_cache import (
     DEFAULT_CACHE_PATH,
     CachedGeocoder,
@@ -40,6 +41,7 @@ __all__ = [
     "HousingDBRepository",
     "JevClassifier",
     "NaverGeocoder",
+    "NaverLandListingProvider",
     "SqliteApiCache",
     "TravelTimeGeocoder",
     "TravelTimeIsochroneProvider",
