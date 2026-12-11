@@ -24,6 +24,9 @@ from optihome.domain import (
     GeocodedLocation,
     GeoPoint,
     HousingType,
+    LiveListing,
+    LiveListingFetchResult,
+    LiveListingsStatus,
     NeighborhoodAssessment,
     NeighborhoodAssessmentStatus,
     Precision,
@@ -41,7 +44,7 @@ from optihome.domain import (
     TransportMode,
     candidate_key,
 )
-from optihome.ports import NeighborhoodAssessmentError
+from optihome.ports import LiveListingError, NeighborhoodAssessmentError
 from optihome.ui import inspection as inspection_ui
 from optihome.ui import map as map_ui
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS, candidate_marker_tooltip
@@ -173,6 +176,44 @@ class _CountingNeighborhoodAssessor:
         )
 
 
+class _CountingLiveListingProvider:
+    def __init__(
+        self,
+        *,
+        results: Sequence[LiveListingFetchResult | Exception] = (),
+    ) -> None:
+        self.calls: list[tuple[int, bool]] = []
+        self._results = list(results)
+
+    def fetch_listings(
+        self,
+        candidate: Candidate,
+        *,
+        force_refresh: bool = False,
+    ) -> LiveListingFetchResult:
+        self.calls.append((candidate.location_id, force_refresh))
+        if self._results:
+            outcome = self._results.pop(0) if len(self._results) > 1 else self._results[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        return LiveListingFetchResult(
+            status=LiveListingsStatus.READY,
+            listings=(
+                LiveListing(
+                    article_id=f"art-{candidate.location_id}",
+                    housing_type=candidate.housing_type,
+                    deal=candidate.deal,
+                    amount_manwon=28_000,
+                    floor_space_m2=59.5,
+                    floor_info="10/18층",
+                    listing_url=f"https://new.land.naver.com/articles/art-{candidate.location_id}",
+                ),
+            ),
+            fetched_at="2026-12-12T03:15:00+00:00",
+        )
+
+
 def _make_test_runtime(
     tmp_path: Path,
     *,
@@ -182,6 +223,7 @@ def _make_test_runtime(
     feedbacks: Sequence[RelaxationFeedback] = (),
     polygons_by_minutes: Mapping[int, dict[str, Any]] | None = None,
     assessor: _CountingNeighborhoodAssessor | None = None,
+    live_listing_provider: _CountingLiveListingProvider | None = None,
     cache_name: str = "shell_cache.sqlite",
 ) -> OptiHomeRuntime:
     return OptiHomeRuntime(
@@ -194,6 +236,7 @@ def _make_test_runtime(
         llm=_StubLLM(updates=updates, feedbacks=feedbacks),
         classifier=_StubClassifier(),
         neighborhood_assessor=assessor or _CountingNeighborhoodAssessor(),
+        live_listing_provider=live_listing_provider or _CountingLiveListingProvider(),
     )
 
 
@@ -923,6 +966,7 @@ def test_streamlit_entrypoint_does_not_import_concrete_adapters_or_bypass_runtim
     assert "optihome.app.runtime" in imported_modules
     assert "neighborhood_panel" not in source
     assert "neighborhood_assessor" not in source
+    assert "live_listing_provider" not in source
     assert "wizard_controller" not in source
 
 
@@ -979,3 +1023,211 @@ def test_streamlit_shell_delegates_to_runtime_and_rotates_run_id_on_start_over(
         assert reset_state.last_result is None
         assert reset_state.run_id
         assert reset_state.run_id != initial_run_id
+
+
+def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial_result = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            LiveListing(
+                article_id="art-match-1",
+                housing_type=HousingType.APARTMENT,
+                deal=Deal.JEONSE,
+                amount_manwon=29_000,
+                floor_space_m2=59.5,
+                floor_info="8/15층",
+                listing_url="https://new.land.naver.com/articles/art-match-1",
+            ),
+            LiveListing(
+                article_id="art-over-budget",
+                housing_type=HousingType.APARTMENT,
+                deal=Deal.JEONSE,
+                amount_manwon=60_000,
+                floor_space_m2=84.0,
+                floor_info="14/15층",
+                listing_url="https://new.land.naver.com/articles/art-over-budget",
+            ),
+        ),
+        fetched_at="2026-12-12T03:20:00+00:00",
+    )
+    refreshed_result = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            LiveListing(
+                article_id="art-fresh-2",
+                housing_type=HousingType.APARTMENT,
+                deal=Deal.JEONSE,
+                amount_manwon=27_500,
+                floor_space_m2=60.1,
+                floor_info="11/15층",
+                listing_url="https://new.land.naver.com/articles/art-fresh-2",
+            ),
+        ),
+        fetched_at="2026-12-12T03:25:00+00:00",
+    )
+    provider = _CountingLiveListingProvider(results=[initial_result, refreshed_result])
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=4,
+        updates=[ConstraintUpdate(commute_constraints=(work,), budget_max_deposit=40_000)],
+        live_listing_provider=provider,
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
+        at.button[0].click().run(timeout=15)
+
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        click_payload["last_object_clicked_count"] = 1
+        at.run(timeout=15)
+
+        # Pin selection is instant: provider not called yet, Check live listings button is shown
+        assert not at.exception
+        assert provider.calls == []
+        assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.IDLE
+        check_btn = next(b for b in at.button if b.label == "Check live listings")
+
+        # Clicking Check live listings calls provider with force_refresh=False and renders matches
+        check_btn.click().run(timeout=15)
+        assert not at.exception
+        assert provider.calls == [(selected.location_id, False)]
+        live_state = at.session_state["wizard_state"].live_listings
+        assert live_state.status is LiveListingsStatus.READY
+        assert live_state.fetched_at
+        markdown_text = "\n".join(md.value for md in at.markdown)
+        assert "29,000만원" in markdown_text
+        assert "8/15층" in markdown_text
+        assert "https://new.land.naver.com/articles/art-match-1" in markdown_text
+        assert "60,000만원" not in markdown_text
+        assert any(live_state.fetched_at in c.value for c in at.caption)
+
+        # Closing and reopening the same pin immediately renders cached listings without re-scraping
+        next(b for b in at.button if b.label == "Close").click().run(timeout=15)
+        assert not at.exception
+        click_payload["last_object_clicked_count"] = 2
+        at.run(timeout=15)
+        assert not at.exception
+        assert provider.calls == [(selected.location_id, False)]
+        assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.READY
+        assert any("29,000만원" in md.value for md in at.markdown)
+
+        # Clicking Refresh listings busts only this candidate's cache (force_refresh=True)
+        refresh_btn = next(b for b in at.button if b.label == "Refresh listings")
+        refresh_btn.click().run(timeout=15)
+        assert not at.exception
+        assert provider.calls == [(selected.location_id, False), (selected.location_id, True)]
+        refreshed_state = at.session_state["wizard_state"].live_listings
+        assert refreshed_state.fetched_at
+        refreshed_md = "\n".join(md.value for md in at.markdown)
+        assert "27,500만원" in refreshed_md
+        assert "11/15층" in refreshed_md
+        assert "https://new.land.naver.com/articles/art-fresh-2" in refreshed_md
+        assert any(refreshed_state.fetched_at in c.value for c in at.caption)
+
+
+def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _CountingLiveListingProvider(
+        results=[
+            LiveListingError("Naver Land scrape timed out"),
+            LiveListingFetchResult(
+                status=LiveListingsStatus.UNAVAILABLE,
+                fetched_at="2026-12-12T03:30:00+00:00",
+            ),
+            LiveListingFetchResult(
+                status=LiveListingsStatus.READY,
+                listings=(
+                    LiveListing(
+                        article_id="art-expensive",
+                        housing_type=HousingType.APARTMENT,
+                        deal=Deal.JEONSE,
+                        amount_manwon=90_000,
+                        floor_space_m2=84.0,
+                        floor_info="18/20층",
+                        listing_url="https://new.land.naver.com/articles/art-expensive",
+                    ),
+                ),
+                fetched_at="2026-12-12T03:35:00+00:00",
+            ),
+        ]
+    )
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    click_payload: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "optihome.ui.map.st_folium",
+        lambda *_args, **_kwargs: dict(click_payload),
+    )
+
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=4,
+        updates=[ConstraintUpdate(commute_constraints=(work,), budget_max_deposit=40_000)],
+        live_listing_provider=provider,
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
+        at.button[0].click().run(timeout=15)
+
+        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        click_payload["last_object_clicked_count"] = 1
+        at.run(timeout=15)
+
+        # 1. FAILED: warning with error detail and retry button
+        next(b for b in at.button if b.label == "Check live listings").click().run(timeout=15)
+        assert not at.exception
+        assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.FAILED
+        assert any("Naver Land scrape timed out" in w.value for w in at.warning)
+
+        # 2. Retry -> UNAVAILABLE: clear notice and Refresh listings button
+        next(b for b in at.button if b.label == "Retry live listings").click().run(timeout=15)
+        assert not at.exception
+        assert (
+            at.session_state["wizard_state"].live_listings.status
+            is LiveListingsStatus.UNAVAILABLE
+        )
+        assert any("Naver Land" in info.value for info in at.info)
+
+        # 3. Refresh -> READY with 1 cached listing that does not match criteria (0 filtered matches)
+        next(b for b in at.button if b.label == "Refresh listings").click().run(timeout=15)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.live_listings.status is LiveListingsStatus.READY
+        assert state.live_listings.total_cached_count == 1
+        assert state.live_listings.listings == ()
+        assert any("1" in info.value and "criteria" in info.value.lower() for info in at.info)
+        assert provider.calls == [
+            (selected.location_id, False),
+            (selected.location_id, False),
+            (selected.location_id, True),
+        ]

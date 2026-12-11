@@ -228,12 +228,27 @@ def run() -> None:
                     inspection_action = render_candidate_inspection_card(
                         inspection,
                         neighborhood_assessment=state.neighborhood_assessment,
+                        live_listings=state.live_listings,
                     )
                     if inspection_action.close_clicked:
                         _select_candidate_and_rerun(runtime, state, None)
                     elif inspection_action.assess_neighborhood_clicked:
                         with st.spinner("Generating neighborhood assessment..."):
                             st.session_state["wizard_state"] = runtime.assess_neighborhood(state)
+                        st.rerun()
+                    elif inspection_action.fetch_live_listings_clicked:
+                        with st.spinner("Checking live listings..."):
+                            st.session_state["wizard_state"] = runtime.fetch_live_listings(
+                                state,
+                                force_refresh=False,
+                            )
+                        st.rerun()
+                    elif inspection_action.refresh_live_listings_clicked:
+                        with st.spinner("Refreshing live listings..."):
+                            st.session_state["wizard_state"] = runtime.fetch_live_listings(
+                                state,
+                                force_refresh=True,
+                            )
                         st.rerun()
         else:
             render_map()

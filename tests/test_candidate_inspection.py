@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
 from optihome.domain import (
     Budget,
@@ -10,6 +11,9 @@ from optihome.domain import (
     CommuteConstraint,
     Deal,
     HousingType,
+    LiveListing,
+    LiveListingsState,
+    LiveListingsStatus,
     NeighborhoodAssessment,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
@@ -255,3 +259,173 @@ def test_neighborhood_assessment_state_defaults_and_validates_ready_invariant() 
 
     with pytest.raises(ValueError, match="assessment"):
         NeighborhoodAssessmentState(status=NeighborhoodAssessmentStatus.READY, assessment=None)
+
+
+def _render_inspection_card_app(
+    live_listings: LiveListingsState | None = None,
+) -> AppTest:
+    def _app() -> None:
+        import streamlit as st
+
+        from optihome.domain import (
+            Budget,
+            Candidate,
+            Deal,
+            HousingType,
+            Precision,
+            SearchCriteria,
+            build_candidate_inspection,
+        )
+        from optihome.ui.inspection import render_candidate_inspection_card
+
+        cand = Candidate(
+            location_id=101,
+            housing_type=HousingType.APARTMENT,
+            deal=Deal.JEONSE,
+            precision=Precision.JIBUN,
+            transaction_count=7,
+            lat=37.501,
+            lon=127.036,
+            address="서울특별시 강남구 역삼동 123",
+            building_name="역삼테스트아파트",
+            latest_amount_manwon=42_000,
+            latest_monthly_rent_manwon=0,
+            latest_floor_space=59.8,
+            latest_contract_date="2026-10-15",
+        )
+        inspection = build_candidate_inspection(
+            cand,
+            criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            answered_topics=frozenset(),
+        )
+        st.session_state["action"] = render_candidate_inspection_card(
+            inspection,
+            live_listings=st.session_state["live_listings"],
+        )
+
+    at = AppTest.from_function(_app)
+    at.session_state["live_listings"] = live_listings
+    at.run(timeout=15)
+    return at
+
+
+def test_inspection_card_live_listings_idle_emits_fetch_action() -> None:
+    at = _render_inspection_card_app(LiveListingsState())
+    assert not at.exception
+
+    action = at.session_state["action"]
+    assert action.fetch_live_listings_clicked is False
+    assert action.refresh_live_listings_clicked is False
+
+    check_btn = next(b for b in at.button if b.label == "Check live listings")
+    check_btn.click().run(timeout=15)
+    assert not at.exception
+
+    clicked_action = at.session_state["action"]
+    assert clicked_action.fetch_live_listings_clicked is True
+    assert clicked_action.refresh_live_listings_clicked is False
+
+
+def test_inspection_card_live_listings_ready_renders_matches_timestamp_and_refresh() -> None:
+    jeonse_listing = LiveListing(
+        article_id="art-1",
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.JEONSE,
+        amount_manwon=42_000,
+        floor_space_m2=59.8,
+        floor_info="12/20층",
+        listing_url="https://new.land.naver.com/complexes/100?a=APT&articleNo=art-1",
+    )
+    wolse_listing = LiveListing(
+        article_id="art-2",
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.WOLSE,
+        amount_manwon=2_000,
+        monthly_rent_manwon=95,
+        floor_space_m2=84.2,
+        floor_info="5/20층",
+        listing_url="https://new.land.naver.com/complexes/100?a=APT&articleNo=art-2",
+    )
+    state = LiveListingsState(
+        status=LiveListingsStatus.READY,
+        listings=(jeonse_listing, wolse_listing),
+        total_cached_count=4,
+        fetched_at="2026-12-12T03:10:00+00:00",
+        cache_hit=True,
+    )
+
+    at = _render_inspection_card_app(state)
+    assert not at.exception
+
+    markdown_text = "\n".join(md.value for md in at.markdown)
+    assert "Jeonse (전세)" in markdown_text
+    assert "42,000만원" in markdown_text
+    assert "59.8 m²" in markdown_text
+    assert "12/20층" in markdown_text
+    assert "https://new.land.naver.com/complexes/100?a=APT&articleNo=art-1" in markdown_text
+    assert "Wolse (월세)" in markdown_text
+    assert "2,000만원 / 월 95만원" in markdown_text
+    assert "84.2 m²" in markdown_text
+    assert "5/20층" in markdown_text
+    assert "https://new.land.naver.com/complexes/100?a=APT&articleNo=art-2" in markdown_text
+    assert any("2026-12-12T03:10:00+00:00" in c.value for c in at.caption)
+
+    refresh_btn = next(b for b in at.button if b.label == "Refresh listings")
+    refresh_btn.click().run(timeout=15)
+    assert not at.exception
+    assert at.session_state["action"].refresh_live_listings_clicked is True
+    assert at.session_state["action"].fetch_live_listings_clicked is False
+
+
+def test_inspection_card_live_listings_ready_zero_matches_shows_cached_count_notice() -> None:
+    state = LiveListingsState(
+        status=LiveListingsStatus.READY,
+        listings=(),
+        total_cached_count=3,
+        fetched_at="2026-12-12T03:11:00+00:00",
+        cache_hit=True,
+    )
+
+    at = _render_inspection_card_app(state)
+    assert not at.exception
+    assert any("3" in info.value and "criteria" in info.value.lower() for info in at.info)
+    assert any("2026-12-12T03:11:00+00:00" in c.value for c in at.caption)
+    assert any(b.label == "Refresh listings" for b in at.button)
+
+
+def test_inspection_card_live_listings_unavailable_shows_notice_and_refresh() -> None:
+    state = LiveListingsState(
+        status=LiveListingsStatus.UNAVAILABLE,
+        fetched_at="2026-12-12T03:12:00+00:00",
+        cache_hit=False,
+    )
+
+    at = _render_inspection_card_app(state)
+    assert not at.exception
+    assert any("Naver Land" in info.value for info in at.info)
+    assert any("2026-12-12T03:12:00+00:00" in c.value for c in at.caption)
+
+    refresh_btn = next(b for b in at.button if b.label == "Refresh listings")
+    refresh_btn.click().run(timeout=15)
+    assert not at.exception
+    assert at.session_state["action"].refresh_live_listings_clicked is True
+    assert at.session_state["action"].fetch_live_listings_clicked is False
+
+
+def test_inspection_card_live_listings_failed_shows_warning_and_retry() -> None:
+    state = LiveListingsState(
+        status=LiveListingsStatus.FAILED,
+        error="Playwright timed out waiting for listings response",
+    )
+
+    at = _render_inspection_card_app(state)
+    assert not at.exception
+    assert any(
+        "Playwright timed out waiting for listings response" in w.value for w in at.warning
+    )
+
+    retry_btn = next(b for b in at.button if b.label == "Retry live listings")
+    retry_btn.click().run(timeout=15)
+    assert not at.exception
+    assert at.session_state["action"].fetch_live_listings_clicked is True
+    assert at.session_state["action"].refresh_live_listings_clicked is False
