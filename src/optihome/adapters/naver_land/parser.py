@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from optihome.adapters.naver_land.contract import (
+    SEARCH_RADIUS_M_BY_HOUSING,
     TRADE_CODE_TO_DEAL,
     build_article_url,
 )
@@ -365,7 +366,7 @@ def select_matching_complex(
     distance_limit = (
         max_distance_m
         if max_distance_m is not None
-        else (350.0 if candidate.housing_type is HousingType.APARTMENT else 200.0)
+        else SEARCH_RADIUS_M_BY_HOUSING.get(candidate.housing_type, 200.0)
     )
     cand_norm_name = _normalize_building_name(candidate.building_name)
     best_marker: NaverComplexMarker | None = None
@@ -379,7 +380,7 @@ def select_matching_complex(
         marker_norm_name = _normalize_building_name(marker.name)
         name_score = _name_match_score(cand_norm_name, marker_norm_name)
         addr_score = _address_match_score(candidate.address, marker)
-        proximity_match = dist_m <= (40.0 if not cand_norm_name else 25.0)
+        proximity_match = not cand_norm_name and dist_m <= 40.0
 
         if name_score == 0 and addr_score == 0 and not proximity_match:
             continue

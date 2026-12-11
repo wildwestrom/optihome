@@ -37,6 +37,12 @@ REAL_ESTATE_TYPES_BY_HOUSING: dict[HousingType, tuple[str, ...]] = {
     HousingType.OFFICETEL: ("A02",),
 }
 
+SEARCH_RADIUS_M_BY_HOUSING: dict[HousingType, float] = {
+    HousingType.APARTMENT: 350.0,
+    HousingType.VILLA: 200.0,
+    HousingType.OFFICETEL: 200.0,
+}
+
 FIN_COMPLEX_PAGE_SIZE = 30
 FIN_COMPLEX_SORT = "ARTICLE_COUNT_DESC"
 FIN_ARTICLE_PAGE_SIZE = 30
@@ -58,9 +64,13 @@ def build_bounding_box(lat: float, lon: float, *, radius_m: float) -> dict[str, 
     }
 
 
-def article_list_url_for_housing_type(housing_type: HousingType) -> str:
+def article_list_url_for_housing_type(
+    housing_type: HousingType,
+    *,
+    is_villa: bool = False,
+) -> str:
     """Return the ``fin.land`` article-list endpoint for ``housing_type``."""
-    if housing_type is HousingType.VILLA:
+    if is_villa or housing_type is HousingType.VILLA:
         return FRONT_API_VILLA_ARTICLE_LIST
     return FRONT_API_COMPLEX_ARTICLE_LIST
 

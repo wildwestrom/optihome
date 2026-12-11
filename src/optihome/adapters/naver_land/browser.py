@@ -155,7 +155,9 @@ class FinLandBrowserSession:
                     return self._page
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("Resetting stale Playwright page: %s", exc)
-                self.close()
+            self.close()
+        elif self._browser is not None or self._playwright is not None:
+            self.close()
 
         executable = self._explicit_executable or resolve_browser_executable()
         try:

@@ -11,8 +11,8 @@ from typing import Self
 from optihome.adapters.naver_land.browser import FinApiTransport, FinLandBrowserSession
 from optihome.adapters.naver_land.contract import (
     FRONT_API_BOUNDED_COMPLEXES,
-    FRONT_API_COMPLEX_ARTICLE_LIST,
-    FRONT_API_VILLA_ARTICLE_LIST,
+    SEARCH_RADIUS_M_BY_HOUSING,
+    article_list_url_for_housing_type,
     build_article_list_body,
     build_bounded_complexes_body,
 )
@@ -32,12 +32,6 @@ from optihome.domain import (
     LiveListingsStatus,
 )
 from optihome.ports import LiveListingError, LiveListingLookupResult
-
-_SEARCH_RADIUS_M: dict[HousingType, float] = {
-    HousingType.APARTMENT: 350.0,
-    HousingType.VILLA: 200.0,
-    HousingType.OFFICETEL: 200.0,
-}
 
 
 class NaverLandListingProvider:
@@ -78,6 +72,32 @@ class NaverLandListingProvider:
             force_refresh=force_refresh,
         ).result
 
+    def _unavailable_lookup(
+        self,
+        started: float,
+        *,
+        force_refresh: bool,
+    ) -> LiveListingLookupResult:
+        elapsed_ms = (self._clock() - started) * 1000.0
+        result = LiveListingFetchResult(
+            status=LiveListingsStatus.UNAVAILABLE,
+            listings=(),
+            fetched_at=None,
+            cache_hit=False,
+        )
+        return LiveListingLookupResult(
+            result=result,
+            diagnostics=LiveListingDiagnostics(
+                cache_hit=False,
+                outcome=LiveListingsStatus.UNAVAILABLE,
+                force_refresh=force_refresh,
+                total_fetched_count=0,
+                complex_id=None,
+                fetched_at=None,
+                duration_ms=elapsed_ms,
+            ),
+        )
+
     def fetch_listings_with_diagnostics(
         self,
         candidate: Candidate,
@@ -89,53 +109,17 @@ class NaverLandListingProvider:
         resolved_complex_id: str | None = None
 
         if candidate.housing_type is HousingType.DETACHED:
-            elapsed_ms = (self._clock() - started) * 1000.0
-            result = LiveListingFetchResult(
-                status=LiveListingsStatus.UNAVAILABLE,
-                listings=(),
-                fetched_at=None,
-                cache_hit=False,
-            )
-            return LiveListingLookupResult(
-                result=result,
-                diagnostics=LiveListingDiagnostics(
-                    cache_hit=False,
-                    outcome=LiveListingsStatus.UNAVAILABLE,
-                    force_refresh=force_refresh,
-                    total_fetched_count=0,
-                    complex_id=None,
-                    fetched_at=None,
-                    duration_ms=elapsed_ms,
-                ),
-            )
+            return self._unavailable_lookup(started, force_refresh=force_refresh)
 
         try:
             markers = self._discover_nearby_markers(candidate)
             matched = select_matching_complex(
                 candidate,
                 markers,
-                max_distance_m=_SEARCH_RADIUS_M[candidate.housing_type],
+                max_distance_m=SEARCH_RADIUS_M_BY_HOUSING[candidate.housing_type],
             )
             if matched is None:
-                elapsed_ms = (self._clock() - started) * 1000.0
-                result = LiveListingFetchResult(
-                    status=LiveListingsStatus.UNAVAILABLE,
-                    listings=(),
-                    fetched_at=None,
-                    cache_hit=False,
-                )
-                return LiveListingLookupResult(
-                    result=result,
-                    diagnostics=LiveListingDiagnostics(
-                        cache_hit=False,
-                        outcome=LiveListingsStatus.UNAVAILABLE,
-                        force_refresh=force_refresh,
-                        total_fetched_count=0,
-                        complex_id=None,
-                        fetched_at=None,
-                        duration_ms=elapsed_ms,
-                    ),
-                )
+                return self._unavailable_lookup(started, force_refresh=force_refresh)
 
             resolved_complex_id = matched.complex_id
             listings = self._fetch_complex_articles(candidate, matched)
@@ -179,7 +163,7 @@ class NaverLandListingProvider:
             ) from exc
 
     def _discover_nearby_markers(self, candidate: Candidate) -> list[NaverComplexMarker]:
-        radius_m = _SEARCH_RADIUS_M[candidate.housing_type]
+        radius_m = SEARCH_RADIUS_M_BY_HOUSING[candidate.housing_type]
         markers: list[NaverComplexMarker] = []
         seen_ids: set[str] = set()
         last_info: list[object] = []
@@ -226,10 +210,9 @@ class NaverLandListingProvider:
         candidate: Candidate,
         marker: NaverComplexMarker,
     ) -> tuple[LiveListing, ...]:
-        endpoint = (
-            FRONT_API_VILLA_ARTICLE_LIST
-            if marker.is_villa or candidate.housing_type is HousingType.VILLA
-            else FRONT_API_COMPLEX_ARTICLE_LIST
+        endpoint = article_list_url_for_housing_type(
+            candidate.housing_type,
+            is_villa=marker.is_villa,
         )
         listings: list[LiveListing] = []
         seen_ids: set[str] = set()

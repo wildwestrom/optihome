@@ -445,6 +445,17 @@ def test_select_matching_complex_matches_apartment_villa_and_returns_none_when_f
     )
     assert select_matching_complex(unmatched_candidate, parsed.markers) is None
 
+    # Nearby apartment with a completely different name & address must not false-match on proximity.
+    nearby_different_apt = _make_candidate(
+        location_id=4,
+        housing_type=HousingType.APARTMENT,
+        lat=37.49325,
+        lon=127.02685,
+        address="서울특별시 서초구 서초동 9999",
+        building_name="완전다른단지",
+    )
+    assert select_matching_complex(nearby_different_apt, parsed.markers) is None
+
 
 # ---------------------------------------------------------------------------
 # Slice 3: NaverLandListingProvider orchestration, lifecycle, and live smoke
