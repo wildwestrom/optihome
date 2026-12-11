@@ -521,11 +521,7 @@ class OptiHomeRuntime:
             user_text=user_text,
             duration_ms=duration_ms,
         )
-        if next_state.selected_candidate_key is not None and (
-            next_state.live_listings.status is LiveListingsStatus.IDLE
-        ):
-            next_state = self._sync_cached_live_listings(next_state)
-        return next_state
+        return self._sync_cached_live_listings(next_state)
 
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
         """Process one user reply within the current wizard session."""
@@ -602,9 +598,7 @@ class OptiHomeRuntime:
                 handled=True,
                 duration_ms=relax_duration,
             )
-        if polled is not state and polled.selected_candidate_key is not None and (
-            polled.live_listings.status is LiveListingsStatus.IDLE
-        ):
+        if polled is not state:
             polled = self._sync_cached_live_listings(polled)
         return polled
 
@@ -615,6 +609,10 @@ class OptiHomeRuntime:
         candidate: Candidate | None = None,
     ) -> WizardState:
         """Populate ``state.live_listings`` from cache without scraping, filtered to ``state.criteria``."""
+        if state.selected_candidate_key is None or (
+            state.live_listings.status is not LiveListingsStatus.IDLE
+        ):
+            return state
         target = candidate if candidate is not None else WizardController.selected_candidate(state)
         if target is None:
             return state
