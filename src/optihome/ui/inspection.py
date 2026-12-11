@@ -98,6 +98,18 @@ def _format_live_listing_line(listing: LiveListing) -> str:
     return "- " + " · ".join(parts)
 
 
+def _render_live_listings_refresh_footer(
+    live_listings: LiveListingsState,
+    suffix: str,
+    *,
+    button_label: str = "Refresh listings",
+) -> tuple[bool, bool]:
+    if live_listings.fetched_at:
+        st.caption(f"Last updated: {live_listings.fetched_at}")
+    refresh_clicked = st.button(button_label, key=f"refresh_live_listings_{suffix}")
+    return False, refresh_clicked
+
+
 def _render_live_listings_section(
     inspection: CandidateInspection,
     live_listings: LiveListingsState,
@@ -118,24 +130,20 @@ def _render_live_listings_section(
             )
         else:
             st.info("No active live listings currently found for this building.")
-
-        if live_listings.fetched_at:
-            st.caption(f"Last updated: {live_listings.fetched_at}")
-        refresh_clicked = st.button("Refresh listings", key=f"refresh_live_listings_{suffix}")
-        return False, refresh_clicked
+        return _render_live_listings_refresh_footer(live_listings, suffix)
 
     if status is LiveListingsStatus.UNAVAILABLE:
         st.info("No Naver Land listings were matched for this building and housing type.")
-        if live_listings.fetched_at:
-            st.caption(f"Last updated: {live_listings.fetched_at}")
-        refresh_clicked = st.button("Refresh listings", key=f"refresh_live_listings_{suffix}")
-        return False, refresh_clicked
+        return _render_live_listings_refresh_footer(live_listings, suffix)
 
     if status is LiveListingsStatus.FAILED:
         detail = live_listings.error or "Unknown error."
         st.warning(f"Live listings unavailable: {detail}")
-        retry_clicked = st.button("Retry live listings", key=f"fetch_live_listings_{suffix}")
-        return retry_clicked, False
+        return _render_live_listings_refresh_footer(
+            live_listings,
+            suffix,
+            button_label="Retry live listings",
+        )
 
     fetch_clicked = st.button("Check live listings", key=f"fetch_live_listings_{suffix}")
     return fetch_clicked, False

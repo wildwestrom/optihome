@@ -236,18 +236,20 @@ def run() -> None:
                         with st.spinner("Generating neighborhood assessment..."):
                             st.session_state["wizard_state"] = runtime.assess_neighborhood(state)
                         st.rerun()
-                    elif inspection_action.fetch_live_listings_clicked:
-                        with st.spinner("Checking live listings..."):
+                    elif (
+                        inspection_action.fetch_live_listings_clicked
+                        or inspection_action.refresh_live_listings_clicked
+                    ):
+                        force_refresh = inspection_action.refresh_live_listings_clicked
+                        spinner_text = (
+                            "Refreshing live listings..."
+                            if force_refresh
+                            else "Checking live listings..."
+                        )
+                        with st.spinner(spinner_text):
                             st.session_state["wizard_state"] = runtime.fetch_live_listings(
                                 state,
-                                force_refresh=False,
-                            )
-                        st.rerun()
-                    elif inspection_action.refresh_live_listings_clicked:
-                        with st.spinner("Refreshing live listings..."):
-                            st.session_state["wizard_state"] = runtime.fetch_live_listings(
-                                state,
-                                force_refresh=True,
+                                force_refresh=force_refresh,
                             )
                         st.rerun()
         else:

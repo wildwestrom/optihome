@@ -427,5 +427,5 @@ def test_inspection_card_live_listings_failed_shows_warning_and_retry() -> None:
     retry_btn = next(b for b in at.button if b.label == "Retry live listings")
     retry_btn.click().run(timeout=15)
     assert not at.exception
-    assert at.session_state["action"].fetch_live_listings_clicked is True
-    assert at.session_state["action"].refresh_live_listings_clicked is False
+    assert at.session_state["action"].refresh_live_listings_clicked is True
+    assert at.session_state["action"].fetch_live_listings_clicked is False

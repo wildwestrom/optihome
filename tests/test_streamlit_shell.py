@@ -1228,6 +1228,6 @@ def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_match
         assert any("1" in info.value and "criteria" in info.value.lower() for info in at.info)
         assert provider.calls == [
             (selected.location_id, False),
-            (selected.location_id, False),
+            (selected.location_id, True),
             (selected.location_id, True),
         ]
