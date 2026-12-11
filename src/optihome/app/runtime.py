@@ -14,6 +14,7 @@ from optihome.adapters import (
     DEFAULT_CACHE_PATH,
     CachedGeocoder,
     CachedIsochroneProvider,
+    CachedLiveListingProvider,
     CachedNeighborhoodAssessor,
     FallbackGeocoder,
     GeminiLLMClient,
@@ -21,11 +22,16 @@ from optihome.adapters import (
     HousingDBRepository,
     JevClassifier,
     NaverGeocoder,
+    NaverLandListingProvider,
     SqliteApiCache,
     TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
 )
-from optihome.app._diagnostics import call_assessor, elapsed_ms
+from optihome.app._diagnostics import (
+    call_assessor,
+    call_live_listing_provider,
+    elapsed_ms,
+)
 from optihome.app.relaxation import BackgroundRelaxationRunner
 from optihome.app.run_logger import RunLogger, RunLogSink
 from optihome.app.search import SearchService
@@ -38,13 +44,19 @@ from optihome.domain import (
     CandidateSelectionSource,
     ClassifierCallDiagnostics,
     ErrorDiagnostics,
+    LiveListingDiagnostics,
+    LiveListingFetchResult,
+    LiveListingsState,
+    LiveListingsStatus,
     LLMCallDiagnostics,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
     RelaxationStatus,
     RunContext,
+    SearchCriteria,
     TurnDiagnostics,
     candidate_key,
+    filter_live_listings,
 )
 from optihome.ports import (
     ClassificationError,
@@ -54,6 +66,8 @@ from optihome.ports import (
     HousingRepository,
     IsochroneError,
     IsochroneProvider,
+    LiveListingError,
+    LiveListingProvider,
     LLMClient,
     LLMError,
     NeighborhoodAssessmentError,
@@ -96,6 +110,29 @@ def _bind_shared_cache(
     return wrap(adapter, shared_cache)
 
 
+def _live_listings_state_from_fetch(
+    fetch: LiveListingFetchResult,
+    *,
+    criteria: SearchCriteria,
+) -> LiveListingsState:
+    if fetch.status is LiveListingsStatus.UNAVAILABLE:
+        return LiveListingsState(
+            status=LiveListingsStatus.UNAVAILABLE,
+            listings=(),
+            total_cached_count=0,
+            fetched_at=fetch.fetched_at,
+            cache_hit=fetch.cache_hit,
+        )
+    filtered = filter_live_listings(fetch.listings, criteria=criteria)
+    return LiveListingsState(
+        status=LiveListingsStatus.READY,
+        listings=filtered,
+        total_cached_count=len(fetch.listings),
+        fetched_at=fetch.fetched_at,
+        cache_hit=fetch.cache_hit,
+    )
+
+
 class OptiHomeRuntime:
     """Deep runtime composition module for OptiHome search, wizard, and neighborhood evaluation.
 
@@ -117,6 +154,7 @@ class OptiHomeRuntime:
         llm: LLMClient | None = None,
         classifier: Classifier | None = None,
         neighborhood_assessor: NeighborhoodAssessor | None = None,
+        live_listing_provider: LiveListingProvider | None = None,
         max_relaxation_workers: int = 2,
         max_relaxation_steps: int = 2,
         log_dir: str | Path | None = None,
@@ -183,6 +221,18 @@ class OptiHomeRuntime:
             raw_assessor,
             cached_type=CachedNeighborhoodAssessor,
             wrap=lambda inner, cache: CachedNeighborhoodAssessor(inner=inner, cache=cache),
+            shared_cache=self._api_cache,
+        )
+
+        raw_live_listings: LiveListingProvider = (
+            live_listing_provider
+            if live_listing_provider is not None
+            else NaverLandListingProvider()
+        )
+        self._live_listing_provider: LiveListingProvider = _bind_shared_cache(
+            raw_live_listings,
+            cached_type=CachedLiveListingProvider,
+            wrap=lambda inner, cache: CachedLiveListingProvider(inner=inner, cache=cache),
             shared_cache=self._api_cache,
         )
 
@@ -258,6 +308,11 @@ class OptiHomeRuntime:
     def neighborhood_assessor(self) -> NeighborhoodAssessor:
         """Return the wired (cached) qualitative neighborhood assessor."""
         return self._neighborhood_assessor
+
+    @property
+    def live_listing_provider(self) -> LiveListingProvider:
+        """Return the wired (cached) live listing provider."""
+        return self._live_listing_provider
 
     @property
     def run_logger(self) -> RunLogger:
@@ -466,6 +521,10 @@ class OptiHomeRuntime:
             user_text=user_text,
             duration_ms=duration_ms,
         )
+        if next_state.selected_candidate_key is not None and (
+            next_state.live_listings.status is LiveListingsStatus.IDLE
+        ):
+            next_state = self._sync_cached_live_listings(next_state)
         return next_state
 
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
@@ -543,7 +602,29 @@ class OptiHomeRuntime:
                 handled=True,
                 duration_ms=relax_duration,
             )
+        if polled is not state and polled.selected_candidate_key is not None and (
+            polled.live_listings.status is LiveListingsStatus.IDLE
+        ):
+            polled = self._sync_cached_live_listings(polled)
         return polled
+
+    def _sync_cached_live_listings(
+        self,
+        state: WizardState,
+        *,
+        candidate: Candidate | None = None,
+    ) -> WizardState:
+        """Populate ``state.live_listings`` from cache without scraping, filtered to ``state.criteria``."""
+        target = candidate if candidate is not None else WizardController.selected_candidate(state)
+        if target is None:
+            return state
+        cached = self._live_listing_provider.get_cached_listings(target)
+        if cached is None:
+            return state
+        return replace(
+            state,
+            live_listings=_live_listings_state_from_fetch(cached, criteria=state.criteria),
+        )
 
     def select_candidate(
         self,
@@ -571,6 +652,7 @@ class OptiHomeRuntime:
             )
             if match is not None:
                 rank, candidate = match
+                next_state = self._sync_cached_live_listings(next_state, candidate=candidate)
                 self._run_logger.log(
                     run_id=state.run_id,
                     step=state.step_number,
@@ -729,10 +811,163 @@ class OptiHomeRuntime:
             error_diagnostics=None,
         )
 
+    def _failed_live_listings_diagnostics(
+        self,
+        *,
+        candidate: Candidate,
+        run_context: RunContext,
+        error: ErrorDiagnostics,
+        duration_ms: float,
+        force_refresh: bool,
+        base: LiveListingDiagnostics | None = None,
+    ) -> LiveListingDiagnostics:
+        cand_key = candidate_key(candidate)
+        if base is not None:
+            return replace(
+                base,
+                outcome=LiveListingsStatus.FAILED,
+                force_refresh=force_refresh,
+                duration_ms=duration_ms,
+                error=error,
+                run_id=run_context.run_id,
+                step_number=run_context.step_number,
+                candidate_key=cand_key,
+            )
+        return LiveListingDiagnostics(
+            cache_hit=False,
+            outcome=LiveListingsStatus.FAILED,
+            force_refresh=force_refresh,
+            total_fetched_count=0,
+            matched_count=None,
+            duration_ms=duration_ms,
+            error=error,
+            run_id=run_context.run_id,
+            step_number=run_context.step_number,
+            candidate_key=cand_key,
+        )
+
+    def _record_failed_live_listings(
+        self,
+        *,
+        exc: BaseException,
+        candidate: Candidate | None,
+        run_context: RunContext,
+        duration_ms: float,
+        force_refresh: bool,
+        handled: bool,
+        base: LiveListingDiagnostics | None = None,
+    ) -> tuple[ErrorDiagnostics, LiveListingDiagnostics | None]:
+        error_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
+        live_diag: LiveListingDiagnostics | None = None
+        if candidate is not None:
+            live_diag = self._failed_live_listings_diagnostics(
+                candidate=candidate,
+                run_context=run_context,
+                error=error_diag,
+                duration_ms=duration_ms,
+                force_refresh=force_refresh,
+                base=base,
+            )
+            self._run_logger.log_diagnostic(
+                run_id=run_context.run_id,
+                step=run_context.step_number,
+                event="live_listings",
+                diagnostics=live_diag,
+            )
+        self._run_logger.log_error(
+            run_id=run_context.run_id,
+            step=run_context.step_number,
+            error=error_diag,
+            operation="fetch_live_listings",
+            handled=handled,
+            duration_ms=duration_ms,
+        )
+        return error_diag, live_diag
+
+    def fetch_live_listings(
+        self,
+        state: WizardState,
+        *,
+        force_refresh: bool = False,
+    ) -> WizardState:
+        """Fetch and filter active live listings for the currently selected candidate."""
+        self._ensure_run_started(state)
+        start = self._clock()
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+        candidate: Candidate | None = None
+        try:
+            candidate = WizardController.selected_candidate(state)
+            if candidate is None:
+                raise ValueError("No candidate is currently selected for live listings.")
+            res = call_live_listing_provider(
+                self._live_listing_provider,
+                candidate,
+                force_refresh=force_refresh,
+                run_context=run_context,
+                clock=self._clock,
+            )
+        except LiveListingError as exc:
+            error_diag, live_diag = self._record_failed_live_listings(
+                exc=exc,
+                candidate=candidate,
+                run_context=run_context,
+                duration_ms=self._elapsed_ms(start),
+                force_refresh=force_refresh,
+                handled=True,
+                base=exc.diagnostics,
+            )
+            return replace(
+                state,
+                live_listings=LiveListingsState(
+                    status=LiveListingsStatus.FAILED,
+                    error=str(exc).strip() or type(exc).__name__,
+                ),
+                live_listings_diagnostics=live_diag,
+                error_diagnostics=error_diag,
+            )
+        except Exception as exc:
+            self._record_failed_live_listings(
+                exc=exc,
+                candidate=candidate,
+                run_context=run_context,
+                duration_ms=self._elapsed_ms(start),
+                force_refresh=force_refresh,
+                handled=False,
+            )
+            raise
+
+        next_live_listings = _live_listings_state_from_fetch(
+            res.result,
+            criteria=state.criteria,
+        )
+        enriched_diag = replace(
+            res.diagnostics,
+            matched_count=len(next_live_listings.listings),
+        )
+        self._run_logger.log_diagnostic(
+            run_id=run_context.run_id,
+            step=run_context.step_number,
+            event="live_listings",
+            diagnostics=enriched_diag,
+        )
+        return replace(
+            state,
+            live_listings=next_live_listings,
+            live_listings_diagnostics=enriched_diag,
+            error_diagnostics=None,
+        )
+
     def shutdown(self, *, wait: bool = True) -> None:
-        """Cancel active relaxation jobs, close the worker pool, and close the run logger."""
-        self._relaxation_runner.shutdown(wait=wait)
-        self._run_logger.close()
+        """Cancel active relaxation jobs, close browser/scraper resources, and close the run logger."""
+        try:
+            self._relaxation_runner.shutdown(wait=wait)
+        finally:
+            try:
+                close_provider = getattr(self._live_listing_provider, "close", None)
+                if callable(close_provider):
+                    close_provider()
+            finally:
+                self._run_logger.close()
 
     def __enter__(self) -> Self:
         return self

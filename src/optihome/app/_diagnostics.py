@@ -20,6 +20,7 @@ from optihome.domain import (
     ErrorDiagnostics,
     GeoPoint,
     IsochroneDiagnostics,
+    LiveListingDiagnostics,
     LLMCallDiagnostics,
     NeighborhoodAssessment,
     NeighborhoodAssessmentStatus,
@@ -43,6 +44,7 @@ from optihome.ports import (
     DiagnosticGeocoder,
     DiagnosticHousingRepository,
     DiagnosticIsochroneProvider,
+    DiagnosticLiveListingProvider,
     DiagnosticLLMClient,
     DiagnosticNeighborhoodAssessor,
     GeocodeLookupResult,
@@ -51,6 +53,8 @@ from optihome.ports import (
     HousingRepository,
     IsochroneLookupResult,
     IsochroneProvider,
+    LiveListingLookupResult,
+    LiveListingProvider,
     LLMCallResult,
     LLMClient,
     LLMError,
@@ -704,6 +708,57 @@ def call_assessor(
                 else NeighborhoodAssessmentStatus.UNAVAILABLE
             ),
             model=_adapter_model_name(assessor),
+            duration_ms=elapsed_ms(start, clock),
+            run_id=run_context.run_id if run_context is not None else None,
+            step_number=run_context.step_number if run_context is not None else None,
+            candidate_key=cand_key,
+        ),
+    )
+
+
+def call_live_listing_provider(
+    provider: LiveListingProvider,
+    candidate: Candidate,
+    *,
+    force_refresh: bool = False,
+    run_context: RunContext | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+) -> LiveListingLookupResult:
+    """Fetch live listings via the diagnostic provider seam if supported."""
+    cand_key = candidate_key(candidate)
+    if isinstance(provider, DiagnosticLiveListingProvider):
+        res = provider.fetch_listings_with_diagnostics(
+            candidate,
+            force_refresh=force_refresh,
+        )
+        diag = res.diagnostics
+        return LiveListingLookupResult(
+            result=res.result,
+            diagnostics=replace(
+                diag,
+                run_id=run_context.run_id if run_context is not None else diag.run_id,
+                step_number=(
+                    run_context.step_number if run_context is not None else diag.step_number
+                ),
+                candidate_key=cand_key,
+            ),
+        )
+
+    start = clock()
+    fetch_res = provider.fetch_listings(candidate, force_refresh=force_refresh)
+    complex_id = next(
+        (item.complex_id for item in fetch_res.listings if item.complex_id),
+        None,
+    )
+    return LiveListingLookupResult(
+        result=fetch_res,
+        diagnostics=LiveListingDiagnostics(
+            cache_hit=fetch_res.cache_hit,
+            outcome=fetch_res.status,
+            force_refresh=force_refresh,
+            total_fetched_count=len(fetch_res.listings),
+            complex_id=complex_id,
+            fetched_at=fetch_res.fetched_at,
             duration_ms=elapsed_ms(start, clock),
             run_id=run_context.run_id if run_context is not None else None,
             step_number=run_context.step_number if run_context is not None else None,

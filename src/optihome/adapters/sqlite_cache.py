@@ -727,3 +727,9 @@ class CachedLiveListingProvider(_CachedAdapter):
             candidate,
             force_refresh=force_refresh,
         ).result
+
+    def close(self) -> None:
+        """Close the wrapped ``LiveListingProvider`` if it owns closeable resources."""
+        close_fn = getattr(self._inner, "close", None)
+        if callable(close_fn):
+            close_fn()

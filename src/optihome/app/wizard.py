@@ -25,6 +25,8 @@ from optihome.domain import (
     ClassifierCallDiagnostics,
     ConstraintUpdate,
     ErrorDiagnostics,
+    LiveListingDiagnostics,
+    LiveListingsState,
     LLMCallDiagnostics,
     NeighborhoodAssessmentState,
     QuestionTopic,
@@ -83,11 +85,24 @@ class WizardState:
     neighborhood_assessment: NeighborhoodAssessmentState = field(
         default_factory=NeighborhoodAssessmentState
     )
+    live_listings: LiveListingsState = field(default_factory=LiveListingsState)
     turn_diagnostics: TurnDiagnostics | None = None
     error_diagnostics: ErrorDiagnostics | None = None
     relaxation_error_diagnostics: ErrorDiagnostics | None = None
     relaxation_diagnostics: RelaxationDiagnostics | None = None
     assessment_diagnostics: AssessmentDiagnostics | None = None
+    live_listings_diagnostics: LiveListingDiagnostics | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ReconciledInspection:
+    selected_candidate_key: CandidateKey | None = None
+    neighborhood_assessment: NeighborhoodAssessmentState = field(
+        default_factory=NeighborhoodAssessmentState
+    )
+    assessment_diagnostics: AssessmentDiagnostics | None = None
+    live_listings: LiveListingsState = field(default_factory=LiveListingsState)
+    live_listings_diagnostics: LiveListingDiagnostics | None = None
 
 
 def _reconcile_inspection_state(
@@ -95,18 +110,20 @@ def _reconcile_inspection_state(
     *,
     next_criteria: SearchCriteria,
     next_result: SearchResult | None,
-) -> tuple[CandidateKey | None, NeighborhoodAssessmentState, AssessmentDiagnostics | None]:
-    """Keep selected candidate and neighborhood assessment consistent after criteria/result updates."""
+) -> _ReconciledInspection:
+    """Keep selected candidate, assessment, and live listings consistent after criteria/result updates."""
     if state.selected_candidate_key is None or next_result is None:
-        return None, NeighborhoodAssessmentState(), None
+        return _ReconciledInspection()
     if find_candidate_by_key(next_result.candidates, state.selected_candidate_key) is None:
-        return None, NeighborhoodAssessmentState(), None
+        return _ReconciledInspection()
     if next_criteria != state.criteria:
-        return state.selected_candidate_key, NeighborhoodAssessmentState(), None
-    return (
-        state.selected_candidate_key,
-        state.neighborhood_assessment,
-        state.assessment_diagnostics,
+        return _ReconciledInspection(selected_candidate_key=state.selected_candidate_key)
+    return _ReconciledInspection(
+        selected_candidate_key=state.selected_candidate_key,
+        neighborhood_assessment=state.neighborhood_assessment,
+        assessment_diagnostics=state.assessment_diagnostics,
+        live_listings=state.live_listings,
+        live_listings_diagnostics=state.live_listings_diagnostics,
     )
 
 
@@ -171,6 +188,9 @@ class WizardController:
         clear_failed_err = (
             state.assessment_diagnostics is not None
             and state.assessment_diagnostics.error is not None
+        ) or (
+            state.live_listings_diagnostics is not None
+            and state.live_listings_diagnostics.error is not None
         )
         next_error_diag = None if clear_failed_err else state.error_diagnostics
 
@@ -179,6 +199,8 @@ class WizardController:
                 state.selected_candidate_key is None
                 and state.neighborhood_assessment == NeighborhoodAssessmentState()
                 and state.assessment_diagnostics is None
+                and state.live_listings == LiveListingsState()
+                and state.live_listings_diagnostics is None
                 and not clear_failed_err
             ):
                 return state
@@ -187,6 +209,8 @@ class WizardController:
                 selected_candidate_key=None,
                 neighborhood_assessment=NeighborhoodAssessmentState(),
                 assessment_diagnostics=None,
+                live_listings=LiveListingsState(),
+                live_listings_diagnostics=None,
                 error_diagnostics=next_error_diag,
             )
 
@@ -204,6 +228,8 @@ class WizardController:
             selected_candidate_key=selected_key,
             neighborhood_assessment=NeighborhoodAssessmentState(),
             assessment_diagnostics=None,
+            live_listings=LiveListingsState(),
+            live_listings_diagnostics=None,
             error_diagnostics=next_error_diag,
         )
 
@@ -286,7 +312,7 @@ class WizardController:
         else:
             next_criteria = state.criteria
             next_result = state.last_result
-        next_selected_key, next_assessment, next_assess_diag = _reconcile_inspection_state(
+        reconciled = _reconcile_inspection_state(
             state,
             next_criteria=next_criteria,
             next_result=next_result,
@@ -354,9 +380,11 @@ class WizardController:
                 search_diagnostics=attempt.result.diagnostics,
                 duration_ms=attempt.duration_ms,
             ),
-            selected_candidate_key=next_selected_key,
-            neighborhood_assessment=next_assessment,
-            assessment_diagnostics=next_assess_diag,
+            selected_candidate_key=reconciled.selected_candidate_key,
+            neighborhood_assessment=reconciled.neighborhood_assessment,
+            assessment_diagnostics=reconciled.assessment_diagnostics,
+            live_listings=reconciled.live_listings,
+            live_listings_diagnostics=reconciled.live_listings_diagnostics,
         )
 
     def handle_reply(self, state: WizardState, user_text: str) -> WizardState:
@@ -453,7 +481,7 @@ class WizardController:
                 if preserved_criteria.has_required_commute
                 else QuestionTopic.COMMUTE
             )
-            next_selected_key, next_assessment, next_assess_diag = _reconcile_inspection_state(
+            reconciled = _reconcile_inspection_state(
                 state,
                 next_criteria=preserved_criteria,
                 next_result=state.last_result,
@@ -470,15 +498,17 @@ class WizardController:
                 last_user_text=cleaned,
                 error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
                 locked_relaxations=state.locked_relaxations,
-                selected_candidate_key=next_selected_key,
-                neighborhood_assessment=next_assessment,
+                selected_candidate_key=reconciled.selected_candidate_key,
+                neighborhood_assessment=reconciled.neighborhood_assessment,
+                live_listings=reconciled.live_listings,
                 turn_diagnostics=TurnDiagnostics(
                     run_id=state.run_id,
                     step_number=state.step_number,
                     llm_calls=(parse_res.diagnostics,),
                 ),
                 error_diagnostics=err_diag,
-                assessment_diagnostics=next_assess_diag,
+                assessment_diagnostics=reconciled.assessment_diagnostics,
+                live_listings_diagnostics=reconciled.live_listings_diagnostics,
             )
 
         return self._finalize_search_turn(
@@ -640,6 +670,11 @@ class WizardController:
             run_context=run_context,
         )
 
+        reconciled = _reconcile_inspection_state(
+            state,
+            next_criteria=new_criteria,
+            next_result=result,
+        )
         return WizardState(
             criteria=new_criteria,
             answered_topics=answered,
@@ -656,6 +691,9 @@ class WizardController:
             relaxation_job_id=relax_job_id,
             pending_relaxation=None,
             relaxation_error=None,
+            selected_candidate_key=reconciled.selected_candidate_key,
+            neighborhood_assessment=reconciled.neighborhood_assessment,
+            live_listings=reconciled.live_listings,
             turn_diagnostics=TurnDiagnostics(
                 run_id=run_context.run_id,
                 step_number=run_context.step_number,
@@ -663,4 +701,6 @@ class WizardController:
                 classifier_calls=tuple(classifier_calls),
                 search_diagnostics=result.diagnostics,
             ),
+            assessment_diagnostics=reconciled.assessment_diagnostics,
+            live_listings_diagnostics=reconciled.live_listings_diagnostics,
         )
