@@ -2,6 +2,17 @@
 
 Conversational housing search assistant.
 
+## Observations
+
+The basic functionality is in but we need more:
+
+**High priority:**
+We need real-time listings from something like Naver 부동산 otherwise we risk just showing extremely cheap outliers for housing when probably none exists. We can still narrow down using past listings. I'm imagining using a continuous space of median housing cost for the quality (floor space, type, neighborhood).
+
+Lower priority:
+
+We can also get data from blogs to figure out what people look for when determining a location for housing and if there are particular quirks of certain apartment complexes people should know about. This is probably going to be very complicated, requiring lots of scraping and maybe even a vector database.
+
 ## Domain Spec Reading Order
 
 The core domain model lives in `spec/` (Lean 4, no Mathlib). Read the spec files in order — each builds on the ones above it:
