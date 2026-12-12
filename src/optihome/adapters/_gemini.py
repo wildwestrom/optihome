@@ -15,7 +15,9 @@ from optihome.adapters._llm_backend import (
     GenerativeBackendFailureKind,
     GenerativeJsonResponse,
     GenerativeTextResponse,
+    SdkCallOutput,
     _BaseGenerativeBackend,
+    as_optional_int,
 )
 
 DEFAULT_GEMINI_MODEL: str = "gemini-4-hydrogen"
@@ -115,7 +117,7 @@ class GeminiClient(_BaseGenerativeBackend):
         contents: str,
         temperature: float,
         response_schema: type[BaseModel] | None,
-    ) -> str:
+    ) -> SdkCallOutput:
         if response_schema is not None:
             config = genai_types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -134,4 +136,11 @@ class GeminiClient(_BaseGenerativeBackend):
             config=config,
         )
         raw_value = getattr(response, "text", None)
-        return raw_value if isinstance(raw_value, str) else ""
+        usage = getattr(response, "usage_metadata", None)
+        input_tokens = as_optional_int(getattr(usage, "prompt_token_count", None))
+        output_tokens = as_optional_int(getattr(usage, "candidates_token_count", None))
+        return SdkCallOutput(
+            raw_text=raw_value if isinstance(raw_value, str) else "",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )

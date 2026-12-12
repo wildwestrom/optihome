@@ -238,11 +238,13 @@ class LLMCallDiagnostics:
     provider: str | None = None
     attempted_models: tuple[str, ...] = ()
     fallback_reason: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ClassificationChoiceDiagnostics:
-    """Per-question decision, confidence, and label probability distribution from Jev."""
+    """Per-question decision, confidence, and label probability distribution from a classifier."""
 
     question: str
     choice: str
@@ -260,6 +262,8 @@ class ClassifierCallDiagnostics:
     choices: dict[str, ClassificationChoiceDiagnostics]
     duration_ms: float = 0.0
     error: ErrorDiagnostics | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

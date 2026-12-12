@@ -12,7 +12,9 @@ from pydantic import BaseModel
 from optihome.adapters._llm_backend import (
     GenerativeBackendError,
     GenerativeBackendFailureKind,
+    SdkCallOutput,
     _BaseGenerativeBackend,
+    as_optional_int,
 )
 
 DEFAULT_ANTHROPIC_MODEL: str = "claude-haiku-5-5"
@@ -126,7 +128,7 @@ class AnthropicClient(_BaseGenerativeBackend):
         contents: str,
         temperature: float,
         response_schema: type[BaseModel] | None,
-    ) -> str:
+    ) -> SdkCallOutput:
         del temperature  # Anthropic SDK 2.x Messages.create omits temperature
         kwargs: dict[str, Any] = {
             "model": self._model,
@@ -142,4 +144,11 @@ class AnthropicClient(_BaseGenerativeBackend):
                 }
             }
         response = client.messages.create(**kwargs)
-        return _extract_response_text(response)
+        usage = getattr(response, "usage", None)
+        input_tokens = as_optional_int(getattr(usage, "input_tokens", None))
+        output_tokens = as_optional_int(getattr(usage, "output_tokens", None))
+        return SdkCallOutput(
+            raw_text=_extract_response_text(response),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )

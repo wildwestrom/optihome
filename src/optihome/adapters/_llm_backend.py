@@ -59,6 +59,22 @@ class GenerativeBackendError(RuntimeError):
         self.fallback_reason = fallback_reason
 
 
+def as_optional_int(value: Any) -> int | None:
+    """Coerce a non-bool integer value to ``int``, or return ``None``."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class SdkCallOutput:
+    """Raw text plus optional API-reported token usage from a provider SDK call."""
+
+    raw_text: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class GenerativeJsonResponse(Generic[_SchemaT]):
     """Validated structured JSON response paired with raw text, provider, model, and latency."""
@@ -71,6 +87,8 @@ class GenerativeJsonResponse(Generic[_SchemaT]):
     provider: str | None = None
     attempted_models: tuple[str, ...] = ()
     fallback_reason: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +103,8 @@ class GenerativeTextResponse:
     provider: str | None = None
     attempted_models: tuple[str, ...] = ()
     fallback_reason: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @runtime_checkable
@@ -183,7 +203,7 @@ class _BaseGenerativeBackend(ABC):
         contents: str,
         temperature: float,
         response_schema: type[BaseModel] | None,
-    ) -> str: ...
+    ) -> str | SdkCallOutput: ...
 
     def _raise_error(
         self,
@@ -232,14 +252,14 @@ class _BaseGenerativeBackend(ABC):
         operation: str,
         temperature: float,
         response_schema: type[BaseModel] | None = None,
-    ) -> tuple[str, float, Any]:
+    ) -> tuple[SdkCallOutput, float, Any]:
         start = self._clock()
         serialized_payload = serialize_domain(payload)
         contents = canonical_json(serialized_payload)
 
         try:
             client = self._get_client(operation=operation, prompt_payload=serialized_payload)
-            raw_text = self._call_sdk(
+            sdk_result = self._call_sdk(
                 client,
                 system_instruction=system_instruction,
                 contents=contents,
@@ -263,17 +283,22 @@ class _BaseGenerativeBackend(ABC):
                 cause=exc,
             )
 
+        output = (
+            sdk_result
+            if isinstance(sdk_result, SdkCallOutput)
+            else SdkCallOutput(raw_text=sdk_result)
+        )
         duration_ms = self._elapsed_ms(start)
-        if not raw_text.strip():
+        if not output.raw_text.strip():
             self._raise_error(
                 f"{self._display_name}가 빈 {operation} 응답을 반환했습니다.",
                 operation=operation,
                 duration_ms=duration_ms,
-                raw_text=raw_text,
+                raw_text=output.raw_text,
                 prompt_payload=serialized_payload,
                 failure_kind=GenerativeBackendFailureKind.RESPONSE,
             )
-        return raw_text, duration_ms, serialized_payload
+        return output, duration_ms, serialized_payload
 
     def generate_json(
         self,
@@ -285,7 +310,7 @@ class _BaseGenerativeBackend(ABC):
         temperature: float = 0.0,
     ) -> GenerativeJsonResponse[_SchemaT]:
         """Generate structured JSON, capture raw text before validation, and parse ``schema``."""
-        raw_text, duration_ms, serialized_payload = self._invoke(
+        output, duration_ms, serialized_payload = self._invoke(
             system_instruction=system_instruction,
             payload=payload,
             operation=operation,
@@ -293,25 +318,27 @@ class _BaseGenerativeBackend(ABC):
             response_schema=schema,
         )
         try:
-            parsed = schema.model_validate_json(raw_text)
+            parsed = schema.model_validate_json(output.raw_text)
         except ValidationError as exc:
             self._raise_error(
                 f"{self._display_name}가 올바르지 않은 {operation} JSON을 반환했습니다: {exc}",
                 operation=operation,
                 duration_ms=duration_ms,
-                raw_text=raw_text,
+                raw_text=output.raw_text,
                 prompt_payload=serialized_payload,
                 failure_kind=GenerativeBackendFailureKind.RESPONSE,
                 cause=exc,
             )
         return GenerativeJsonResponse(
             parsed=parsed,
-            raw_text=raw_text,
+            raw_text=output.raw_text,
             model=self._model,
             provider=self.provider,
             duration_ms=duration_ms,
             prompt_payload=serialized_payload,
             attempted_models=(self._model,),
+            input_tokens=output.input_tokens,
+            output_tokens=output.output_tokens,
         )
 
     def generate_text(
@@ -323,20 +350,22 @@ class _BaseGenerativeBackend(ABC):
         temperature: float = 0.3,
     ) -> GenerativeTextResponse:
         """Generate a plain-text response with latency timing and error wrapping."""
-        raw_text, duration_ms, serialized_payload = self._invoke(
+        output, duration_ms, serialized_payload = self._invoke(
             system_instruction=system_instruction,
             payload=payload,
             operation=operation,
             temperature=temperature,
         )
         return GenerativeTextResponse(
-            text=raw_text.strip(),
-            raw_text=raw_text,
+            text=output.raw_text.strip(),
+            raw_text=output.raw_text,
             model=self._model,
             provider=self.provider,
             duration_ms=duration_ms,
             prompt_payload=serialized_payload,
             attempted_models=(self._model,),
+            input_tokens=output.input_tokens,
+            output_tokens=output.output_tokens,
         )
 
 
