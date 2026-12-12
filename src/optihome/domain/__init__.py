@@ -76,6 +76,7 @@ from optihome.domain.relaxation import (
 )
 from optihome.domain.serialization import (
     canonical_json,
+    deserialize_search_criteria,
     serialize_domain,
 )
 from optihome.domain.wizard import (
@@ -149,6 +150,7 @@ __all__ = [
     "candidate_key",
     "canonical_json",
     "classify_outcome",
+    "deserialize_search_criteria",
     "filter_live_listings",
     "find_candidate_by_key",
     "merge_criteria",

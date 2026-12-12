@@ -37,8 +37,12 @@ from optihome.domain.models import (
     Budget,
     Candidate,
     CommuteConstraint,
+    Deal,
     GeoPoint,
+    HousingType,
+    Priority,
     SearchCriteria,
+    TransportMode,
 )
 from optihome.domain.relaxation import RelaxationAttempt, RelaxationDecision
 
@@ -555,3 +559,39 @@ def serialize_domain(value: Any) -> Any:
 def canonical_json(value: Any) -> str:
     """Serialize ``value`` via ``serialize_domain`` into compact deterministic UTF-8 JSON."""
     return _dump_canonical_json(serialize_domain(value))
+
+
+def deserialize_search_criteria(data: Mapping[str, Any]) -> SearchCriteria:
+    """Reconstruct ``SearchCriteria`` from its canonical ``serialize_domain`` dictionary."""
+    commutes = tuple(
+        CommuteConstraint(
+            label=str(item["label"]),
+            destination_query=str(item["destination_query"]),
+            max_travel_minutes=int(item["max_travel_minutes"]),
+            priority=Priority(item["priority"]),
+            transport_mode=TransportMode(item["transport_mode"]),
+        )
+        for item in data.get("commute_constraints", ())
+    )
+    budget_data = data.get("budget") or {}
+    budget = Budget(
+        max_sale=budget_data.get("max_sale_manwon"),
+        max_deposit=budget_data.get("max_deposit_manwon"),
+        max_monthly_rent=budget_data.get("max_monthly_rent_manwon"),
+    )
+    raw_housing = data.get("housing_types")
+    housing_types = (
+        tuple(HousingType(h) for h in raw_housing) if raw_housing is not None else None
+    )
+    raw_deals = data.get("deals")
+    deals = tuple(Deal(d) for d in raw_deals) if raw_deals is not None else None
+    raw_floor = data.get("min_floor_space_m2")
+    min_floor_space = float(raw_floor) if raw_floor is not None else None
+
+    return SearchCriteria(
+        commute_constraints=commutes,
+        budget=budget,
+        housing_types=housing_types,
+        deals=deals,
+        min_floor_space=min_floor_space,
+    )
