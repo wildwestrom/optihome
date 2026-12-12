@@ -235,6 +235,9 @@ class LLMCallDiagnostics:
     dropped_fields: tuple[DroppedFieldDiagnostic, ...] = ()
     duration_ms: float = 0.0
     error: ErrorDiagnostics | None = None
+    provider: str | None = None
+    attempted_models: tuple[str, ...] = ()
+    fallback_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,6 +319,9 @@ class AssessmentDiagnostics:
     run_id: str | None = None
     step_number: int | None = None
     candidate_key: CandidateKey | None = None
+    provider: str | None = None
+    attempted_models: tuple[str, ...] = ()
+    fallback_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

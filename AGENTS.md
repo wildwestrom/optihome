@@ -23,5 +23,6 @@ Variables:
 - Naver Client Secret: `X-NCP-APIGW-API-KEY`
 - TypeSafe AI: `TYPESAFE_API_KEY`
 - Gemini: `GEMINI_API_KEY`
+- Anthropic: `ANTHROPIC_API_KEY`
 - TravelTime Application ID: `TRAVELTIME_APP_ID`
 - TravelTime API Key: `TRAVELTIME_API_KEY`

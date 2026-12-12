@@ -437,12 +437,14 @@ class CachedNeighborhoodAssessor(_CachedAdapter):
                 concerns=concerns,
             )
             raw_model = cached.get("model")
+            raw_provider = cached.get("provider")
             return NeighborhoodAssessmentResult(
                 assessment=assessment,
                 diagnostics=AssessmentDiagnostics(
                     cache_hit=True,
                     outcome=NeighborhoodAssessmentStatus.READY,
                     model=str(raw_model) if raw_model is not None else None,
+                    provider=str(raw_provider) if raw_provider is not None else None,
                     duration_ms=self._elapsed_ms(start),
                 ),
             )
@@ -452,13 +454,19 @@ class CachedNeighborhoodAssessor(_CachedAdapter):
             result = inner_res.assessment
             inner_diag = inner_res.diagnostics
             model = inner_diag.model
+            provider = inner_diag.provider
             raw_text = inner_diag.raw_text
             dropped_fields = inner_diag.dropped_fields
+            attempted_models = inner_diag.attempted_models
+            fallback_reason = inner_diag.fallback_reason
         else:
             result = self._inner.assess(candidate, criteria=criteria)
             model = getattr(self._inner, "model", None)
+            provider = getattr(self._inner, "provider", None)
             raw_text = None
             dropped_fields = ()
+            attempted_models = ()
+            fallback_reason = None
 
         if result is not None:
             payload: dict[str, Any] = {
@@ -468,6 +476,8 @@ class CachedNeighborhoodAssessor(_CachedAdapter):
             }
             if model is not None:
                 payload["model"] = model
+            if provider is not None:
+                payload["provider"] = provider
             self._cache.set(self.NAMESPACE, key, payload)
         return NeighborhoodAssessmentResult(
             assessment=result,
@@ -479,9 +489,12 @@ class CachedNeighborhoodAssessor(_CachedAdapter):
                     else NeighborhoodAssessmentStatus.UNAVAILABLE
                 ),
                 model=model,
+                provider=provider,
                 raw_text=raw_text,
                 dropped_fields=dropped_fields,
                 duration_ms=self._elapsed_ms(start),
+                attempted_models=attempted_models,
+                fallback_reason=fallback_reason,
             ),
         )
 

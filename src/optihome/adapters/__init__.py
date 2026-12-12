@@ -1,7 +1,24 @@
 """Concrete adapters for external APIs, caching, GIS geometry, and the housing database."""
 
+from optihome.adapters._anthropic import (
+    DEFAULT_ANTHROPIC_MODEL,
+    AnthropicClient,
+    AnthropicError,
+)
+from optihome.adapters._gemini import DEFAULT_GEMINI_MODEL, GeminiClient, GeminiError
+from optihome.adapters._llm_backend import (
+    DEFAULT_COOLDOWN_SECONDS,
+    FallbackGenerativeBackend,
+    GenerativeBackend,
+    GenerativeBackendError,
+    GenerativeBackendFailureKind,
+    GenerativeJsonResponse,
+    GenerativeTextResponse,
+)
+from optihome.adapters.anthropic_llm import AnthropicLLMClient
+from optihome.adapters.anthropic_neighborhood import AnthropicNeighborhoodAssessor
 from optihome.adapters.fallback_geocoder import FallbackGeocoder
-from optihome.adapters.gemini_llm import DEFAULT_GEMINI_MODEL, GeminiLLMClient
+from optihome.adapters.gemini_llm import GeminiLLMClient
 from optihome.adapters.gemini_neighborhood import GeminiNeighborhoodAssessor
 from optihome.adapters.geometry import (
     geojson_centroid,
@@ -10,8 +27,10 @@ from optihome.adapters.geometry import (
 )
 from optihome.adapters.housing_db import HousingDBRepository
 from optihome.adapters.jev_classifier import DEFAULT_JEV_MODEL, JevClassifier
+from optihome.adapters.llm_client import StructuredLLMClient
 from optihome.adapters.naver_geocoder import NaverGeocoder
 from optihome.adapters.naver_land import NaverLandListingProvider
+from optihome.adapters.neighborhood_assessor import LLMNeighborhoodAssessor
 from optihome.adapters.sqlite_cache import (
     DEFAULT_CACHE_PATH,
     CachedGeocoder,
@@ -28,21 +47,37 @@ from optihome.adapters.traveltime_geocoder import TravelTimeGeocoder
 from optihome.adapters.traveltime_isochrone import TravelTimeIsochroneProvider
 
 __all__ = [
+    "DEFAULT_ANTHROPIC_MODEL",
     "DEFAULT_CACHE_PATH",
+    "DEFAULT_COOLDOWN_SECONDS",
     "DEFAULT_GEMINI_MODEL",
     "DEFAULT_JEV_MODEL",
+    "AnthropicClient",
+    "AnthropicError",
+    "AnthropicLLMClient",
+    "AnthropicNeighborhoodAssessor",
     "CachedGeocoder",
     "CachedIsochroneProvider",
     "CachedLiveListingProvider",
     "CachedNeighborhoodAssessor",
+    "FallbackGenerativeBackend",
     "FallbackGeocoder",
+    "GeminiClient",
+    "GeminiError",
     "GeminiLLMClient",
     "GeminiNeighborhoodAssessor",
+    "GenerativeBackend",
+    "GenerativeBackendError",
+    "GenerativeBackendFailureKind",
+    "GenerativeJsonResponse",
+    "GenerativeTextResponse",
     "HousingDBRepository",
     "JevClassifier",
+    "LLMNeighborhoodAssessor",
     "NaverGeocoder",
     "NaverLandListingProvider",
     "SqliteApiCache",
+    "StructuredLLMClient",
     "TravelTimeGeocoder",
     "TravelTimeIsochroneProvider",
     "geojson_centroid",

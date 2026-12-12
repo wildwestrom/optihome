@@ -12,18 +12,22 @@ from typing import Protocol, Self, TypeVar
 
 from optihome.adapters import (
     DEFAULT_CACHE_PATH,
+    AnthropicClient,
     CachedGeocoder,
     CachedIsochroneProvider,
     CachedLiveListingProvider,
     CachedNeighborhoodAssessor,
+    FallbackGenerativeBackend,
     FallbackGeocoder,
-    GeminiLLMClient,
-    GeminiNeighborhoodAssessor,
+    GeminiClient,
+    GenerativeBackend,
     HousingDBRepository,
     JevClassifier,
+    LLMNeighborhoodAssessor,
     NaverGeocoder,
     NaverLandListingProvider,
     SqliteApiCache,
+    StructuredLLMClient,
     TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
 )
@@ -151,6 +155,7 @@ class OptiHomeRuntime:
         geocoder: Geocoder | None = None,
         isochrone_provider: IsochroneProvider | None = None,
         housing_repo: HousingRepository | None = None,
+        llm_backend: GenerativeBackend | None = None,
         llm: LLMClient | None = None,
         classifier: Classifier | None = None,
         neighborhood_assessor: NeighborhoodAssessor | None = None,
@@ -209,14 +214,24 @@ class OptiHomeRuntime:
             if housing_repo is not None
             else HousingDBRepository(db_path=housing_db_path)
         )
-        self._llm: LLMClient = llm if llm is not None else GeminiLLMClient()
+        if llm is None or neighborhood_assessor is None:
+            shared_llm_backend: GenerativeBackend = (
+                llm_backend
+                if llm_backend is not None
+                else FallbackGenerativeBackend((GeminiClient(), AnthropicClient()))
+            )
+            self._llm: LLMClient = (
+                llm if llm is not None else StructuredLLMClient(backend=shared_llm_backend)
+            )
+            raw_assessor: NeighborhoodAssessor = (
+                neighborhood_assessor
+                if neighborhood_assessor is not None
+                else LLMNeighborhoodAssessor(backend=shared_llm_backend)
+            )
+        else:
+            self._llm = llm
+            raw_assessor = neighborhood_assessor
         self._classifier: Classifier = classifier if classifier is not None else JevClassifier()
-
-        raw_assessor: NeighborhoodAssessor = (
-            neighborhood_assessor
-            if neighborhood_assessor is not None
-            else GeminiNeighborhoodAssessor()
-        )
         self._neighborhood_assessor: NeighborhoodAssessor = _bind_shared_cache(
             raw_assessor,
             cached_type=CachedNeighborhoodAssessor,

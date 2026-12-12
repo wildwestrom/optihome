@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Conversational housing search assistant"
 requires-python = ">=3.11"
 dependencies = [
+    "anthropic>=2.20.0",
     "data-layer",
     "folium>=0.19",
     "google-genai>=3.6.1",
