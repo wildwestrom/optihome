@@ -15,6 +15,8 @@ from optihome.adapters.geometry import geojson_centroid
 from optihome.domain import (
     Candidate,
     CandidateKey,
+    Deal,
+    HousingType,
     Priority,
     ResolvedCommuteConstraint,
     candidate_key,
@@ -42,6 +44,18 @@ _REQUIRED_PALETTE: tuple[tuple[str, str], ...] = (
 _PREFERRED_COLORS: tuple[str, str] = ("#f59e0b", "#d97706")  # amber
 _INTERSECTION_COLORS: tuple[str, str] = ("#10b981", "#047857")  # emerald
 
+_HOUSING_LABELS: dict[HousingType, str] = {
+    HousingType.APARTMENT: "아파트",
+    HousingType.VILLA: "연립·다세대",
+    HousingType.DETACHED: "단독·다가구",
+    HousingType.OFFICETEL: "오피스텔",
+}
+_DEAL_LABELS: dict[Deal, str] = {
+    Deal.SALE: "매매",
+    Deal.JEONSE: "전세",
+    Deal.WOLSE: "월세",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class MapConfig:
@@ -53,13 +67,15 @@ class MapConfig:
 
 
 def _candidate_label(candidate: Candidate) -> str:
-    return candidate.building_name or candidate.address or f"Location #{candidate.location_id}"
+    return candidate.building_name or candidate.address or f"위치 #{candidate.location_id}"
 
 
 def candidate_marker_tooltip(candidate: Candidate) -> str:
     """Return the deterministic tooltip text for a ``Candidate`` pin."""
     label = _candidate_label(candidate)
-    return f"{label} ({candidate.housing_type.value}, {candidate.deal.value})"
+    housing_label = _HOUSING_LABELS.get(candidate.housing_type, candidate.housing_type.value)
+    deal_label = _DEAL_LABELS.get(candidate.deal, candidate.deal.value)
+    return f"{label} ({housing_label}, {deal_label})"
 
 
 def _candidate_popup_html(candidate: Candidate) -> str:
@@ -266,7 +282,7 @@ def build_map(
                 weight=2,
                 dash_array="6 4",
             )
-            layer_name = f"Required: {rc.constraint.label} ({rc.constraint.max_travel_minutes}m)"
+            layer_name = f"필수: {rc.constraint.label} ({rc.constraint.max_travel_minutes}분)"
         else:
             fill_color, stroke_color = _PREFERRED_COLORS
             style = _isochrone_style(
@@ -276,7 +292,7 @@ def build_map(
                 weight=2,
                 dash_array="3 5",
             )
-            layer_name = f"Preferred: {rc.constraint.label} ({rc.constraint.max_travel_minutes}m)"
+            layer_name = f"선호: {rc.constraint.label} ({rc.constraint.max_travel_minutes}분)"
 
         folium.GeoJson(
             dict(rc.isochrone_geojson),
@@ -293,7 +309,7 @@ def build_map(
         )
         folium.GeoJson(
             dict(required_intersection_geojson),
-            name="Required Intersection",
+            name="필수 통근 권역 교집합",
             style_function=lambda _feat, s=intersection_style: s,
         ).add_to(fmap)
 
@@ -328,7 +344,7 @@ def build_map(
                 pin_color = "green" if cand.matched_preferred else "blue"
                 if use_cluster:
                     if cluster is None:
-                        cluster = MarkerCluster(name="Candidates")
+                        cluster = MarkerCluster(name="후보 매물")
                         cluster.add_to(fmap)
                     marker_target = cluster
                 else:

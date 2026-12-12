@@ -28,29 +28,27 @@ class CandidateSelectionSource(StrEnum):
     MAP_PIN = "map_pin"
 
 _HOUSING_DISPLAY: dict[HousingType, str] = {
-    HousingType.APARTMENT: "Apartment (아파트)",
-    HousingType.VILLA: "Villa (연립다세대)",
-    HousingType.DETACHED: "Detached (단독다가구)",
-    HousingType.OFFICETEL: "Officetel (오피스텔)",
+    HousingType.APARTMENT: "아파트",
+    HousingType.VILLA: "연립·다세대",
+    HousingType.DETACHED: "단독·다가구",
+    HousingType.OFFICETEL: "오피스텔",
 }
 
 _DEAL_DISPLAY: dict[Deal, str] = {
-    Deal.SALE: "Sale (매매)",
-    Deal.JEONSE: "Jeonse (전세)",
-    Deal.WOLSE: "Wolse (월세)",
+    Deal.SALE: "매매",
+    Deal.JEONSE: "전세",
+    Deal.WOLSE: "월세",
 }
 
 _PRECISION_CAVEATS: dict[Precision, str] = {
     Precision.DONG: (
-        "Approximate location (dong): geocoded to the neighborhood level only, "
-        "not the exact building."
+        "대략적 위치 (동 단위): 정확한 건물 위치가 아닌 행정동 기준으로 좌표가 매핑되었습니다."
     ),
     Precision.ROAD: (
-        "Approximate location (road): geocoded to a road without a building number."
+        "대략적 위치 (도로명 단위): 건물 번호 없이 도로명 기준으로 좌표가 매핑되었습니다."
     ),
     Precision.ROAD_DONG: (
-        "Approximate location (road_dong): geocoded to a road within the neighborhood "
-        "without an exact building number."
+        "대략적 위치 (동·도로명 단위): 정확한 건물 번호 없이 동 내 도로명 기준으로 좌표가 매핑되었습니다."
     ),
 }
 
@@ -163,25 +161,25 @@ def _format_price(candidate: Candidate) -> str:
 
 def _budget_constraint_note(candidate: Candidate, budget: Budget) -> str | None:
     if candidate.deal is Deal.SALE and budget.max_sale is not None:
-        status = "within" if candidate.latest_amount_manwon <= budget.max_sale else "above"
-        return f"{status} ≤ {budget.max_sale:,}만원"
+        status = "예산 이내" if candidate.latest_amount_manwon <= budget.max_sale else "예산 초과"
+        return f"{status} (≤ {budget.max_sale:,}만원)"
     if candidate.deal is Deal.JEONSE and budget.max_deposit is not None:
-        status = "within" if candidate.latest_amount_manwon <= budget.max_deposit else "above"
-        return f"{status} ≤ {budget.max_deposit:,}만원"
+        status = "예산 이내" if candidate.latest_amount_manwon <= budget.max_deposit else "예산 초과"
+        return f"{status} (≤ {budget.max_deposit:,}만원)"
     if candidate.deal is Deal.WOLSE:
         parts: list[str] = []
         if budget.max_deposit is not None:
             dep_status = (
-                "within" if candidate.latest_amount_manwon <= budget.max_deposit else "above"
+                "이내" if candidate.latest_amount_manwon <= budget.max_deposit else "초과"
             )
-            parts.append(f"{dep_status} deposit ≤ {budget.max_deposit:,}만원")
+            parts.append(f"보증금 {dep_status} (≤ {budget.max_deposit:,}만원)")
         if budget.max_monthly_rent is not None:
             rent_status = (
-                "within"
+                "이내"
                 if candidate.latest_monthly_rent_manwon <= budget.max_monthly_rent
-                else "above"
+                else "초과"
             )
-            parts.append(f"{rent_status} rent ≤ {budget.max_monthly_rent:,}만원")
+            parts.append(f"월세 {rent_status} (≤ {budget.max_monthly_rent:,}만원)")
         if parts:
             return ", ".join(parts)
     return None
@@ -202,7 +200,7 @@ def build_candidate_inspection(
     title = (
         candidate.building_name
         or candidate.address
-        or f"Location #{candidate.location_id}"
+        or f"위치 #{candidate.location_id}"
     )
 
     attributes: list[InspectionAttribute] = []
@@ -211,7 +209,7 @@ def build_candidate_inspection(
         attributes.append(
             InspectionAttribute(
                 key="price",
-                label="Price",
+                label="가격",
                 value=_format_price(candidate),
                 constraint_note=_budget_constraint_note(candidate, criteria.budget),
             )
@@ -221,7 +219,7 @@ def build_candidate_inspection(
         attributes.append(
             InspectionAttribute(
                 key="deal",
-                label="Deal",
+                label="거래 유형",
                 value=_DEAL_DISPLAY[candidate.deal],
             )
         )
@@ -230,7 +228,7 @@ def build_candidate_inspection(
         attributes.append(
             InspectionAttribute(
                 key="housing_type",
-                label="Housing type",
+                label="주택 유형",
                 value=_HOUSING_DISPLAY[candidate.housing_type],
             )
         )
@@ -239,18 +237,18 @@ def build_candidate_inspection(
         floor_val = (
             f"{candidate.latest_floor_space:.1f} m²"
             if candidate.latest_floor_space is not None
-            else "Not recorded"
+            else "정보 없음"
         )
         floor_note: str | None = None
         if criteria.min_floor_space is not None and candidate.latest_floor_space is not None:
             floor_status = (
-                "meets" if candidate.latest_floor_space >= criteria.min_floor_space else "below"
+                "충족" if candidate.latest_floor_space >= criteria.min_floor_space else "미달"
             )
-            floor_note = f"{floor_status} ≥ {criteria.min_floor_space:.1f} m²"
+            floor_note = f"{floor_status} (≥ {criteria.min_floor_space:.1f} m²)"
         attributes.append(
             InspectionAttribute(
                 key="floor_space",
-                label="Floor space",
+                label="전용면적",
                 value=floor_val,
                 constraint_note=floor_note,
             )

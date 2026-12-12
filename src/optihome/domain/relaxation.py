@@ -181,14 +181,14 @@ def apply_relaxation_action(
                         c.max_travel_minutes + COMMUTE_EXPAND_STEP_MINUTES,
                     )
                     if new_minutes != c.max_travel_minutes:
-                        changes.append(f"{c.label}: {c.max_travel_minutes}m → {new_minutes}m")
+                        changes.append(f"{c.label}: {c.max_travel_minutes}분 → {new_minutes}분")
                     updated_commutes.append(replace(c, max_travel_minutes=new_minutes))
                 else:
                     updated_commutes.append(c)
             desc = (
-                f"Expanded required commute time ({', '.join(changes)})"
+                f"필수 통근 시간 확대 ({', '.join(changes)})"
                 if changes
-                else "Expanded required commute time"
+                else "필수 통근 시간 확대"
             )
             return replace(criteria, commute_constraints=tuple(updated_commutes)), desc
 
@@ -207,39 +207,39 @@ def apply_relaxation_action(
             )
             parts: list[str] = []
             if sale_active and new_budget.max_sale is not None:
-                parts.append(f"sale ≤ {new_budget.max_sale:,}만원")
+                parts.append(f"매매 ≤ {new_budget.max_sale:,}만원")
             if deposit_active and new_budget.max_deposit is not None:
-                parts.append(f"deposit ≤ {new_budget.max_deposit:,}만원")
+                parts.append(f"보증금 ≤ {new_budget.max_deposit:,}만원")
             if rent_active and new_budget.max_monthly_rent is not None:
-                parts.append(f"monthly rent ≤ {new_budget.max_monthly_rent:,}만원")
+                parts.append(f"월세 ≤ {new_budget.max_monthly_rent:,}만원")
             detail = f" ({', '.join(parts)})" if parts else ""
-            return replace(criteria, budget=new_budget), f"Increased budget cap by ~20%{detail}"
+            return replace(criteria, budget=new_budget), f"예산 상한 약 20% 상향{detail}"
 
         case RelaxationAction.BROADEN_HOUSING_TYPES:
             return (
                 replace(criteria, housing_types=None),
-                "Broadened housing types to include all building types",
+                "전체 건물 유형 포함으로 주택 유형 확대",
             )
 
         case RelaxationAction.BROADEN_DEALS:
             return (
                 replace(criteria, deals=None),
-                "Broadened deal types to include sale, jeonse, and wolse",
+                "매매·전세·월세 전체 포함으로 거래 유형 확대",
             )
 
         case RelaxationAction.LOWER_MIN_FLOOR_SPACE:
             current_floor = criteria.min_floor_space
             if current_floor is None:
-                return criteria, "Removed minimum floor space limit"
+                return criteria, "최소 전용면적 제한 해제"
             if current_floor <= MIN_FLOOR_SPACE_CLEAR_THRESHOLD:
                 return (
                     replace(criteria, min_floor_space=None),
-                    f"Removed minimum floor space limit (was {current_floor:.1f}m²)",
+                    f"최소 전용면적 제한 해제 (기존 {current_floor:.1f}m²)",
                 )
             new_floor = round(current_floor * FLOOR_SPACE_LOWER_FACTOR, 1)
             return (
                 replace(criteria, min_floor_space=new_floor),
-                f"Lowered minimum floor space ({current_floor:.1f}m² → {new_floor:.1f}m²)",
+                f"최소 전용면적 하향 ({current_floor:.1f}m² → {new_floor:.1f}m²)",
             )
 
         case _ as unreachable:

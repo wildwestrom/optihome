@@ -138,7 +138,7 @@ class GeminiClient:
         api_key = _env.resolve_env_value("GEMINI_API_KEY", self._explicit_api_key)
         if not api_key:
             self._raise_error(
-                "Missing Gemini API key (GEMINI_API_KEY).",
+                "Gemini API 키(GEMINI_API_KEY)가 설정되지 않았습니다.",
                 operation=operation,
                 duration_ms=0.0,
                 prompt_payload=prompt_payload,
@@ -181,7 +181,7 @@ class GeminiClient:
         except Exception as exc:  # noqa: BLE001 - always re-raises wrapped domain error
             duration_ms = self._elapsed_ms(start)
             self._raise_error(
-                f"Gemini {operation} failed: {exc}",
+                f"Gemini {operation} 요청에 실패했습니다: {exc}",
                 operation=operation,
                 duration_ms=duration_ms,
                 prompt_payload=serialized_payload,
@@ -192,7 +192,7 @@ class GeminiClient:
         raw_text = raw_value if isinstance(raw_value, str) else ""
         if not raw_text.strip():
             self._raise_error(
-                f"Gemini returned an empty {operation} response.",
+                f"Gemini가 빈 {operation} 응답을 반환했습니다.",
                 operation=operation,
                 duration_ms=duration_ms,
                 raw_text=raw_text,
@@ -221,7 +221,7 @@ class GeminiClient:
             parsed = schema.model_validate_json(raw_text)
         except ValidationError as exc:
             self._raise_error(
-                f"Gemini returned invalid {operation} JSON: {exc}",
+                f"Gemini가 올바르지 않은 {operation} JSON을 반환했습니다: {exc}",
                 operation=operation,
                 duration_ms=duration_ms,
                 raw_text=raw_text,

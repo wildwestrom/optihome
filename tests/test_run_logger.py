@@ -747,7 +747,7 @@ def test_runtime_logs_caught_and_unhandled_errors_with_full_tracebacks(
         sink.clear()
         llm.mode = "llm_error"
         s_llm_err = runtime.submit_reply(s0, "어디든 좋아요")
-        assert s_llm_err.error_message == "Could not process reply: Gemini rate limit exceeded"
+        assert s_llm_err.error_message == "답변을 처리하지 못했어요: Gemini rate limit exceeded"
         llm_records = _lifecycle_records(sink.records(run_id="run-err-trace"))
         assert [r["event"] for r in llm_records] == ["turn_started", "error", "turn_completed"]
         assert llm_records[1]["payload"]["error_type"] == "LLMError"
@@ -861,8 +861,8 @@ def test_live_streamlit_session_survives_unwritable_log_dir(
         at.text_area[0].input("강남역 30분 이내")
         at.button[0].click().run(timeout=15)
         assert not at.exception
-        assert any(m.label == "Candidates" and m.value == "5" for m in at.metric)
+        assert any(m.label == "후보 단지" and m.value == "5곳" for m in at.metric)
 
-        next(b for b in at.button if b.label == "Start over").click().run(timeout=15)
+        next(b for b in at.button if b.label == "처음부터 다시").click().run(timeout=15)
         assert not at.exception
         assert at.session_state["wizard_state"].run_id != initial_run_id

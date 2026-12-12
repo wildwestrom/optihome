@@ -1234,7 +1234,7 @@ def test_error_handlers_preserve_exception_types_and_tracebacks_across_seams(
 
         assert not at.exception
         err_state = at.session_state["wizard_state"]
-        assert err_state.error_message == "Could not process reply: Gemini HTTP 503"
+        assert err_state.error_message == "답변을 처리하지 못했어요: Gemini HTTP 503"
         assert err_state.error_diagnostics is not None
         assert err_state.error_diagnostics.error_type == "LLMError"
         assert err_state.error_diagnostics.run_id == initial_run_id
@@ -1419,7 +1419,7 @@ def test_jev_classifier_preserves_diagnostics_on_sdk_errors_and_ignores_bool_sco
         client_factory=lambda: _ErrorChoiceClient(response=SimpleNamespace(choices={})),
         clock=lambda: next(ticks),
     )
-    with pytest.raises(ClassificationError, match="unexpected relaxation") as resp_exc:
+    with pytest.raises(ClassificationError, match="예상치 못한 조건 완화") as resp_exc:
         bad_resp_classifier.choose_relaxation_with_diagnostics(
             available_actions=[RelaxationAction.EXPAND_COMMUTE],
             criteria=criteria,
@@ -1534,7 +1534,7 @@ def test_cached_assessor_preserves_model_and_blank_summary_preserves_raw_text(
             models=SimpleNamespace(generate_content=lambda **_kw: SimpleNamespace(text=blank_raw))
         )
     )
-    with pytest.raises(NeighborhoodAssessmentError, match="empty summary") as exc_info:
+    with pytest.raises(NeighborhoodAssessmentError, match="비어 있는 주변 환경 분석") as exc_info:
         blank_assessor.assess_with_diagnostics(cand, criteria=crit)
     assert isinstance(exc_info.value.__cause__, GeminiError)
     assert exc_info.value.__cause__.raw_text == blank_raw

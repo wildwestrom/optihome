@@ -59,8 +59,8 @@ def resolve_browser_executable() -> str:
         if candidate_path.is_file() and os.access(candidate_path, os.X_OK):
             return str(candidate_path)
         raise LiveListingError(
-            f"{BROWSER_EXECUTABLE_ENV_VAR} is set to {env_value!r}, "
-            "but it does not point to an executable Chromium binary."
+            f"{BROWSER_EXECUTABLE_ENV_VAR}이(가) {env_value!r}(으)로 설정되어 있지만, "
+            "실행 가능한 Chromium 바이너리를 가리키고 있지 않습니다."
         )
 
     helium_path = shutil.which("helium")
@@ -68,9 +68,9 @@ def resolve_browser_executable() -> str:
         return helium_path
 
     raise LiveListingError(
-        "No Chromium executable found for Naver Land scraping. "
-        f"Install 'helium' on PATH or set {BROWSER_EXECUTABLE_ENV_VAR} "
-        "to a Chromium-compatible binary."
+        "네이버 부동산 매물 조회에 필요한 Chromium 실행 파일을 찾을 수 없습니다. "
+        f"PATH에 'helium'을 설치하거나 {BROWSER_EXECUTABLE_ENV_VAR}에 "
+        "Chromium 호환 바이너리 경로를 설정해 주세요."
     )
 
 
@@ -199,7 +199,7 @@ class FinLandBrowserSession:
         except Exception as exc:
             self.close()
             raise LiveListingError(
-                f"Failed to launch headless browser ({executable}): {exc}"
+                f"헤드리스 브라우저를 실행하지 못했습니다 ({executable}): {exc}"
             ) from exc
 
     def fetch_json(
@@ -246,7 +246,7 @@ class FinLandBrowserSession:
 
         if last_exc is not None:
             raise LiveListingError(
-                f"Naver Land browser fetch failed for {url}: {last_exc}"
+                f"네이버 부동산 브라우저 요청에 실패했습니다 ({url}): {last_exc}"
             ) from last_exc
 
         if not isinstance(raw, dict):

@@ -47,7 +47,7 @@ class TravelTimeGeocoder:
                 limit=1,
             )
         except Exception as exc:
-            raise GeocodingError(f"TravelTime Geocoding request failed: {exc}") from exc
+            raise GeocodingError(f"TravelTime 지오코딩 요청에 실패했습니다: {exc}") from exc
 
         data = response_to_dict(fc, label="FeatureCollection", error_factory=GeocodingError)
         features = data.get("features") or []
@@ -62,17 +62,17 @@ class TravelTimeGeocoder:
         first = response_to_dict(features[0], label="Feature", error_factory=GeocodingError)
         geometry = first.get("geometry")
         if not isinstance(geometry, dict):
-            raise GeocodingError("TravelTime Geocoding response missing geometry.")
+            raise GeocodingError("TravelTime 지오코딩 응답에 geometry 정보가 없습니다.")
 
         coordinates = geometry.get("coordinates")
         if not isinstance(coordinates, (list, tuple)) or len(coordinates) < 2:
-            raise GeocodingError("TravelTime Geocoding response missing coordinates.")
+            raise GeocodingError("TravelTime 지오코딩 응답에 좌표 정보가 없습니다.")
 
         try:
             lon = float(coordinates[0])
             lat = float(coordinates[1])
         except (TypeError, ValueError) as exc:
-            raise GeocodingError("TravelTime Geocoding response has invalid coordinates.") from exc
+            raise GeocodingError("TravelTime 지오코딩 응답의 좌표 형식이 올바르지 않습니다.") from exc
 
         raw_properties = first.get("properties")
         properties = raw_properties if isinstance(raw_properties, dict) else {}

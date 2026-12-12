@@ -30,45 +30,44 @@ from optihome.ports import (
 DEFAULT_JEV_MODEL: str = "jev-latest"
 
 _TOPIC_DESCRIPTIONS: dict[QuestionTopic, str] = {
-    QuestionTopic.COMMUTE: "Primary required commute destination and maximum travel time.",
-    QuestionTopic.BUDGET: "Maximum spending caps (sale price, deposit, or monthly rent).",
-    QuestionTopic.DEAL: "Preferred deal structure (sale / 매매, jeonse / 전세, or wolse / 월세).",
+    QuestionTopic.COMMUTE: "필수 통근 목적지 및 최대 통근 시간.",
+    QuestionTopic.BUDGET: "최대 예산 상한 (매매가, 보증금 또는 월세).",
+    QuestionTopic.DEAL: "선호하는 거래 유형 (매매, 전세 또는 월세).",
     QuestionTopic.HOUSING_TYPE: (
-        "Preferred building type (apartment, villa, detached house, or officetel)."
+        "선호하는 주거 형태 (아파트, 연립·다세대, 단독·다가구 또는 오피스텔)."
     ),
-    QuestionTopic.FLOOR_SPACE: "Minimum exclusive floor space in square meters (or pyeong).",
+    QuestionTopic.FLOOR_SPACE: "최소 전용면적 (제곱미터(m²) 또는 평).",
     QuestionTopic.EXTRA_COMMUTE: (
-        "Any additional required or preferred commute destinations "
-        "(e.g., partner's workplace, school, gym, or transit hub)."
+        "추가 필수 또는 선호 통근 목적지 (예: 배우자 직장, 학교, 헬스장, 주요 환승역 등)."
     ),
 }
 
 _RELAXATION_ACTION_DESCRIPTIONS: dict[RelaxationAction, str] = {
     RelaxationAction.EXPAND_COMMUTE: (
-        "Increase the allowed commute travel time for required commute constraints."
+        "필수 통근 조건의 허용 통근 시간을 늘립니다."
     ),
     RelaxationAction.INCREASE_BUDGET: (
-        "Raise the maximum budget cap for the active deal type."
+        "현재 거래 유형의 최대 예산 상한을 높입니다."
     ),
     RelaxationAction.BROADEN_HOUSING_TYPES: (
-        "Include additional housing types beyond the current building-type filter."
+        "현재 주거 형태 필터 외의 다른 주거 형태를 추가로 포함합니다."
     ),
     RelaxationAction.BROADEN_DEALS: (
-        "Include additional deal types (sale, jeonse, wolse) beyond the current filter."
+        "현재 거래 유형 필터 외의 다른 거래 유형(매매, 전세, 월세)을 추가로 포함합니다."
     ),
     RelaxationAction.LOWER_MIN_FLOOR_SPACE: (
-        "Lower the minimum exclusive floor space requirement."
+        "최소 전용면적 기준을 낮춥니다."
     ),
 }
 
 _RELAXATION_MODE_DESCRIPTIONS: dict[RelaxationMode, str] = {
     RelaxationMode.PROPOSE: (
-        "Ask the user to confirm before changing their constraints "
-        "(prefer for sensitive changes like budget or deal structure)."
+        "조건을 변경하기 전에 사용자에게 확인을 요청합니다 "
+        "(예산이나 거래 유형처럼 민감한 변경에 우선 사용)."
     ),
     RelaxationMode.AUTO_APPLY: (
-        "Relax constraints automatically in the background for quick, low-friction adjustments "
-        "(prefer for small commute-time or minor filter expansions)."
+        "부담이 적은 빠른 조정을 위해 백그라운드에서 조건을 자동으로 완화합니다 "
+        "(소폭의 통근 시간 연장이나 경미한 필터 확장에 우선 사용)."
     ),
 }
 
@@ -142,7 +141,7 @@ class JevClassifier:
             return self._client_factory()
         api_key = _env.resolve_env_value("TYPESAFE_API_KEY", self._explicit_api_key)
         if not api_key:
-            raise ClassificationError("Missing TypeSafe API key (TYPESAFE_API_KEY).")
+            raise ClassificationError("TypeSafe API 키(TYPESAFE_API_KEY)가 설정되지 않았습니다.")
         return TypeSafeClient(api_key=api_key, model=self._model)
 
     def _classification_error(
@@ -196,7 +195,7 @@ class JevClassifier:
         except Exception as exc:
             duration_ms = max(0.0, (self._clock() - start) * 1000.0)
             raise self._classification_error(
-                message=f"Jev {failure_label} failed: {exc}",
+                message=f"Jev {failure_label} 요청에 실패했습니다: {exc}",
                 operation=operation,
                 state=state,
                 duration_ms=duration_ms,
@@ -223,15 +222,15 @@ class JevClassifier:
         state = _summarize_state(criteria, candidate_count, last_user_text)
         question = Choice(
             instructions=(
-                "Too many housing candidates remain. Which unanswered constraint topic "
-                "will most effectively and naturally narrow the user's search next?"
+                "후보 매물이 너무 많이 남아 있습니다. 사용자의 탐색 범위를 가장 효과적이고 "
+                "자연스럽게 좁히기 위해 다음에 질문할 미응답 조건 주제는 무엇인가요?"
             ),
             criteria=criteria_map,
         )
 
         response, duration_ms = self._invoke_system_one(
             operation="choose_next_topic",
-            failure_label="topic classification",
+            failure_label="주제 분류",
             state=state,
             questions={"next_topic": question},
         )
@@ -242,7 +241,7 @@ class JevClassifier:
             choice_diag = _extract_choice_diagnostics("next_topic", choice_obj)
         except (AttributeError, KeyError, TypeError) as exc:
             raise self._classification_error(
-                message=f"Jev returned unexpected response structure: {exc}",
+                message=f"Jev가 예상치 못한 응답 구조를 반환했습니다: {exc}",
                 operation="choose_next_topic",
                 state=state,
                 duration_ms=duration_ms,
@@ -254,8 +253,8 @@ class JevClassifier:
         if selected_value not in allowed_by_value:
             raise self._classification_error(
                 message=(
-                    f"Jev returned topic {selected_value!r} outside available topics "
-                    f"{sorted(allowed_by_value)}."
+                    f"Jev가 허용된 주제 목록({sorted(allowed_by_value)})에 없는 "
+                    f"주제 {selected_value!r}를 반환했습니다."
                 ),
                 operation="choose_next_topic",
                 state=state,
@@ -311,22 +310,22 @@ class JevClassifier:
 
         action_question = Choice(
             instructions=(
-                "Too few housing candidates remain. Which single constraint should be loosened "
-                "first to surface more realistic options with minimal friction?"
+                "후보 매물이 너무 적게 남아 있습니다. 가장 적은 부담으로 현실적인 대안을 "
+                "더 많이 찾기 위해 가장 먼저 완화해야 할 단일 조건은 무엇인가요?"
             ),
             criteria=action_criteria,
         )
         mode_question = Choice(
             instructions=(
-                "Should this constraint relaxation be proposed for confirmation ('propose') "
-                "or auto-applied in the background ('auto_apply')?"
+                "이 조건 완화를 사용자에게 확인을 요청하여 제안할까요('propose'), "
+                "아니면 백그라운드에서 자동 적용할까요('auto_apply')?"
             ),
             criteria=mode_criteria,
         )
 
         response, duration_ms = self._invoke_system_one(
             operation="choose_relaxation",
-            failure_label="relaxation classification",
+            failure_label="조건 완화 분류",
             state=state,
             questions={
                 "relaxation_action": action_question,
@@ -343,7 +342,7 @@ class JevClassifier:
             mode_diag = _extract_choice_diagnostics("relaxation_mode", mode_obj)
         except (AttributeError, KeyError, TypeError) as exc:
             raise self._classification_error(
-                message=f"Jev returned unexpected relaxation response structure: {exc}",
+                message=f"Jev가 예상치 못한 조건 완화 응답 구조를 반환했습니다: {exc}",
                 operation="choose_relaxation",
                 state=state,
                 duration_ms=duration_ms,
@@ -358,8 +357,8 @@ class JevClassifier:
         if selected_action not in allowed_actions:
             raise self._classification_error(
                 message=(
-                    f"Jev returned relaxation action {selected_action!r} outside available actions "
-                    f"{sorted(allowed_actions)}."
+                    f"Jev가 허용된 완화 작업 목록({sorted(allowed_actions)})에 없는 "
+                    f"작업 {selected_action!r}를 반환했습니다."
                 ),
                 operation="choose_relaxation",
                 state=state,
@@ -371,8 +370,8 @@ class JevClassifier:
         if selected_mode not in allowed_modes:
             raise self._classification_error(
                 message=(
-                    f"Jev returned relaxation mode {selected_mode!r} outside valid modes "
-                    f"{sorted(allowed_modes)}."
+                    f"Jev가 유효한 완화 방식 목록({sorted(allowed_modes)})에 없는 "
+                    f"방식 {selected_mode!r}를 반환했습니다."
                 ),
                 operation="choose_relaxation",
                 state=state,

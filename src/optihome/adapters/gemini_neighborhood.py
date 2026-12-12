@@ -19,33 +19,33 @@ from optihome.domain import (
 )
 from optihome.ports import NeighborhoodAssessmentError, NeighborhoodAssessmentResult
 
-_ASSESSMENT_SYSTEM_INSTRUCTION = """You are OptiHome's South Korean neighborhood and housing trade-off analyst.
-Given a selected housing candidate and the user's active search criteria, produce a concise, grounded qualitative neighborhood assessment in JSON.
+_ASSESSMENT_SYSTEM_INSTRUCTION = """당신은 OptiHome의 한국 주거지 및 주변 환경 분석가입니다.
+선택된 후보 매물과 사용자의 현재 탐색 조건을 바탕으로, 근거 있는 간결한 정성적 주변 환경 분석을 JSON으로 작성하세요.
 
-Rules:
-- Focus on practical neighborhood livability, transit/commute convenience relative to the user's destinations, daily amenities, residential atmosphere, and key trade-offs against the user's budget, housing type, deal type, and floor space preferences.
-- Keep `summary` to 2-3 clear sentences.
-- Provide 2-4 concise, specific `highlights` and 1-3 concise, honest `concerns`.
-- If `precision_caveat` is non-null, acknowledge that the location is geocoded at an approximate level (dong or road) and avoid claiming exact building-level micro-details.
-- Do not fabricate exact statistics, crime rates, or guaranteed future price movements.
-- Write clear, helpful English (mentioning Korean district/dong/building names naturally where useful).
+규칙:
+- 실질적인 주거 편의성, 사용자의 목적지 기준 대중교통/통근 편의성, 생활 인프라, 주거 분위기, 그리고 사용자의 예산·주거 형태·거래 유형·전용면적 조건 대비 주요 장단점(트레이드오프)에 초점을 맞추세요.
+- `summary`는 명확한 2~3문장으로 작성하세요.
+- `highlights`는 간결하고 구체적인 장점 2~4개, `concerns`는 간결하고 솔직한 유의점/단점 1~3개로 작성하세요.
+- `precision_caveat`이 null이 아닌 경우, 위치가 대략적인 수준(동 또는 도로명 단위)으로 지오코딩되었음을 명시하고 정확한 건물 단위의 세부 정보를 단정하지 마세요.
+- 정확한 통계 수치, 범죄율, 향후 시세 상승 보장 등을 지어내지 마세요.
+- 모든 자연어 출력(`summary`, `highlights`, `concerns`)은 이해하기 쉽고 정중한 한국어(해요체)로 작성하세요(구·동·단지명 등은 자연스럽게 포함).
 """
 
 
 class _NeighborhoodAssessmentSchema(BaseModel):
     summary: str = Field(
         description=(
-            "Concise 2-3 sentence qualitative overview of the neighborhood and how "
-            "this candidate fits the user's priorities."
+            "주변 환경과 이 후보 매물이 사용자의 우선순위에 얼마나 잘 맞는지 요약한 "
+            "간결한 2~3문장의 정성적 개요 (자연스러운 한국어 해요체)."
         )
     )
     highlights: list[str] = Field(
         default_factory=list,
-        description="2-4 concise neighborhood strengths or advantages for the user's criteria.",
+        description="사용자의 조건 기준으로 본 주변 환경의 간결한 장점 또는 강점 2~4가지 (자연스러운 한국어).",
     )
     concerns: list[str] = Field(
         default_factory=list,
-        description="1-3 concise trade-offs, caveats, or potential drawbacks.",
+        description="간결한 트레이드오프, 유의사항 또는 잠재적 단점 1~3가지 (자연스러운 한국어).",
     )
 
 
@@ -134,7 +134,7 @@ class GeminiNeighborhoodAssessor:
         parsed = response.parsed
         summary = parsed.summary.strip()
         if not summary:
-            msg = "Gemini returned a neighborhood assessment with an empty summary."
+            msg = "Gemini가 요약(summary)이 비어 있는 주변 환경 분석을 반환했습니다."
             gemini_err = GeminiError(
                 msg,
                 model=response.model,

@@ -25,15 +25,15 @@ def _default_http_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
         with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        raise GeocodingError(f"Naver Geocoder HTTP {exc.code}: {exc.reason}") from exc
+        raise GeocodingError(f"네이버 지오코더 HTTP {exc.code} 오류: {exc.reason}") from exc
     except urllib.error.URLError as exc:
-        raise GeocodingError(f"Naver Geocoder request failed: {exc.reason}") from exc
+        raise GeocodingError(f"네이버 지오코더 요청에 실패했습니다: {exc.reason}") from exc
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise GeocodingError("Naver Geocoder returned invalid JSON") from exc
+        raise GeocodingError("네이버 지오코더가 올바르지 않은 JSON 응답을 반환했습니다.") from exc
     if not isinstance(data, dict):
-        raise GeocodingError("Naver Geocoder returned unexpected response structure")
+        raise GeocodingError("네이버 지오코더가 예상치 못한 응답 구조를 반환했습니다.")
     return data
 
 
@@ -68,7 +68,7 @@ class NaverGeocoder:
         )
         if not client_id or not client_secret:
             raise GeocodingError(
-                "Missing Naver Geocoder credentials "
+                "네이버 지오코더 인증 정보가 없습니다 "
                 "(X-NCP-APIGW-API-KEY-ID / X-NCP-APIGW-API-KEY)."
             )
 
@@ -82,7 +82,7 @@ class NaverGeocoder:
         status = payload.get("status")
         if status not in (None, "OK"):
             msg = payload.get("errorMessage") or status
-            raise GeocodingError(f"Naver Geocoder error: {msg}")
+            raise GeocodingError(f"네이버 지오코더 오류: {msg}")
 
         addresses = payload.get("addresses") or []
         duration_ms = max(0.0, (self._clock() - start) * 1000.0)
@@ -98,7 +98,7 @@ class NaverGeocoder:
             lon = float(first["x"])
             lat = float(first["y"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise GeocodingError("Naver Geocoder response missing coordinates") from exc
+            raise GeocodingError("네이버 지오코더 응답에 좌표 정보가 없습니다.") from exc
 
         location = GeocodedLocation(
             query=cleaned,

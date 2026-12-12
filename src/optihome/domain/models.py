@@ -380,9 +380,10 @@ class ResolvedCommuteConstraint:
     @property
     def summary_label(self) -> str:
         """Return a concise human-readable summary of this resolved commute constraint."""
+        priority_label = "필수" if self.constraint.priority is Priority.REQUIRED else "선호"
         return (
-            f"[{self.constraint.priority.value.title()}] {self.constraint.label} "
-            f"({self.constraint.max_travel_minutes}m): {self.destination.display_address}"
+            f"[{priority_label}] {self.constraint.label} "
+            f"({self.constraint.max_travel_minutes}분): {self.destination.display_address}"
         )
 
 

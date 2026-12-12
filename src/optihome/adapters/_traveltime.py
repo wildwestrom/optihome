@@ -28,7 +28,7 @@ def get_traveltime_client(
         return client_builder()
     except KeyError as exc:
         raise error_factory(
-            f"Missing TravelTime credential environment variable: {exc}"
+            f"TravelTime 인증 환경 변수가 설정되지 않았습니다: {exc}"
         ) from exc
 
 
@@ -43,10 +43,10 @@ def response_to_dict(
         dumped = obj.model_dump()
         if isinstance(dumped, dict):
             return dumped
-        raise error_factory(f"TravelTime returned unexpected {label} structure.")
+        raise error_factory(f"TravelTime이 예상치 못한 {label} 응답 구조를 반환했습니다.")
     if isinstance(obj, dict):
         return obj
     try:
         return dict(obj)
     except (TypeError, ValueError) as exc:
-        raise error_factory(f"TravelTime returned unexpected {label} structure.") from exc
+        raise error_factory(f"TravelTime이 예상치 못한 {label} 응답 구조를 반환했습니다.") from exc

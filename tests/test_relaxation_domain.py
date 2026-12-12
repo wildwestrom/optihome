@@ -103,7 +103,7 @@ def test_apply_relaxation_action_loosens_each_dimension_independently() -> None:
         max_monthly_rent=100,
     )
     assert higher_budget.commute_constraints == base.commute_constraints
-    assert "budget" in desc_budget.casefold()
+    assert "예산" in desc_budget
 
     all_deals_base = SearchCriteria(
         commute_constraints=base.commute_constraints,
@@ -122,16 +122,16 @@ def test_apply_relaxation_action_loosens_each_dimension_independently() -> None:
     )
     assert broader_housing.housing_types is None
     assert broader_housing.deals == base.deals
-    assert "housing" in desc_housing.casefold()
+    assert "주택 유형" in desc_housing
 
     broader_deals, desc_deals = apply_relaxation_action(base, RelaxationAction.BROADEN_DEALS)
     assert broader_deals.deals is None
     assert broader_deals.housing_types == base.housing_types
-    assert "deal" in desc_deals.casefold()
+    assert "거래 유형" in desc_deals
 
     smaller_area, desc_area = apply_relaxation_action(base, RelaxationAction.LOWER_MIN_FLOOR_SPACE)
     assert smaller_area.min_floor_space == 48.0
-    assert "floor space" in desc_area.casefold()
+    assert "전용면적" in desc_area
 
     tiny_base = SearchCriteria(
         commute_constraints=base.commute_constraints,

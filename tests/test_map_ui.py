@@ -150,7 +150,7 @@ def test_build_map_overlays_individual_isochrones_required_intersection_and_cand
     # 3 individual isochrones + 1 active required intersection
     assert len(geojson_layers) == 4
     layer_names = {layer.layer_name for layer in geojson_layers}
-    assert "Required Intersection" in layer_names
+    assert "필수 통근 권역 교집합" in layer_names
     assert any("Work" in name for name in layer_names)
     assert any("School" in name for name in layer_names)
     assert any("Gym" in name for name in layer_names)

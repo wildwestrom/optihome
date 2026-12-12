@@ -52,7 +52,7 @@ def _transport_for_mode(mode: TransportMode) -> Any:
         return Walking()
     if mode is TransportMode.CYCLING:
         return Cycling()
-    raise IsochroneError(f"Unsupported transport mode: {mode}")
+    raise IsochroneError(f"지원하지 않는 이동 수단입니다: {mode}")
 
 
 class TravelTimeIsochroneProvider:
@@ -77,7 +77,7 @@ class TravelTimeIsochroneProvider:
     ) -> IsochroneLookupResult:
         """Fetch a GeoJSON Polygon/MultiPolygon isochrone with summarized geometry metrics."""
         if max_travel_minutes <= 0:
-            raise IsochroneError("max_travel_minutes must be positive.")
+            raise IsochroneError("최대 통근 시간(max_travel_minutes)은 양수여야 합니다.")
 
         start = self._clock()
         client = get_traveltime_client(
@@ -94,12 +94,12 @@ class TravelTimeIsochroneProvider:
         try:
             fc = client.time_map_geojson(arrival_searches=[search], departure_searches=[])
         except Exception as exc:
-            raise IsochroneError(f"TravelTime API request failed: {exc}") from exc
+            raise IsochroneError(f"TravelTime API 요청에 실패했습니다: {exc}") from exc
 
         data = response_to_dict(fc, label="FeatureCollection", error_factory=IsochroneError)
         features = data.get("features") or []
         if not features:
-            raise IsochroneError("TravelTime API returned no isochrone features.")
+            raise IsochroneError("TravelTime API가 통근 권역(isochrone) 데이터를 반환하지 않았습니다.")
 
         first = response_to_dict(features[0], label="Feature", error_factory=IsochroneError)
         geometry = first.get("geometry")
@@ -107,7 +107,7 @@ class TravelTimeIsochroneProvider:
             "Polygon",
             "MultiPolygon",
         ):
-            raise IsochroneError("TravelTime API returned an invalid GeoJSON geometry.")
+            raise IsochroneError("TravelTime API가 올바르지 않은 GeoJSON geometry를 반환했습니다.")
         geom_dict = dict(geometry)
         return IsochroneLookupResult(
             geometry=geom_dict,

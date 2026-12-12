@@ -158,7 +158,7 @@ class NaverLandListingProvider:
             if isinstance(exc, LiveListingError):
                 raise LiveListingError(str(exc), diagnostics=diagnostics) from exc
             raise LiveListingError(
-                f"Naver Land live listing fetch failed: {exc}",
+                f"네이버 부동산 실시간 매물 조회에 실패했습니다: {exc}",
                 diagnostics=diagnostics,
             ) from exc
 
@@ -187,12 +187,12 @@ class NaverLandListingProvider:
             )
             if status != 200:
                 raise LiveListingError(
-                    f"Naver Land boundedComplexes request failed with HTTP {status}."
+                    f"네이버 부동산 단지 목록(boundedComplexes) 요청이 HTTP {status} 오류로 실패했습니다."
                 )
             parsed = parse_bounded_complexes(payload)
             if parsed is None:
                 raise LiveListingError(
-                    "Naver Land boundedComplexes returned an invalid or error payload."
+                    "네이버 부동산 단지 목록(boundedComplexes) 응답이 올바르지 않거나 오류를 반환했습니다."
                 )
             for marker in parsed.markers:
                 if marker.complex_id not in seen_ids:
@@ -234,8 +234,8 @@ class NaverLandListingProvider:
             )
             if status != 200:
                 raise LiveListingError(
-                    f"Naver Land article list request failed with HTTP {status} "
-                    f"for complex {marker.complex_id}."
+                    f"네이버 부동산 매물 목록 요청이 HTTP {status} 오류로 실패했습니다 "
+                    f"(단지 ID: {marker.complex_id})."
                 )
             parsed = parse_article_list(
                 payload,
@@ -244,8 +244,8 @@ class NaverLandListingProvider:
             )
             if parsed is None:
                 raise LiveListingError(
-                    f"Naver Land article list returned an invalid payload "
-                    f"for complex {marker.complex_id}."
+                    f"네이버 부동산 매물 목록 응답 형식이 올바르지 않습니다 "
+                    f"(단지 ID: {marker.complex_id})."
                 )
             for item in parsed.listings:
                 if item.article_id not in seen_ids:

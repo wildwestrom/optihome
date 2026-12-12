@@ -28,57 +28,57 @@ from optihome.domain import (
 )
 from optihome.ports import LLMCallResult, LLMError
 
-_PARSE_SYSTEM_INSTRUCTION = """You extract structured South Korean housing search constraints from a user's free-text reply.
-Extract EVERY constraint mentioned in the user's message in a single JSON object.
+_PARSE_SYSTEM_INSTRUCTION = """당신은 사용자의 자유 입력 답변에서 한국 주거 탐색 조건을 구조화하여 추출하는 도우미입니다.
+사용자의 메시지에 언급된 모든 조건을 단일 JSON 객체로 추출하세요.
 
-Rules:
-- Monetary values MUST be integers in manwon (만원, 10,000 KRW):
+규칙:
+- 금액은 반드시 만원 단위의 정수여야 합니다:
   - 1억 = 10000, 3.5억 / 3억 5천 = 35000, 5000만원 = 5000, 월세 80만원 = 80.
-  - Sale purchase price -> budget_max_sale.
-  - Jeonse deposit or Wolse deposit (보증금) -> budget_max_deposit.
-  - Wolse monthly rent (월세) -> budget_max_monthly_rent.
-- Floor space MUST be in square meters (m²). If the user gives pyeong (평), multiply by 3.3058.
-- Commute constraints:
-  - destination_query should prefer a Korean road or jibun address when explicitly provided, or a clear Seoul/Korean place name, subway station, or landmark (e.g., "Gangnam Station", "세종대학교", "서울특별시 강남구 테헤란로 152").
-  - Default max_travel_minutes to 30 if the user mentions a destination without specifying a commute time.
-  - Default priority to "required" for primary workplace/school/main destination, and "preferred" when the user says "nice to be near", "preferred", or "bonus".
-  - Default transport_mode to "public_transport" unless driving, walking, or cycling is stated.
-- Only populate fields that the user actually mentioned or clearly implied; leave unmentioned fields null/empty.
-- Only set clear_* flags to true when the user explicitly removes a previously set constraint (e.g., "any housing type", "no size limit").
+  - 매매가 -> budget_max_sale.
+  - 전세 보증금 또는 월세 보증금 -> budget_max_deposit.
+  - 월세 금액 -> budget_max_monthly_rent.
+- 전용면적은 반드시 제곱미터(m²) 단위여야 합니다. 사용자가 평(평수)으로 입력하면 3.3058을 곱하세요.
+- 통근 조건:
+  - destination_query는 도로명 주소나 지번 주소가 명시된 경우 이를 우선하고, 그렇지 않으면 명확한 한국 장소명, 지하철역 또는 랜드마크(예: "강남역", "세종대학교", "서울특별시 강남구 테헤란로 152")를 사용하세요.
+  - 사용자가 목적지만 언급하고 통근 시간을 말하지 않으면 max_travel_minutes의 기본값은 30으로 설정하세요.
+  - 주된 직장·학교·핵심 목적지는 priority 기본값을 "required"로, "가까우면 좋겠다", "선호", "덤으로 좋겠다" 등 선택적 희망 사항이면 "preferred"로 설정하세요.
+  - 자가용(운전), 도보, 자전거가 명시되지 않는 한 transport_mode 기본값은 "public_transport"로 설정하세요.
+- 사용자가 실제로 언급했거나 분명히 암시한 필드만 채우고, 언급하지 않은 필드는 null 또는 빈 값으로 두세요.
+- clear_* 플래그는 사용자가 기존에 설정된 조건을 명시적으로 해제할 때만 true로 설정하세요 (예: "주거 형태 상관없음", "면적 제한 없음").
 """
 
-_PROMPT_SYSTEM_INSTRUCTION = """You are OptiHome's concise guided housing-search wizard.
-Write ONE focused, friendly, 1-2 sentence wizard prompt card (not a chat transcript).
-- Do not list bulleted essays or repeat all constraints verbatim.
-- Acknowledge progress briefly when helpful and ask a clear open-ended question for the requested topic.
-- When search_outcome is "too_few" and relaxation is null: explain that results are sparse (including 0 results when required commutes do not overlap) and ask what areas the user is willing to compromise on (commute time, budget, housing type, deal type, or floor space).
-- When relaxation is provided: clearly report which specific constraints were eased and how many additional candidates were found (plus the new total), and ask whether the user wants to accept the eased constraints or revert/lock specific constraints.
-- Match the user's language (English or Korean) based on their last message; default to English if none.
+_PROMPT_SYSTEM_INSTRUCTION = """당신은 OptiHome의 간결한 대화형 주거 탐색 마법사입니다.
+대화록이 아니라, 핵심에 집중한 친절한 1~2문장의 마법사 안내 문구 하나만 작성하세요.
+- 글머리 기호로 길게 나열하거나 모든 조건을 그대로 반복하지 마세요.
+- 필요할 때 진행 상황을 짧게 짚어주고, 요청된 주제(next_topic)에 대해 자연스럽고 열린 질문을 하세요.
+- search_outcome이 "too_few"이고 relaxation이 null일 때: 조건에 맞는 매물이 부족함(필수 통근 권역이 겹치지 않아 결과가 0건인 경우 포함)을 설명하고, 어떤 조건(통근 시간, 예산, 주거 형태, 거래 유형, 전용면적)을 양보·완화할 수 있는지 물어보세요.
+- relaxation이 제공되었을 때: 어떤 구체적인 조건이 완화되었는지와 추가로 찾은 후보 매물 수(및 전체 후보 수)를 명확히 알리고, 완화된 조건을 그대로 수용할지 아니면 특정 조건을 되돌리거나 고정할지 물어보세요.
+- 모든 응답은 반드시 자연스럽고 정중한 한국어(해요체)로 작성하세요.
 """
 
-_RELAXATION_PARSE_SYSTEM_INSTRUCTION = """You interpret a user's open-ended reply during OptiHome's sparse-results constraint relaxation flow.
-Return a single JSON object capturing:
-- accept_relaxed: true if the user agrees to accept/keep the proposed or auto-applied relaxed constraints overall.
-- revert_actions: relaxation actions from pending_relaxation that the user wants to undo/revert (e.g., "revert budget", "keep original commute", "don't broaden housing types").
-- lock_actions: relaxation actions representing constraints the user refuses to compromise on / wants kept locked going forward (e.g., "budget is firm", "only apartments", "don't touch commute time").
-- willing_actions: relaxation actions the user explicitly says they are willing to compromise on (e.g., "I can commute longer", "villas are fine too", "I can stretch my budget").
-- constraint_update: any explicit concrete constraint values the user states (e.g., "make commute 45 minutes", "budget up to 6억", "at least 40m²"), using manwon for money and m² for area.
+_RELAXATION_PARSE_SYSTEM_INSTRUCTION = """당신은 OptiHome의 매물 부족 시 조건 완화 흐름에서 사용자의 자유 입력 답변을 해석합니다.
+다음 내용을 담은 단일 JSON 객체를 반환하세요:
+- accept_relaxed: 사용자가 제안되거나 자동 적용된 완화 조건을 전반적으로 수용·유지하는 데 동의하면 true.
+- revert_actions: 사용자가 되돌리기를 원하는 pending_relaxation 내 완화 작업 목록 (예: "예산은 원래대로", "통근 시간은 유지해줘", "주거 형태는 넓히지 마").
+- lock_actions: 사용자가 타협을 거부하고 앞으로 고정해 두기를 원하는 조건의 완화 작업 목록 (예: "예산은 절대 못 늘려", "아파트만 볼래", "통근 시간은 건드리지 마").
+- willing_actions: 사용자가 양보·완화할 의사가 있다고 명시적으로 밝힌 조건의 완화 작업 목록 (예: "통근 시간은 더 늘려도 돼", "빌라도 괜찮아", "예산은 조금 더 올릴 수 있어").
+- constraint_update: 사용자가 명시적으로 말한 구체적인 조건 값 (예: "통근 시간 45분으로 해줘", "예산 6억까지", "최소 40m² 이상"). 금액은 만원, 면적은 m² 단위를 사용하세요.
 
-Valid RelaxationAction values:
+유효한 RelaxationAction 값:
 - "expand_commute"
 - "increase_budget"
 - "broaden_housing_types"
 - "broaden_deals"
 - "lower_min_floor_space"
 
-If the user rejects all proposed relaxations (e.g., "no, revert everything"), list all actions from pending_relaxation in revert_actions and set accept_relaxed to false.
+사용자가 제안된 모든 완화를 거부하면(예: "아니요, 전부 원래대로 되돌려주세요"), pending_relaxation의 모든 작업을 revert_actions에 넣고 accept_relaxed를 false로 설정하세요.
 """
 
 
 class _CommuteSchema(BaseModel):
-    label: str = Field(description="Short label such as Work, Partner's Work, School, or Gym.")
+    label: str = Field(description="짧은 라벨 (예: 직장, 배우자 직장, 학교, 헬스장 등).")
     destination_query: str = Field(
-        description="Geocodable address or place name in Korea (e.g. 서울특별시 강남구 테헤란로 152)."
+        description="한국 내 지오코딩 가능한 주소 또는 장소명 (예: 서울특별시 강남구 테헤란로 152)."
     )
     max_travel_minutes: int = Field(default=30, ge=1, le=180)
     priority: Priority = Priority.REQUIRED

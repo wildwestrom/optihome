@@ -396,7 +396,7 @@ def test_gemini_llm_captures_raw_text_before_schema_validation_error() -> None:
     bad_constraint_llm = GeminiLLMClient(
         client_factory=lambda: _FakeGeminiClient(text=bad_constraint_raw)
     )
-    with pytest.raises(LLMError, match="invalid constraint parsing JSON") as exc_info:
+    with pytest.raises(LLMError, match="올바르지 않은 constraint parsing JSON") as exc_info:
         bad_constraint_llm.parse_constraints(
             "deposit 5억",
             current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
@@ -411,7 +411,7 @@ def test_gemini_llm_captures_raw_text_before_schema_validation_error() -> None:
     bad_relax_llm = GeminiLLMClient(
         client_factory=lambda: _FakeGeminiClient(text=bad_relax_raw)
     )
-    with pytest.raises(LLMError, match="invalid relaxation parsing JSON") as relax_info:
+    with pytest.raises(LLMError, match="올바르지 않은 relaxation parsing JSON") as relax_info:
         bad_relax_llm.parse_relaxation_reply(
             "revert",
             current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),

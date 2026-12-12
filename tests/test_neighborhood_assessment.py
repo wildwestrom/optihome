@@ -146,7 +146,7 @@ def test_gemini_neighborhood_assessor_parses_structured_json_and_serializes_cont
     assert sent["candidate"]["latest_floor_space_m2"] == 59.8
     assert sent["candidate"]["geocoding_precision"] == "dong"
     assert sent["candidate"]["precision_caveat"] is not None
-    assert "dong" in sent["candidate"]["precision_caveat"]
+    assert "동 단위" in sent["candidate"]["precision_caveat"]
     assert sent["candidate"]["matched_preferred_commutes"] == ["Gym"]
     assert sent["user_criteria"]["budget"]["max_deposit_manwon"] == 50_000
     assert sent["user_criteria"]["housing_types"] == ["apartment"]
@@ -195,14 +195,16 @@ def test_gemini_neighborhood_assessor_wraps_errors_in_neighborhood_assessment_er
     empty_resp = GeminiNeighborhoodAssessor(
         client_factory=lambda: _FakeGeminiClient(text="   ")
     )
-    with pytest.raises(NeighborhoodAssessmentError, match="empty"):
+    with pytest.raises(NeighborhoodAssessmentError, match="빈 neighborhood assessment 응답"):
         empty_resp.assess(candidate, criteria=criteria)
 
     # Invalid JSON
     bad_json = GeminiNeighborhoodAssessor(
         client_factory=lambda: _FakeGeminiClient(text="not-valid-json")
     )
-    with pytest.raises(NeighborhoodAssessmentError, match="invalid"):
+    with pytest.raises(
+        NeighborhoodAssessmentError, match="올바르지 않은 neighborhood assessment JSON"
+    ):
         bad_json.assess(candidate, criteria=criteria)
 
     # Blank summary
@@ -211,7 +213,7 @@ def test_gemini_neighborhood_assessor_wraps_errors_in_neighborhood_assessment_er
             text=json.dumps({"summary": "   ", "highlights": ["A"], "concerns": []})
         )
     )
-    with pytest.raises(NeighborhoodAssessmentError, match="empty summary"):
+    with pytest.raises(NeighborhoodAssessmentError, match=r"요약\(summary\)이 비어 있는"):
         blank_summary.assess(candidate, criteria=criteria)
 
 
@@ -302,7 +304,7 @@ def test_gemini_neighborhood_assessor_preserves_raw_text_on_schema_validation_er
         client_factory=lambda: _FakeGeminiClient(text=bad_raw)
     )
     with pytest.raises(
-        NeighborhoodAssessmentError, match="invalid neighborhood assessment JSON"
+        NeighborhoodAssessmentError, match="올바르지 않은 neighborhood assessment JSON"
     ) as exc_info:
         assessor.assess(_sample_candidate(), criteria=_sample_criteria())
 

@@ -112,9 +112,9 @@ def test_inspection_includes_only_answered_or_active_attributes_with_constraint_
     by_key = {attr.key: attr for attr in inspection.attributes}
     assert set(by_key.keys()) == {"price", "floor_space"}
     assert by_key["price"].value == "42,000만원"
-    assert by_key["price"].constraint_note == "within ≤ 50,000만원"
+    assert by_key["price"].constraint_note == "예산 이내 (≤ 50,000만원)"
     assert by_key["floor_space"].value == "59.8 m²"
-    assert by_key["floor_space"].constraint_note == "meets ≥ 55.0 m²"
+    assert by_key["floor_space"].constraint_note == "충족 (≥ 55.0 m²)"
 
 
 def test_inspection_formats_wolse_price_and_distinguishes_required_and_preferred_commutes() -> None:
@@ -167,9 +167,9 @@ def test_inspection_formats_wolse_price_and_distinguishes_required_and_preferred
     by_key = {attr.key: attr for attr in inspection.attributes}
     assert set(by_key.keys()) == {"price", "deal", "housing_type"}
     assert by_key["price"].value == "1,500만원 / 월 85만원"
-    assert by_key["price"].constraint_note == "within deposit ≤ 2,000만원, within rent ≤ 100만원"
-    assert "Wolse" in by_key["deal"].value
-    assert "Officetel" in by_key["housing_type"].value
+    assert by_key["price"].constraint_note == "보증금 이내 (≤ 2,000만원), 월세 이내 (≤ 100만원)"
+    assert "월세" in by_key["deal"].value
+    assert "오피스텔" in by_key["housing_type"].value
 
     fits = {fit.label: fit for fit in inspection.commute_fits}
     assert fits["Work"].satisfied is True
@@ -185,9 +185,9 @@ def test_precision_caveat_flags_approximate_precisions_and_stays_silent_for_exac
     road_note = precision_caveat(Precision.ROAD)
     road_dong_note = precision_caveat(Precision.ROAD_DONG)
 
-    assert dong_note is not None and "dong" in dong_note
-    assert road_note is not None and "road" in road_note
-    assert road_dong_note is not None and "road_dong" in road_dong_note
+    assert dong_note is not None and "동 단위" in dong_note
+    assert road_note is not None and "도로명 단위" in road_note
+    assert road_dong_note is not None and "동·도로명 단위" in road_dong_note
 
     criteria = SearchCriteria(commute_constraints=(), budget=Budget())
     dong_cand = _sample_candidate(precision=Precision.DONG)
@@ -220,8 +220,8 @@ def test_inspection_reports_above_budget_and_below_floor_space_when_relaxed_cand
     )
 
     by_key = {attr.key: attr for attr in inspection.attributes}
-    assert by_key["price"].constraint_note == "above ≤ 30,000만원"
-    assert by_key["floor_space"].constraint_note == "below ≥ 60.0 m²"
+    assert by_key["price"].constraint_note == "예산 초과 (≤ 30,000만원)"
+    assert by_key["floor_space"].constraint_note == "미달 (≥ 60.0 m²)"
 
 
 def test_find_candidate_by_key_matches_compound_key_or_returns_none() -> None:
@@ -317,7 +317,7 @@ def test_inspection_card_live_listings_idle_emits_fetch_action() -> None:
     assert action.fetch_live_listings_clicked is False
     assert action.refresh_live_listings_clicked is False
 
-    check_btn = next(b for b in at.button if b.label == "Check live listings")
+    check_btn = next(b for b in at.button if b.label == "실시간 매물 확인")
     check_btn.click().run(timeout=15)
     assert not at.exception
 
@@ -358,19 +358,19 @@ def test_inspection_card_live_listings_ready_renders_matches_timestamp_and_refre
     assert not at.exception
 
     markdown_text = "\n".join(md.value for md in at.markdown)
-    assert "Jeonse (전세)" in markdown_text
+    assert "**전세**" in markdown_text
     assert "42,000만원" in markdown_text
     assert "59.8 m²" in markdown_text
     assert "12/20층" in markdown_text
     assert "https://new.land.naver.com/complexes/100?a=APT&articleNo=art-1" in markdown_text
-    assert "Wolse (월세)" in markdown_text
+    assert "**월세**" in markdown_text
     assert "2,000만원 / 월 95만원" in markdown_text
     assert "84.2 m²" in markdown_text
     assert "5/20층" in markdown_text
     assert "https://new.land.naver.com/complexes/100?a=APT&articleNo=art-2" in markdown_text
     assert any("2026-12-12T03:10:00+00:00" in c.value for c in at.caption)
 
-    refresh_btn = next(b for b in at.button if b.label == "Refresh listings")
+    refresh_btn = next(b for b in at.button if b.label == "매물 새로고침")
     refresh_btn.click().run(timeout=15)
     assert not at.exception
     assert at.session_state["action"].refresh_live_listings_clicked is True
@@ -388,9 +388,9 @@ def test_inspection_card_live_listings_ready_zero_matches_shows_cached_count_not
 
     at = _render_inspection_card_app(state)
     assert not at.exception
-    assert any("3" in info.value and "criteria" in info.value.lower() for info in at.info)
+    assert any("3" in info.value and "조건" in info.value for info in at.info)
     assert any("2026-12-12T03:11:00+00:00" in c.value for c in at.caption)
-    assert any(b.label == "Refresh listings" for b in at.button)
+    assert any(b.label == "매물 새로고침" for b in at.button)
 
 
 def test_inspection_card_live_listings_unavailable_shows_notice_and_refresh() -> None:
@@ -402,10 +402,10 @@ def test_inspection_card_live_listings_unavailable_shows_notice_and_refresh() ->
 
     at = _render_inspection_card_app(state)
     assert not at.exception
-    assert any("Naver Land" in info.value for info in at.info)
+    assert any("네이버 부동산" in info.value for info in at.info)
     assert any("2026-12-12T03:12:00+00:00" in c.value for c in at.caption)
 
-    refresh_btn = next(b for b in at.button if b.label == "Refresh listings")
+    refresh_btn = next(b for b in at.button if b.label == "매물 새로고침")
     refresh_btn.click().run(timeout=15)
     assert not at.exception
     assert at.session_state["action"].refresh_live_listings_clicked is True
@@ -424,7 +424,7 @@ def test_inspection_card_live_listings_failed_shows_warning_and_retry() -> None:
         "Playwright timed out waiting for listings response" in w.value for w in at.warning
     )
 
-    retry_btn = next(b for b in at.button if b.label == "Retry live listings")
+    retry_btn = next(b for b in at.button if b.label == "실시간 매물 다시 시도")
     retry_btn.click().run(timeout=15)
     assert not at.exception
     assert at.session_state["action"].refresh_live_listings_clicked is True

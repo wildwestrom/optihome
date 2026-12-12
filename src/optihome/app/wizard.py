@@ -51,9 +51,9 @@ from optihome.domain import (
 from optihome.ports import Classifier, LLMClient, LLMError
 
 INITIAL_WIZARD_PROMPT: str = (
-    "Tell me what kind of home you're looking for — where do you need to commute to "
-    "(and your max travel time), plus any budget, deal type (매매/전세/월세), housing type, "
-    "or minimum floor space you already have in mind."
+    "어떤 집을 찾고 계신지 편하게 말씀해 주세요! 통근 목적지와 최대 통근 시간, "
+    "예산, 거래 유형(매매/전세/월세), 주거 형태, 최소 전용면적 중 정해 두신 조건이 "
+    "있다면 함께 알려주세요."
 )
 
 
@@ -290,7 +290,7 @@ class WizardController:
                 relaxation_status=RelaxationStatus.FAILED,
                 relaxation_job_id=None,
                 relaxation_error=job_result.error
-                or "Background relaxation could not produce additional candidates.",
+                or "조건 완화를 적용해도 추가 후보 단지를 찾지 못했어요.",
                 relaxation_error_diagnostics=job_result.error_diagnostics,
                 relaxation_diagnostics=RelaxationDiagnostics(
                     run_id=poll_ctx.run_id,
@@ -349,7 +349,7 @@ class WizardController:
                 state,
                 relaxation_status=RelaxationStatus.FAILED,
                 relaxation_job_id=None,
-                relaxation_error=f"Could not summarize relaxation update: {exc}",
+                relaxation_error=f"조건 완화 안내를 요약하지 못했어요: {exc}",
                 relaxation_error_diagnostics=err_diag,
                 relaxation_diagnostics=RelaxationDiagnostics(
                     run_id=poll_ctx.run_id,
@@ -404,7 +404,7 @@ class WizardController:
         if not cleaned:
             return replace(
                 state,
-                error_message="Please enter a reply to continue.",
+                error_message="계속하려면 답변을 입력해 주세요.",
                 error_diagnostics=None,
             )
 
@@ -496,7 +496,7 @@ class WizardController:
                 resolved_outcome=state.resolved_outcome,
                 run_id=state.run_id,
                 last_user_text=cleaned,
-                error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
+                error_message=f"{exc} 더 구체적인 주소, 지하철역 또는 랜드마크를 입력해 주세요.",
                 locked_relaxations=state.locked_relaxations,
                 selected_candidate_key=reconciled.selected_candidate_key,
                 neighborhood_assessment=reconciled.neighborhood_assessment,
@@ -591,7 +591,7 @@ class WizardController:
                     if state.pending_relaxation is not None
                     else RelaxationStatus.IDLE,
                     last_user_text=cleaned,
-                    error_message=f"{exc}. Please enter a more specific address, station, or landmark.",
+                    error_message=f"{exc} 더 구체적인 주소, 지하철역 또는 랜드마크를 입력해 주세요.",
                     error_diagnostics=err_diag,
                     turn_diagnostics=TurnDiagnostics(
                         run_id=state.run_id,

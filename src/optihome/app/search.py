@@ -142,8 +142,8 @@ class SearchService:
             destination = geo_res.location
             if destination is None:
                 raise DestinationNotFoundError(
-                    f"Could not geocode destination {constraint.label!r}: "
-                    f"{constraint.destination_query!r}",
+                    f"목적지 {constraint.label!r}({constraint.destination_query!r})의 "
+                    "위치를 찾지 못했어요.",
                     geocode_diagnostics=geo_res.diagnostics,
                     run_context=run_context,
                 )

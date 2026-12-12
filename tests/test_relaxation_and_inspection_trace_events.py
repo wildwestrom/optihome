@@ -618,7 +618,7 @@ def test_candidate_selected_trace_events_cover_sources_noop_close_and_reselectio
         assert not at.exception
 
         # 4. Close inspection emits no candidate_selected; re-selecting c2 via runtime emits again
-        next(b for b in at.button if b.label == "Close").click().run(timeout=15)
+        next(b for b in at.button if b.label == "닫기").click().run(timeout=15)
         assert not at.exception
         closed_state = at.session_state["wizard_state"]
         assert runtime.select_candidate(closed_state, None) is closed_state
@@ -937,7 +937,7 @@ def test_concurrent_background_relaxation_and_streamlit_main_thread_produce_vali
 
         # Release background relaxation worker concurrently with Streamlit assessment + polling
         allow_worker_continue.set()
-        next(b for b in at.button if b.label == "Generate neighborhood assessment").click().run(
+        next(b for b in at.button if b.label == "주변 환경 분석 생성").click().run(
             timeout=15
         )
         assert not at.exception

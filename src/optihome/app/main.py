@@ -34,9 +34,9 @@ from optihome.ui.wizard import (
 )
 
 _OUTCOME_LABELS: dict[SearchOutcome, str] = {
-    SearchOutcome.TOO_FEW: f"Too few candidates (< {MIN_CANDIDATES})",
-    SearchOutcome.TARGET_REACHED: f"Target reached ({MIN_CANDIDATES}–{MAX_CANDIDATES} or topics done)",
-    SearchOutcome.TOO_MANY: f"Too many candidates (> {MAX_CANDIDATES})",
+    SearchOutcome.TOO_FEW: f"후보 부족 ({MIN_CANDIDATES}곳 미만)",
+    SearchOutcome.TARGET_REACHED: f"적정 범위 ({MIN_CANDIDATES}–{MAX_CANDIDATES}곳 또는 조건 입력 완료)",
+    SearchOutcome.TOO_MANY: f"후보 과다 ({MAX_CANDIDATES}곳 초과)",
 }
 
 
@@ -106,12 +106,12 @@ def _render_result_summary(
 ) -> None:
     display_outcome = resolved_outcome or result.outcome
     col1, col2, col3 = st.columns(3)
-    col1.metric("Candidates", f"{len(result.candidates):,}")
-    col2.metric("Matching transactions", f"{result.total_matching_transactions:,}")
-    col3.metric("Search outcome", _OUTCOME_LABELS[display_outcome])
+    col1.metric("후보 단지", f"{len(result.candidates):,}곳")
+    col2.metric("일치하는 실거래", f"{result.total_matching_transactions:,}건")
+    col3.metric("검색 상태", _OUTCOME_LABELS[display_outcome])
 
     if result.required_intersection_geojson is None:
-        st.info("Required commute areas do not overlap — 0 candidates found.")
+        st.info("필수 통근 권역이 서로 겹치지 않아 검색된 후보가 없어요.")
 
     parts = [rc.summary_label for rc in result.resolved_constraints]
     if parts:
@@ -119,8 +119,8 @@ def _render_result_summary(
 
     if max_map_markers is not None and len(result.candidates) > max_map_markers:
         st.caption(
-            f"Showing top {max_map_markers:,} of {len(result.candidates):,} candidates on the map "
-            "— narrow your search in the wizard to inspect all pins."
+            f"전체 {len(result.candidates):,}곳 중 상위 {max_map_markers:,}곳만 지도에 표시돼요 "
+            "— 마법사에서 조건을 더 좁히면 모든 핀을 확인할 수 있어요."
         )
 
 
@@ -163,7 +163,7 @@ def run() -> None:
             st.rerun()
         elif action.submitted_text is not None:
             runtime = _get_active_runtime()
-            with st.spinner("Updating your search..."):
+            with st.spinner("검색 조건을 업데이트하고 있어요..."):
                 st.session_state["wizard_state"] = runtime.submit_reply(
                     state,
                     action.submitted_text,
@@ -233,7 +233,7 @@ def run() -> None:
                     if inspection_action.close_clicked:
                         _select_candidate_and_rerun(runtime, state, None)
                     elif inspection_action.assess_neighborhood_clicked:
-                        with st.spinner("Generating neighborhood assessment..."):
+                        with st.spinner("주변 환경 분석을 생성하고 있어요..."):
                             st.session_state["wizard_state"] = runtime.assess_neighborhood(state)
                         st.rerun()
                     elif (
@@ -242,9 +242,9 @@ def run() -> None:
                     ):
                         force_refresh = inspection_action.refresh_live_listings_clicked
                         spinner_text = (
-                            "Refreshing live listings..."
+                            "실시간 매물을 새로고침하고 있어요..."
                             if force_refresh
-                            else "Checking live listings..."
+                            else "실시간 매물을 확인하고 있어요..."
                         )
                         with st.spinner(spinner_text):
                             st.session_state["wizard_state"] = runtime.fetch_live_listings(

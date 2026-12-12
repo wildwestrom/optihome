@@ -550,7 +550,7 @@ class OptiHomeRuntime:
         )
         return replace(
             state,
-            error_message=f"Could not process reply: {exc}",
+            error_message=f"답변을 처리하지 못했어요: {exc}",
             error_diagnostics=error_diag,
             turn_diagnostics=turn_diag,
         )

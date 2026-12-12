@@ -267,7 +267,7 @@ def test_gemini_client_wraps_validation_empty_and_sdk_errors_with_raw_text(
         error_factory=LLMError,
         clock=_FakeClock([5.0, 5.042]),
     )
-    with pytest.raises(LLMError, match="invalid test parse JSON") as exc_info:
+    with pytest.raises(LLMError, match="올바르지 않은 test parse JSON") as exc_info:
         schema_err_client.generate_json(
             schema=_TestSchema,
             system_instruction="Extract",
@@ -286,7 +286,7 @@ def test_gemini_client_wraps_validation_empty_and_sdk_errors_with_raw_text(
         client_factory=lambda: _FakeGeminiClient(response=SimpleNamespace(text="   ")),
         clock=_FakeClock([2.0, 2.01]),
     )
-    with pytest.raises(GeminiError, match="empty test parse") as empty_info:
+    with pytest.raises(GeminiError, match="빈 test parse 응답") as empty_info:
         whitespace_client.generate_json(
             schema=_TestSchema,
             system_instruction="Extract",

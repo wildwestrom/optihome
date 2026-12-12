@@ -16,12 +16,26 @@ from optihome.domain import (
     NeighborhoodAssessment,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
+    Priority,
+    TransportMode,
 )
 
 _DEAL_LABELS: dict[Deal, str] = {
-    Deal.SALE: "Sale (매매)",
-    Deal.JEONSE: "Jeonse (전세)",
-    Deal.WOLSE: "Wolse (월세)",
+    Deal.SALE: "매매",
+    Deal.JEONSE: "전세",
+    Deal.WOLSE: "월세",
+}
+
+_TRANSPORT_LABELS: dict[TransportMode, str] = {
+    TransportMode.PUBLIC_TRANSPORT: "대중교통",
+    TransportMode.DRIVING: "자가용",
+    TransportMode.WALKING: "도보",
+    TransportMode.CYCLING: "자전거",
+}
+
+_PRIORITY_LABELS: dict[Priority, str] = {
+    Priority.REQUIRED: "필수",
+    Priority.PREFERRED: "선호",
 }
 
 
@@ -42,13 +56,13 @@ def _candidate_widget_suffix(inspection: CandidateInspection) -> str:
 
 def render_neighborhood_assessment(assessment: NeighborhoodAssessment) -> None:
     """Render a ``NeighborhoodAssessment`` inside the inspection card."""
-    st.markdown(f"**Neighborhood Assessment**  \n{assessment.summary}")
+    st.markdown(f"**주변 환경 분석**  \n{assessment.summary}")
     if assessment.highlights:
         lines = "\n".join(f"- {item}" for item in assessment.highlights)
-        st.markdown(f"**Highlights**\n{lines}")
+        st.markdown(f"**장점**\n{lines}")
     if assessment.concerns:
         lines = "\n".join(f"- {item}" for item in assessment.concerns)
-        st.markdown(f"**Considerations**\n{lines}")
+        st.markdown(f"**고려 사항**\n{lines}")
 
 
 def _render_neighborhood_section(
@@ -65,15 +79,15 @@ def _render_neighborhood_section(
         return False
 
     if status is NeighborhoodAssessmentStatus.UNAVAILABLE:
-        st.info("No neighborhood assessment available for this candidate.")
+        st.info("이 후보 단지의 주변 환경 분석 정보가 아직 없어요.")
         return False
 
     if status is NeighborhoodAssessmentStatus.FAILED:
-        detail = neighborhood_assessment.error or "Unknown error."
-        st.warning(f"Neighborhood assessment unavailable: {detail}")
+        detail = neighborhood_assessment.error or "알 수 없는 오류가 발생했어요."
+        st.warning(f"주변 환경 분석을 불러오지 못했어요: {detail}")
 
     btn_key = f"generate_neighborhood_assessment_{_candidate_widget_suffix(inspection)}"
-    return st.button("Generate neighborhood assessment", key=btn_key)
+    return st.button("주변 환경 분석 생성", key=btn_key)
 
 
 def _format_live_listing_price(listing: LiveListing) -> str:
@@ -94,7 +108,7 @@ def _format_live_listing_line(listing: LiveListing) -> str:
         parts.append(floor)
     url = listing.listing_url.strip()
     if url:
-        parts.append(f"[Naver Land]({url})")
+        parts.append(f"[네이버 부동산]({url})")
     return "- " + " · ".join(parts)
 
 
@@ -102,10 +116,10 @@ def _render_live_listings_refresh_footer(
     live_listings: LiveListingsState,
     suffix: str,
     *,
-    button_label: str = "Refresh listings",
+    button_label: str = "매물 새로고침",
 ) -> tuple[bool, bool]:
     if live_listings.fetched_at:
-        st.caption(f"Last updated: {live_listings.fetched_at}")
+        st.caption(f"최근 업데이트: {live_listings.fetched_at}")
     refresh_clicked = st.button(button_label, key=f"refresh_live_listings_{suffix}")
     return False, refresh_clicked
 
@@ -115,7 +129,7 @@ def _render_live_listings_section(
     live_listings: LiveListingsState,
 ) -> tuple[bool, bool]:
     """Render the live listings section and return ``(fetch_clicked, refresh_clicked)``."""
-    st.markdown("**Live Listings**")
+    st.markdown("**실시간 매물**")
     suffix = _candidate_widget_suffix(inspection)
     status = live_listings.status
 
@@ -125,27 +139,27 @@ def _render_live_listings_section(
             st.markdown("\n".join(lines))
         elif live_listings.total_cached_count > 0:
             st.info(
-                f"Found {live_listings.total_cached_count} active listing(s) at this building, "
-                "but none match your current search criteria."
+                f"이 건물에서 {live_listings.total_cached_count}개의 실시간 매물을 찾았지만, "
+                "현재 검색 조건에 맞는 매물이 없어요."
             )
         else:
-            st.info("No active live listings currently found for this building.")
+            st.info("현재 이 건물에 등록된 실시간 매물이 없어요.")
         return _render_live_listings_refresh_footer(live_listings, suffix)
 
     if status is LiveListingsStatus.UNAVAILABLE:
-        st.info("No Naver Land listings were matched for this building and housing type.")
+        st.info("이 건물 및 주택 유형과 일치하는 네이버 부동산 매물을 찾지 못했어요.")
         return _render_live_listings_refresh_footer(live_listings, suffix)
 
     if status is LiveListingsStatus.FAILED:
-        detail = live_listings.error or "Unknown error."
-        st.warning(f"Live listings unavailable: {detail}")
+        detail = live_listings.error or "알 수 없는 오류가 발생했어요."
+        st.warning(f"실시간 매물을 불러오지 못했어요: {detail}")
         return _render_live_listings_refresh_footer(
             live_listings,
             suffix,
-            button_label="Retry live listings",
+            button_label="실시간 매물 다시 시도",
         )
 
-    fetch_clicked = st.button("Check live listings", key=f"fetch_live_listings_{suffix}")
+    fetch_clicked = st.button("실시간 매물 확인", key=f"fetch_live_listings_{suffix}")
     return fetch_clicked, False
 
 
@@ -170,7 +184,7 @@ def render_candidate_inspection_card(
                 st.caption(inspection.address)
         with close_col:
             close_clicked = st.button(
-                "Close",
+                "닫기",
                 key="close_candidate_inspection",
                 width="stretch",
             )
@@ -188,13 +202,17 @@ def render_candidate_inspection_card(
         if inspection.commute_fits:
             commute_lines: list[str] = []
             for fit in inspection.commute_fits:
-                mode_label = fit.transport_mode.value.replace("_", " ")
-                status = "Within limit" if fit.satisfied else "Outside limit"
-                commute_lines.append(
-                    f"- **[{fit.priority.value.title()}] {fit.label}** "
-                    f"(≤ {fit.max_travel_minutes}m, {mode_label}): {status}"
+                mode_label = _TRANSPORT_LABELS.get(
+                    fit.transport_mode,
+                    fit.transport_mode.value.replace("_", " "),
                 )
-            st.markdown("**Commute Fit**\n" + "\n".join(commute_lines))
+                priority_label = _PRIORITY_LABELS.get(fit.priority, fit.priority.value)
+                status = "조건 충족" if fit.satisfied else "기준 초과"
+                commute_lines.append(
+                    f"- **[{priority_label}] {fit.label}** "
+                    f"({fit.max_travel_minutes}분 이내, {mode_label}): {status}"
+                )
+            st.markdown("**통근 적합도**\n" + "\n".join(commute_lines))
 
         st.divider()
         assess_clicked = _render_neighborhood_section(inspection, assessment_state)

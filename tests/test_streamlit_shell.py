@@ -368,7 +368,7 @@ def test_guided_wizard_updates_constraints_map_and_ranked_results_live(
         at.button[0].click().run(timeout=15)
 
         assert not at.exception
-        assert any(m.label == "Candidates" and m.value == "15" for m in at.metric)
+        assert any(m.label == "후보 단지" and m.value == "15곳" for m in at.metric)
         assert any("Next step prompt for extra_commute" in md.value for md in at.markdown)
         assert any("50,000만원" in md.value for md in at.markdown)
 
@@ -381,7 +381,7 @@ def test_guided_wizard_updates_constraints_map_and_ranked_results_live(
         assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
         assert len(state.last_result.candidates) == 15
         assert any("테스트아파트 1" in md.value for md in at.markdown)
-        assert any("all 15 shown on map" in c.value for c in at.caption)
+        assert any("지도에 전체 15곳 표시" in c.value for c in at.caption)
 
 
 def test_streamlit_sparse_results_runs_background_relaxation_and_reports_update(
@@ -427,7 +427,7 @@ def test_streamlit_sparse_results_runs_background_relaxation_and_reports_update(
         state = at.session_state["wizard_state"]
         assert state.relaxation_status is RelaxationStatus.READY
         assert state.pending_relaxation is not None
-        assert any(m.label == "Candidates" and m.value == "6" for m in at.metric)
+        assert any(m.label == "후보 단지" and m.value == "6곳" for m in at.metric)
         assert any("+5" in md.value for md in at.markdown)
 
         # User accepts eased constraints -> transitions to TARGET_REACHED
@@ -483,13 +483,13 @@ def test_clicking_candidate_pin_displays_user_driven_inspection_card_and_precisi
         assert not at.exception
         assert any(selected.building_name in sh.value for sh in at.subheader)
         assert any("30,000만원" in md.value for md in at.markdown)
-        assert any("dong" in info.value for info in at.info)
+        assert any("동 단위" in info.value for info in at.info)
         # Unrequested attributes (floor space, transaction count) must not appear in the inspection card
         assert not any("59.5 m²" in md.value for md in at.markdown)
-        assert not any("Transactions" in md.value for md in at.markdown)
+        assert not any("실거래" in md.value for md in at.markdown)
 
         # Closing the card clears selection and does not immediately reopen on the same click payload
-        close_btn = next(b for b in at.button if b.label == "Close")
+        close_btn = next(b for b in at.button if b.label == "닫기")
         close_btn.click().run(timeout=15)
         assert not at.exception
         assert not any(selected.building_name in sh.value for sh in at.subheader)
@@ -540,7 +540,7 @@ def test_inspection_card_requests_neighborhood_assessment_through_runtime_and_us
         # Pin selection is instant: assessor has not been called yet, button is shown
         assert not at.exception
         assert assessor.calls == []
-        gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        gen_btn = next(b for b in at.button if b.label == "주변 환경 분석 생성")
 
         # Clicking the button executes through runtime orchestration and displays the assessment
         gen_btn.click().run(timeout=15)
@@ -561,12 +561,12 @@ def test_inspection_card_requests_neighborhood_assessment_through_runtime_and_us
         assert any("On-demand report for" in md.value for md in at.markdown)
 
         # Closing, re-opening the same pin, and requesting again hits the single SqliteApiCache
-        next(b for b in at.button if b.label == "Close").click().run(timeout=15)
+        next(b for b in at.button if b.label == "닫기").click().run(timeout=15)
         assert not at.exception
         click_payload["last_object_clicked_count"] = 2
         at.run(timeout=15)
         assert not at.exception
-        reopened_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        reopened_btn = next(b for b in at.button if b.label == "주변 환경 분석 생성")
         reopened_btn.click().run(timeout=15)
         assert not at.exception
         assert assessor.calls == [selected.location_id]
@@ -618,7 +618,7 @@ def test_neighborhood_assessment_degrades_gracefully_on_error_and_allows_retry(
         click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
         at.run(timeout=15)
 
-        gen_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        gen_btn = next(b for b in at.button if b.label == "주변 환경 분석 생성")
         gen_btn.click().run(timeout=15)
 
         assert not at.exception
@@ -636,7 +636,7 @@ def test_neighborhood_assessment_degrades_gracefully_on_error_and_allows_retry(
         assert any("Gemini temporarily unavailable" in w.value for w in at.warning)
 
         # Retrying after transient outage succeeds and clears the warning
-        retry_btn = next(b for b in at.button if b.label == "Generate neighborhood assessment")
+        retry_btn = next(b for b in at.button if b.label == "주변 환경 분석 생성")
         retry_btn.click().run(timeout=15)
         assert not at.exception
         assert len(failing_assessor.calls) == 2
@@ -679,7 +679,7 @@ def test_neighborhood_assessment_displays_info_when_assessor_returns_none(
         click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
         at.run(timeout=15)
 
-        next(b for b in at.button if b.label == "Generate neighborhood assessment").click().run(
+        next(b for b in at.button if b.label == "주변 환경 분석 생성").click().run(
             timeout=15
         )
         assert not at.exception
@@ -687,7 +687,7 @@ def test_neighborhood_assessment_displays_info_when_assessor_returns_none(
             at.session_state["wizard_state"].neighborhood_assessment.status
             is NeighborhoodAssessmentStatus.UNAVAILABLE
         )
-        assert any("No neighborhood assessment available" in info.value for info in at.info)
+        assert any("주변 환경 분석 정보가 아직 없어요" in info.value for info in at.info)
 
 
 def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
@@ -716,7 +716,7 @@ def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
         at_small.button[0].click().run(timeout=15)
 
         assert not at_small.exception
-        assert not any("candidates on the map" in c.value for c in at_small.caption)
+        assert not any("지도에 표시돼요" in c.value for c in at_small.caption)
 
     # Case 2: exceeds map cap -> capped-map notice renders and ranked caption is honest
     total = DEFAULT_MAX_MAP_MARKERS + 50
@@ -745,9 +745,9 @@ def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
         at_large.button[0].click().run(timeout=15)
 
         assert not at_large.exception
-        assert any(m.label == "Candidates" and m.value == f"{total:,}" for m in at_large.metric)
+        assert any(m.label == "후보 단지" and m.value == f"{total:,}곳" for m in at_large.metric)
         expected_notice = (
-            f"Showing top {DEFAULT_MAX_MAP_MARKERS:,} of {total:,} candidates on the map"
+            f"전체 {total:,}곳 중 상위 {DEFAULT_MAX_MAP_MARKERS:,}곳만 지도에 표시돼요"
         )
         assert any(expected_notice in c.value for c in at_large.caption)
 
@@ -757,9 +757,9 @@ def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
 
         assert not at_large.exception
         assert any(
-            f"top {DEFAULT_MAX_MAP_MARKERS:,} shown on map" in c.value for c in at_large.caption
+            f"지도에는 상위 {DEFAULT_MAX_MAP_MARKERS:,}곳 표시" in c.value for c in at_large.caption
         )
-        assert not any(f"all {total:,} shown on map" in c.value for c in at_large.caption)
+        assert not any(f"지도에 전체 {total:,}곳 표시" in c.value for c in at_large.caption)
 
 
 def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores_state(
@@ -814,7 +814,7 @@ def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores
         )
 
         inspect_btn = next(b for b in at.button if b.key == btn_key)
-        assert inspect_btn.label == "Inspect"
+        assert inspect_btn.label == "상세 보기"
         assert not inspect_btn.disabled
 
         seen_selected_keys.clear()
@@ -828,7 +828,7 @@ def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores
         assert assessor.calls == []
 
         # Requesting neighborhood assessment flows through runtime and displays the assessment
-        next(b for b in at.button if b.label == "Generate neighborhood assessment").click().run(
+        next(b for b in at.button if b.label == "주변 환경 분석 생성").click().run(
             timeout=15
         )
         assert not at.exception
@@ -837,12 +837,12 @@ def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores
 
         # Ranked list reflects the selected state with a disabled "Inspecting" button
         selected_btn = next(b for b in at.button if b.key == btn_key)
-        assert selected_btn.label == "Inspecting"
+        assert selected_btn.label == "상세 보는 중"
         assert selected_btn.disabled
 
         # Closing the inspection card clears selection, updates render_map, and restores "Inspect"
         seen_selected_keys.clear()
-        close_btn = next(b for b in at.button if b.label == "Close")
+        close_btn = next(b for b in at.button if b.label == "닫기")
         close_btn.click().run(timeout=15)
         assert not at.exception
 
@@ -850,7 +850,7 @@ def test_ranked_candidate_inspect_button_opens_card_syncs_map_and_close_restores
         assert seen_selected_keys[-1] is None
         assert not any(target.building_name in sh.value for sh in at.subheader)
         restored_btn = next(b for b in at.button if b.key == btn_key)
-        assert restored_btn.label == "Inspect"
+        assert restored_btn.label == "상세 보기"
         assert not restored_btn.disabled
 
 
@@ -918,7 +918,7 @@ def test_map_pin_click_immediately_syncs_render_map_highlight_without_looping(
         assert seen_selected_keys == [None, selected_key]
         assert any(selected.building_name in sh.value for sh in at.subheader)
         ranked_btn = next(b for b in at.button if b.key == btn_key)
-        assert ranked_btn.label == "Inspecting"
+        assert ranked_btn.label == "상세 보는 중"
         assert ranked_btn.disabled
 
         # A subsequent rerun with the same click payload does not re-trigger another rerun
@@ -1012,9 +1012,9 @@ def test_streamlit_shell_delegates_to_runtime_and_rotates_run_id_on_start_over(
         after_turn = at.session_state["wizard_state"]
         assert after_turn.run_id == initial_run_id
         assert after_turn.resolved_outcome is SearchOutcome.TARGET_REACHED
-        assert any(m.label == "Candidates" and m.value == "5" for m in at.metric)
+        assert any(m.label == "후보 단지" and m.value == "5곳" for m in at.metric)
 
-        start_over_btn = next(b for b in at.button if b.label == "Start over")
+        start_over_btn = next(b for b in at.button if b.label == "처음부터 다시")
         start_over_btn.click().run(timeout=15)
 
         assert not at.exception
@@ -1104,7 +1104,7 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         assert not at.exception
         assert provider.calls == []
         assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.IDLE
-        check_btn = next(b for b in at.button if b.label == "Check live listings")
+        check_btn = next(b for b in at.button if b.label == "실시간 매물 확인")
 
         # Clicking Check live listings calls provider with force_refresh=False and renders matches
         check_btn.click().run(timeout=15)
@@ -1121,7 +1121,7 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         assert any(live_state.fetched_at in c.value for c in at.caption)
 
         # Closing and reopening the same pin immediately renders cached listings without re-scraping
-        next(b for b in at.button if b.label == "Close").click().run(timeout=15)
+        next(b for b in at.button if b.label == "닫기").click().run(timeout=15)
         assert not at.exception
         click_payload["last_object_clicked_count"] = 2
         at.run(timeout=15)
@@ -1131,7 +1131,7 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         assert any("29,000만원" in md.value for md in at.markdown)
 
         # Clicking Refresh listings busts only this candidate's cache (force_refresh=True)
-        refresh_btn = next(b for b in at.button if b.label == "Refresh listings")
+        refresh_btn = next(b for b in at.button if b.label == "매물 새로고침")
         refresh_btn.click().run(timeout=15)
         assert not at.exception
         assert provider.calls == [(selected.location_id, False), (selected.location_id, True)]
@@ -1204,28 +1204,28 @@ def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_match
         at.run(timeout=15)
 
         # 1. FAILED: warning with error detail and retry button
-        next(b for b in at.button if b.label == "Check live listings").click().run(timeout=15)
+        next(b for b in at.button if b.label == "실시간 매물 확인").click().run(timeout=15)
         assert not at.exception
         assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.FAILED
         assert any("Naver Land scrape timed out" in w.value for w in at.warning)
 
         # 2. Retry -> UNAVAILABLE: clear notice and Refresh listings button
-        next(b for b in at.button if b.label == "Retry live listings").click().run(timeout=15)
+        next(b for b in at.button if b.label == "실시간 매물 다시 시도").click().run(timeout=15)
         assert not at.exception
         assert (
             at.session_state["wizard_state"].live_listings.status
             is LiveListingsStatus.UNAVAILABLE
         )
-        assert any("Naver Land" in info.value for info in at.info)
+        assert any("네이버 부동산" in info.value for info in at.info)
 
         # 3. Refresh -> READY with 1 cached listing that does not match criteria (0 filtered matches)
-        next(b for b in at.button if b.label == "Refresh listings").click().run(timeout=15)
+        next(b for b in at.button if b.label == "매물 새로고침").click().run(timeout=15)
         assert not at.exception
         state = at.session_state["wizard_state"]
         assert state.live_listings.status is LiveListingsStatus.READY
         assert state.live_listings.total_cached_count == 1
         assert state.live_listings.listings == ()
-        assert any("1" in info.value and "criteria" in info.value.lower() for info in at.info)
+        assert any("1" in info.value and "조건" in info.value for info in at.info)
         assert provider.calls == [
             (selected.location_id, False),
             (selected.location_id, True),
