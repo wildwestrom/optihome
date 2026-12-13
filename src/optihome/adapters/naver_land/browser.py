@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import shutil
+import threading
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol, Self
@@ -128,8 +130,25 @@ class FinApiTransport(Protocol):
         ...
 
 
+_RECOVERABLE_CLOSED_ERRORS: tuple[str, ...] = (
+    "Target page, context or browser has been closed",
+    "Playwright connection closed",
+)
+
+
+def _is_recoverable_closed_error(message: str) -> bool:
+    return any(token in message for token in _RECOVERABLE_CLOSED_ERRORS)
+
+
 class FinLandBrowserSession:
-    """Lazy, headless Playwright session parked on ``fin.land.naver.com/robots.txt``."""
+    """Lazy, headless Playwright session parked on ``fin.land.naver.com/robots.txt``.
+
+    ``playwright.sync_api`` binds its internal greenlet and event loop to the OS
+    thread that starts it. Because Streamlit executes each rerun (and cache
+    eviction callbacks) on different ``ScriptRunner`` threads, this session pins
+    all Playwright lifecycle operations onto a single lazy dedicated worker
+    thread so the browser stays warm and thread-affine across reruns.
+    """
 
     def __init__(
         self,
@@ -143,21 +162,37 @@ class FinLandBrowserSession:
         self._navigation_timeout_ms = navigation_timeout_ms
         self._fetch_timeout_ms = fetch_timeout_ms
         self._user_agent = user_agent
+        self._executor_lock = threading.Lock()
+        self._executor: ThreadPoolExecutor | None = None
         self._playwright: Any = None
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
 
-    def _ensure_page(self) -> Any:
+    def _get_executor(self) -> ThreadPoolExecutor:
+        with self._executor_lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="optihome-playwright",
+                )
+            return self._executor
+
+    def _ensure_page_on_worker(self) -> Any:
         if self._page is not None:
             try:
-                if not self._page.is_closed():
+                is_connected = (
+                    self._browser.is_connected()
+                    if self._browser is not None and hasattr(self._browser, "is_connected")
+                    else True
+                )
+                if is_connected and not self._page.is_closed():
                     return self._page
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("Resetting stale Playwright page: %s", exc)
-            self.close()
+            self._close_browser_on_worker()
         elif self._browser is not None or self._playwright is not None:
-            self.close()
+            self._close_browser_on_worker()
 
         executable = self._explicit_executable or resolve_browser_executable()
         try:
@@ -194,27 +229,24 @@ class FinLandBrowserSession:
             )
             return page
         except LiveListingError:
-            self.close()
+            self._close_browser_on_worker()
             raise
         except Exception as exc:
-            self.close()
+            self._close_browser_on_worker()
             raise LiveListingError(
                 f"헤드리스 브라우저를 실행하지 못했습니다 ({executable}): {exc}"
             ) from exc
 
-    def fetch_json(
+    def _fetch_json_on_worker(
         self,
         url: str,
-        *,
-        method: str = "GET",
-        body: Mapping[str, Any] | None = None,
+        method: str,
+        payload_body: dict[str, Any] | None,
     ) -> tuple[int, Any]:
-        """Issue an in-browser ``fetch`` on the ``fin.land`` origin and decode JSON."""
-        payload_body = dict(body) if body is not None else None
         raw: Any = None
         last_exc: Exception | None = None
         for attempt in range(2):
-            page = self._ensure_page()
+            page = self._ensure_page_on_worker()
             try:
                 raw = page.evaluate(
                     _FIN_FETCH_JS,
@@ -233,14 +265,14 @@ class FinLandBrowserSession:
                     try:
                         page.wait_for_load_state("load", timeout=self._navigation_timeout_ms)
                     except Exception:  # noqa: BLE001
-                        self.close()
+                        self._close_browser_on_worker()
                     continue
-                if attempt == 0 and "Target page, context or browser has been closed" in msg:
+                if attempt == 0 and _is_recoverable_closed_error(msg):
                     _LOGGER.debug(
-                        "Retrying Naver Land browser fetch after closed target: %s",
+                        "Retrying Naver Land browser fetch after closed target/connection: %s",
                         exc,
                     )
-                    self.close()
+                    self._close_browser_on_worker()
                     continue
                 break
 
@@ -261,8 +293,25 @@ class FinLandBrowserSession:
         except ValueError:
             return status, None
 
-    def close(self) -> None:
-        """Close browser and Playwright driver cleanly without leaking processes."""
+    def fetch_json(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        body: Mapping[str, Any] | None = None,
+    ) -> tuple[int, Any]:
+        """Issue an in-browser ``fetch`` on the ``fin.land`` origin and decode JSON."""
+        payload_body = dict(body) if body is not None else None
+        executor = self._get_executor()
+        return executor.submit(
+            self._fetch_json_on_worker,
+            url,
+            method,
+            payload_body,
+        ).result()
+
+    def _close_browser_on_worker(self) -> None:
+        """Close browser and Playwright driver on the owning worker thread."""
         resources = (
             (self._browser, "close"),
             (self._playwright, "stop"),
@@ -278,6 +327,21 @@ class FinLandBrowserSession:
                 getattr(resource, method_name)()
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("Ignoring Playwright teardown error (%s): %s", method_name, exc)
+
+    def close(self) -> None:
+        """Close browser, Playwright driver, and dedicated worker thread cleanly."""
+        with self._executor_lock:
+            executor = self._executor
+            self._executor = None
+        if executor is None:
+            self._close_browser_on_worker()
+            return
+        try:
+            executor.submit(self._close_browser_on_worker).result()
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Ignoring Playwright worker shutdown error: %s", exc)
+        finally:
+            executor.shutdown(wait=True)
 
     def __enter__(self) -> Self:
         return self

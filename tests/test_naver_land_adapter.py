@@ -768,6 +768,176 @@ def test_provider_context_manager_closes_transport() -> None:
     assert transport.closed is True
 
 
+def _make_thread_affine_playwright_module(
+    *,
+    fail_first_evaluate_with: Exception | None = None,
+) -> tuple[object, dict[str, object]]:
+    """Fake ``playwright.sync_api`` module that enforces Playwright's OS-thread affinity."""
+    import json
+    import threading
+    from types import SimpleNamespace
+
+    state: dict[str, object] = {
+        "starts": 0,
+        "stops": 0,
+        "browser_closes": 0,
+        "evaluate_threads": [],
+        "start_threads": [],
+        "stop_threads": [],
+        "fail_once": fail_first_evaluate_with,
+    }
+
+    class _FakePage:
+        def __init__(self, owner_thread: threading.Thread) -> None:
+            self._owner = owner_thread
+            self._closed = False
+
+        def _assert_same_thread(self) -> None:
+            if threading.current_thread() is not self._owner:
+                if not self._owner.is_alive():
+                    raise RuntimeError("Playwright connection closed")
+                raise RuntimeError("Cannot switch to a different thread")
+
+        def is_closed(self) -> bool:
+            return self._closed
+
+        def goto(self, url: str, *, wait_until: str = "load", timeout: int = 15_000) -> None:
+            self._assert_same_thread()
+
+        def evaluate(self, script: str, arg: list[object]) -> dict[str, object]:
+            self._assert_same_thread()
+            eval_threads = state["evaluate_threads"]
+            assert isinstance(eval_threads, list)
+            eval_threads.append(threading.current_thread())
+            exc = state["fail_once"]
+            if isinstance(exc, Exception):
+                state["fail_once"] = None
+                raise exc
+            return {"status": 200, "body": json.dumps({"ok": True, "url": arg[0]})}
+
+    class _FakeContext:
+        def __init__(self, owner_thread: threading.Thread) -> None:
+            self._owner = owner_thread
+
+        def new_page(self) -> _FakePage:
+            return _FakePage(self._owner)
+
+    class _FakeBrowser:
+        def __init__(self, owner_thread: threading.Thread) -> None:
+            self._owner = owner_thread
+            self._connected = True
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def new_context(self, **kwargs: object) -> _FakeContext:
+            return _FakeContext(self._owner)
+
+        def close(self) -> None:
+            if threading.current_thread() is not self._owner:
+                raise RuntimeError("Cannot close browser from a different thread")
+            self._connected = False
+            state["browser_closes"] = int(state["browser_closes"]) + 1  # type: ignore[arg-type]
+
+    class _FakeChromium:
+        def __init__(self, owner_thread: threading.Thread) -> None:
+            self._owner = owner_thread
+
+        def launch(self, **kwargs: object) -> _FakeBrowser:
+            return _FakeBrowser(self._owner)
+
+    class _FakePlaywright:
+        def __init__(self, owner_thread: threading.Thread) -> None:
+            self._owner = owner_thread
+            self.chromium = _FakeChromium(owner_thread)
+
+        def stop(self) -> None:
+            if threading.current_thread() is not self._owner:
+                raise RuntimeError("Cannot stop Playwright from a different thread")
+            stop_threads = state["stop_threads"]
+            assert isinstance(stop_threads, list)
+            stop_threads.append(threading.current_thread())
+            state["stops"] = int(state["stops"]) + 1  # type: ignore[arg-type]
+
+    class _FakeSyncPlaywrightManager:
+        def start(self) -> _FakePlaywright:
+            owner = threading.current_thread()
+            start_threads = state["start_threads"]
+            assert isinstance(start_threads, list)
+            start_threads.append(owner)
+            state["starts"] = int(state["starts"]) + 1  # type: ignore[arg-type]
+            return _FakePlaywright(owner)
+
+    fake_module = SimpleNamespace(sync_playwright=lambda: _FakeSyncPlaywrightManager())
+    return fake_module, state
+
+
+def test_browser_session_stays_thread_affine_across_caller_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import threading
+
+    from optihome.adapters.naver_land.browser import FinLandBrowserSession
+
+    fake_sync_api, state = _make_thread_affine_playwright_module()
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+
+    session = FinLandBrowserSession(executable_path="/usr/bin/helium")
+    results: list[tuple[int, object]] = []
+    errors: list[Exception] = []
+
+    def worker(url: str) -> None:
+        try:
+            results.append(session.fetch_json(url))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    # Thread 1 runs and exits (mirrors a finished Streamlit ScriptRunner rerun).
+    t1 = threading.Thread(target=worker, args=("https://fin.land.naver.com/first",))
+    t1.start()
+    t1.join()
+
+    # Thread 2 runs after Thread 1 has exited.
+    t2 = threading.Thread(target=worker, args=("https://fin.land.naver.com/second",))
+    t2.start()
+    t2.join()
+
+    # Close from a third (main) thread.
+    session.close()
+
+    assert errors == []
+    assert len(results) == 2
+    assert all(status == 200 for status, _ in results)
+    assert state["starts"] == 1
+    assert state["stops"] == 1
+    assert state["browser_closes"] == 1
+    # Every Playwright call happened on the same dedicated worker thread.
+    assert len(set(state["evaluate_threads"])) == 1  # type: ignore[arg-type]
+    assert state["start_threads"] == state["stop_threads"]
+
+
+def test_browser_session_recovers_from_playwright_connection_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from optihome.adapters.naver_land.browser import FinLandBrowserSession
+
+    fake_sync_api, state = _make_thread_affine_playwright_module(
+        fail_first_evaluate_with=RuntimeError("Playwright connection closed"),
+    )
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+
+    with FinLandBrowserSession(executable_path="/usr/bin/helium") as session:
+        status, payload = session.fetch_json("https://fin.land.naver.com/retry")
+
+    assert status == 200
+    assert payload == {"ok": True, "url": "https://fin.land.naver.com/retry"}
+    assert state["starts"] == 2
+    assert state["stops"] == 2
+
+
 @pytest.mark.skipif(
     os.environ.get("OPTIHOME_LIVE_NAVER_LAND_TEST") != "1",
     reason="Opt-in live Naver Land smoke test (set OPTIHOME_LIVE_NAVER_LAND_TEST=1 to run).",
