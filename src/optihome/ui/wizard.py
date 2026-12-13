@@ -217,9 +217,24 @@ def _format_live_verification_summary(
     return ""
 
 
+_WIZARD_INPUT_CSS = """
+<style>
+.st-key-wizard_step_form [data-testid="InputInstructions"],
+div[data-testid="stForm"] [data-testid="InputInstructions"] {
+    display: none !important;
+}
+.st-key-wizard_step_form textarea {
+    min-height: 5.5rem;
+    line-height: 1.5;
+}
+</style>
+"""
+
+
 def render_wizard_card(state: WizardState) -> WizardAction:
     """Render the single-step guided wizard card with open-ended text input."""
     with st.container(border=True):
+        st.html(_WIZARD_INPUT_CSS)
         st.caption(_step_heading(state))
         st.markdown(state.current_prompt)
 
@@ -269,7 +284,7 @@ def render_wizard_card(state: WizardState) -> WizardAction:
             reply = st.text_area(
                 "답변 입력",
                 placeholder=placeholder,
-                height=96,
+                height="content",
                 label_visibility="collapsed",
             )
             submitted = st.form_submit_button(

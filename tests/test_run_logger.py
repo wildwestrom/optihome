@@ -861,7 +861,10 @@ def test_live_streamlit_session_survives_unwritable_log_dir(
         at.text_area[0].input("강남역 30분 이내")
         at.button[0].click().run(timeout=15)
         assert not at.exception
-        assert any(m.label == "후보 단지" and m.value == "5곳" for m in at.metric)
+        assert any(
+            "optihome-result-summary" in h.value and "후보 단지" in h.value and "5곳" in h.value
+            for h in at.html
+        )
 
         next(b for b in at.button if b.label == "처음부터 다시").click().run(timeout=15)
         assert not at.exception

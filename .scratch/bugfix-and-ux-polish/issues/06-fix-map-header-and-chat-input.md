@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Above the map, candidate count, matching transaction count, search status, and commute summary render cleanly without clipping or ellipsis truncation at standard desktop viewport widths.
-- [ ] The wizard input box adapts its height to multi-line text input instead of staying locked at a tiny fixed pixel height.
-- [ ] No browser or Streamlit submit-hint tooltip ("Press Ctrl+Enter to submit form") overlaps typed text or placeholder text inside the input box.
-- [ ] Submitting text via button or keyboard shortcut continues to clear the input and advance the wizard cleanly.
+- [x] Above the map, candidate count, matching transaction count, search status, and commute summary render cleanly without clipping or ellipsis truncation at standard desktop viewport widths.
+- [x] The wizard input box adapts its height to multi-line text input instead of staying locked at a tiny fixed pixel height.
+- [x] No browser or Streamlit submit-hint tooltip ("Press Ctrl+Enter to submit form") overlaps typed text or placeholder text inside the input box.
+- [x] Submitting text via button or keyboard shortcut continues to clear the input and advance the wizard cleanly.

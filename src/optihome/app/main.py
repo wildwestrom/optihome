@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import streamlit as st
@@ -33,10 +35,40 @@ from optihome.ui.wizard import (
     render_wizard_card,
 )
 
-_OUTCOME_LABELS: dict[SearchOutcome, str] = {
-    SearchOutcome.TOO_FEW: f"후보 부족 ({MIN_CANDIDATES}곳 미만)",
-    SearchOutcome.TARGET_REACHED: f"적정 범위 ({MIN_CANDIDATES}–{MAX_CANDIDATES}곳 또는 조건 입력 완료)",
-    SearchOutcome.TOO_MANY: f"후보 과다 ({MAX_CANDIDATES}곳 초과)",
+
+@dataclass(frozen=True, slots=True)
+class _OutcomeDisplay:
+    """Display metadata for the map result summary status badge."""
+
+    label: str
+    detail: str
+    accent_color: str
+    background_color: str
+    border_color: str
+
+
+_OUTCOME_DISPLAY: dict[SearchOutcome, _OutcomeDisplay] = {
+    SearchOutcome.TOO_FEW: _OutcomeDisplay(
+        label="후보 부족",
+        detail=f"{MIN_CANDIDATES}곳 미만",
+        accent_color="#ef4444",
+        background_color="rgba(239, 68, 68, 0.10)",
+        border_color="rgba(239, 68, 68, 0.35)",
+    ),
+    SearchOutcome.TARGET_REACHED: _OutcomeDisplay(
+        label="적정 범위",
+        detail=f"{MIN_CANDIDATES}–{MAX_CANDIDATES}곳 또는 조건 입력 완료",
+        accent_color="#16a34a",
+        background_color="rgba(34, 197, 94, 0.10)",
+        border_color="rgba(34, 197, 94, 0.35)",
+    ),
+    SearchOutcome.TOO_MANY: _OutcomeDisplay(
+        label="후보 과다",
+        detail=f"{MAX_CANDIDATES}곳 초과",
+        accent_color="#d97706",
+        background_color="rgba(245, 158, 11, 0.10)",
+        border_color="rgba(245, 158, 11, 0.35)",
+    ),
 }
 
 
@@ -139,6 +171,59 @@ def _select_candidate_and_rerun(
     st.rerun()
 
 
+def _build_result_summary_html(
+    result: SearchResult,
+    display_outcome: SearchOutcome,
+) -> str:
+    """Build a responsive, non-truncating HTML summary strip for search results."""
+    outcome = _OUTCOME_DISPLAY[display_outcome]
+    candidate_count = html.escape(f"{len(result.candidates):,}곳")
+    tx_count = html.escape(f"{result.total_matching_transactions:,}건")
+    status_label = html.escape(outcome.label)
+    status_detail = html.escape(outcome.detail)
+
+    card_style = (
+        "flex: 0 1 auto; "
+        "padding: 0.55rem 0.85rem; "
+        "border-radius: 0.5rem; "
+        "border: 1px solid rgba(128, 128, 128, 0.25); "
+        "background: var(--secondary-background-color, rgba(128, 128, 128, 0.08));"
+    )
+    label_style = "font-size: 0.78rem; opacity: 0.75; line-height: 1.3; margin-bottom: 0.2rem;"
+    value_style = "font-size: 1.25rem; font-weight: 700; line-height: 1.3; white-space: nowrap;"
+    status_card_style = (
+        "flex: 1 1 13rem; "
+        "padding: 0.55rem 0.85rem; "
+        "border-radius: 0.5rem; "
+        f"border: 1px solid {outcome.border_color}; "
+        f"background: {outcome.background_color};"
+    )
+
+    return (
+        '<div class="optihome-result-summary" '
+        'style="display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.625rem;">'
+        f'<div style="{card_style}">'
+        f'<div style="{label_style}">후보 단지</div>'
+        f'<div style="{value_style}">{candidate_count}</div>'
+        "</div>"
+        f'<div style="{card_style}">'
+        f'<div style="{label_style}">일치하는 실거래</div>'
+        f'<div style="{value_style}">{tx_count}</div>'
+        "</div>"
+        f'<div style="{status_card_style}">'
+        f'<div style="{label_style}">검색 상태</div>'
+        '<div style="display: flex; flex-wrap: wrap; align-items: baseline; '
+        'gap: 0.25rem 0.5rem; line-height: 1.35;">'
+        f'<span style="font-size: 0.95rem; font-weight: 700; '
+        f'color: {outcome.accent_color}; white-space: nowrap;">{status_label}</span>'
+        f'<span style="font-size: 0.82rem; opacity: 0.85; '
+        f'overflow-wrap: anywhere;">{status_detail}</span>'
+        "</div>"
+        "</div>"
+        "</div>"
+    )
+
+
 def _render_result_summary(
     result: SearchResult,
     resolved_outcome: SearchOutcome | None,
@@ -146,10 +231,7 @@ def _render_result_summary(
     max_map_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
 ) -> None:
     display_outcome = resolved_outcome or result.outcome
-    col1, col2, col3 = st.columns(3)
-    col1.metric("후보 단지", f"{len(result.candidates):,}곳")
-    col2.metric("일치하는 실거래", f"{result.total_matching_transactions:,}건")
-    col3.metric("검색 상태", _OUTCOME_LABELS[display_outcome])
+    st.html(_build_result_summary_html(result, display_outcome))
 
     if result.required_intersection_geojson is None:
         st.info("필수 통근 권역이 서로 겹치지 않아 검색된 후보가 없어요.")

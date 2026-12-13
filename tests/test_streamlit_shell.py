@@ -390,7 +390,10 @@ def test_guided_wizard_updates_constraints_map_and_ranked_results_live(
         at.button[0].click().run(timeout=15)
 
         assert not at.exception
-        assert any(m.label == "후보 단지" and m.value == "15곳" for m in at.metric)
+        assert any(
+            "optihome-result-summary" in h.value and "후보 단지" in h.value and "15곳" in h.value
+            for h in at.html
+        )
         assert any("Next step prompt for extra_commute" in md.value for md in at.markdown)
         assert any("50,000만원" in md.value for md in at.markdown)
 
@@ -449,7 +452,10 @@ def test_streamlit_sparse_results_runs_background_relaxation_and_reports_update(
         state = at.session_state["wizard_state"]
         assert state.relaxation_status is RelaxationStatus.READY
         assert state.pending_relaxation is not None
-        assert any(m.label == "후보 단지" and m.value == "6곳" for m in at.metric)
+        assert any(
+            "optihome-result-summary" in h.value and "후보 단지" in h.value and "6곳" in h.value
+            for h in at.html
+        )
         assert any("+5" in md.value for md in at.markdown)
 
         # User accepts eased constraints -> transitions to TARGET_REACHED
@@ -768,7 +774,12 @@ def test_capped_map_notice_renders_only_when_candidates_exceed_map_cap(
         at_large.button[0].click().run(timeout=15)
 
         assert not at_large.exception
-        assert any(m.label == "후보 단지" and m.value == f"{total:,}곳" for m in at_large.metric)
+        assert any(
+            "optihome-result-summary" in h.value
+            and "후보 단지" in h.value
+            and f"{total:,}곳" in h.value
+            for h in at_large.html
+        )
         expected_notice = (
             f"전체 {total:,}곳 중 상위 {DEFAULT_MAX_MAP_MARKERS:,}곳만 지도에 표시돼요"
         )
@@ -1035,7 +1046,10 @@ def test_streamlit_shell_delegates_to_runtime_and_rotates_run_id_on_start_over(
         after_turn = at.session_state["wizard_state"]
         assert after_turn.run_id == initial_run_id
         assert after_turn.resolved_outcome is SearchOutcome.TARGET_REACHED
-        assert any(m.label == "후보 단지" and m.value == "5곳" for m in at.metric)
+        assert any(
+            "optihome-result-summary" in h.value and "후보 단지" in h.value and "5곳" in h.value
+            for h in at.html
+        )
 
         start_over_btn = next(b for b in at.button if b.label == "처음부터 다시")
         start_over_btn.click().run(timeout=15)
@@ -1650,4 +1664,131 @@ def test_streamlit_ranked_results_shows_preloaded_live_summaries_unverified_badg
         assert "테스트아파트 7" in updated_md
         assert not any(b.key == "verify_more_live_listings" for b in at.button)
         assert seen_map_candidate_ids[-1] == [1, 4, 5, 7, 3]
+
+
+def test_result_summary_html_renders_large_counts_and_korean_statuses_without_truncation() -> None:
+    from optihome.app.main import _build_result_summary_html
+    from optihome.domain import SearchResult
+
+    base_candidate = Candidate(
+        location_id=1,
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.JEONSE,
+        building_name="테스트아파트",
+        address="서울특별시 강남구 역삼동 1",
+        lat=37.505,
+        lon=127.015,
+        precision=Precision.JIBUN,
+        latest_amount_manwon=30_000,
+        latest_monthly_rent_manwon=0,
+        latest_floor_space=59.5,
+        latest_contract_date="2026-10-15",
+        transaction_count=10,
+    )
+    result = SearchResult(
+        resolved_constraints=(),
+        required_intersection_geojson=_ISO,
+        candidates=[base_candidate] * 1_234,
+        total_matching_transactions=12_654,
+        outcome=SearchOutcome.TOO_MANY,
+    )
+
+    expected_statuses = {
+        SearchOutcome.TOO_FEW: ("후보 부족", "3곳 미만"),
+        SearchOutcome.TARGET_REACHED: ("적정 범위", "3–10곳 또는 조건 입력 완료"),
+        SearchOutcome.TOO_MANY: ("후보 과다", "10곳 초과"),
+    }
+    for outcome, (label, detail) in expected_statuses.items():
+        rendered = _build_result_summary_html(result, outcome)
+        assert "optihome-result-summary" in rendered
+        assert "flex-wrap: wrap" in rendered
+        assert "text-overflow" not in rendered
+        assert "overflow: hidden" not in rendered
+        assert "1,234곳" in rendered
+        assert "12,654건" in rendered
+        assert label in rendered
+        assert detail in rendered
+
+
+def test_map_header_replaces_metrics_and_wizard_input_auto_sizes_without_hint_overlay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    wizard_ui_path = Path(__file__).resolve().parents[1] / "src" / "optihome" / "ui" / "wizard.py"
+    wizard_tree = ast.parse(wizard_ui_path.read_text(encoding="utf-8"))
+    text_area_calls = [
+        node
+        for node in ast.walk(wizard_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "text_area"
+    ]
+    assert len(text_area_calls) == 1
+    height_kw = next(
+        (kw for kw in text_area_calls[0].keywords if kw.arg == "height"),
+        None,
+    )
+    assert height_kw is not None
+    assert isinstance(height_kw.value, ast.Constant)
+    assert height_kw.value.value == "content"
+
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=5,
+        updates=[
+            ConstraintUpdate(
+                commute_constraints=(work,),
+                budget_max_deposit=50_000,
+                deals=(Deal.JEONSE,),
+                housing_types=(HousingType.APARTMENT,),
+                min_floor_space=59.0,
+            )
+        ],
+        cache_name="ticket_06_ux.sqlite",
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+        assert not at.exception
+
+        # InputInstructions overlay is suppressed via CSS so it never overlaps text/placeholder
+        assert any(
+            '[data-testid="InputInstructions"]' in h.value and "display: none" in h.value
+            for h in at.html
+        )
+
+        # Multi-line submission advances the wizard cleanly (form uses clear_on_submit=True)
+        multiline_reply = (
+            "서울특별시 강남구 테헤란로 152까지 대중교통 30분 이내\n"
+            "전세 아파트 5억 이하\n"
+            "전용면적 59m² 이상"
+        )
+        at.text_area[0].input(multiline_reply)
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.step_number == 2
+        assert state.last_user_text == multiline_reply
+        assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
+
+        # Cramped 3-column st.metric header is replaced by the non-truncating summary strip
+        assert len(at.metric) == 0
+        summary_html = next(
+            (h.value for h in at.html if "optihome-result-summary" in h.value),
+            None,
+        )
+        assert summary_html is not None
+        assert "후보 단지" in summary_html
+        assert "5곳" in summary_html
+        assert "일치하는 실거래" in summary_html
+        assert "5건" in summary_html
+        assert "적정 범위" in summary_html
+
 
