@@ -4,11 +4,11 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `HousingType` contains only `apartment`, `villa`, and `officetel` (no `detached` member).
-- [ ] Historical transaction queries and `Candidate.fromTransactions` exclude detached-house records before candidates are built.
-- [ ] Constraint relaxation (`broadenHousingTypes`) only considers `apartment`, `villa`, and `officetel`.
-- [ ] LLM constraint-extraction schemas and prompts no longer emit `detached`, and politely inform the user if they explicitly ask for detached houses.
-- [ ] All UI labels, badges, and filter displays omit `단독·다가구`.
-- [ ] Existing and updated tests pass with no remaining references to `HousingType.DETACHED`.
+- [x] `HousingType` contains only `apartment`, `villa`, and `officetel` (no `detached` member).
+- [x] Historical transaction queries and `Candidate.fromTransactions` exclude detached-house records before candidates are built.
+- [x] Constraint relaxation (`broadenHousingTypes`) only considers `apartment`, `villa`, and `officetel`.
+- [x] LLM constraint-extraction schemas and prompts no longer emit `detached`, and politely inform the user if they explicitly ask for detached houses.
+- [x] All UI labels, badges, and filter displays omit `단독·다가구`.
+- [x] Existing and updated tests pass with no remaining references to `HousingType.DETACHED`.
