@@ -114,6 +114,28 @@ def _filter_criteria_changed(a: SearchCriteria, b: SearchCriteria) -> bool:
     )
 
 
+def _topics_from_criteria(criteria: SearchCriteria) -> set[QuestionTopic]:
+    """Return the set of wizard topics currently populated by ``criteria``."""
+    topics: set[QuestionTopic] = set()
+    if criteria.has_required_commute:
+        topics.add(QuestionTopic.COMMUTE)
+    if len(criteria.commute_constraints) >= 2:
+        topics.add(QuestionTopic.EXTRA_COMMUTE)
+    if (
+        criteria.budget.max_sale is not None
+        or criteria.budget.max_deposit is not None
+        or criteria.budget.max_monthly_rent is not None
+    ):
+        topics.add(QuestionTopic.BUDGET)
+    if criteria.deals is not None:
+        topics.add(QuestionTopic.DEAL)
+    if criteria.housing_types is not None:
+        topics.add(QuestionTopic.HOUSING_TYPE)
+    if criteria.min_floor_space is not None:
+        topics.add(QuestionTopic.FLOOR_SPACE)
+    return topics
+
+
 def _reported_candidate_count(
     result: SearchResult | None,
     outcome: SearchOutcome | None,
@@ -328,6 +350,137 @@ class WizardController:
             live_listings=reconciled.live_listings,
             live_listings_diagnostics=reconciled.live_listings_diagnostics,
             error_message=None,
+        )
+
+    def apply_manual_criteria(
+        self,
+        state: WizardState,
+        new_criteria: SearchCriteria,
+    ) -> WizardState:
+        """Apply manually edited ``SearchCriteria``, re-run search if needed, and sync wizard state."""
+        if new_criteria == state.criteria:
+            return state
+        if not _filter_criteria_changed(new_criteria, state.criteria):
+            return self.set_sort_criterion(state, new_criteria.sort_criterion)
+
+        self._relaxation_runner.cancel(state.relaxation_job_id)
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+
+        answered = set(state.answered_topics) | _topics_from_criteria(new_criteria)
+        if not new_criteria.has_required_commute:
+            answered.discard(QuestionTopic.COMMUTE)
+            return WizardState(
+                criteria=new_criteria,
+                answered_topics=frozenset(answered),
+                current_topic=QuestionTopic.COMMUTE,
+                current_prompt=state.current_prompt,
+                step_number=state.step_number + 1,
+                last_result=None,
+                resolved_outcome=None,
+                run_id=state.run_id,
+                last_user_text=state.last_user_text,
+                error_message=None,
+                locked_relaxations=state.locked_relaxations,
+            )
+
+        try:
+            result = run_search_with_context(
+                self._search_service,
+                new_criteria,
+                run_context=run_context,
+            )
+        except DestinationNotFoundError as exc:
+            err_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
+            preserved_criteria = replace(
+                new_criteria,
+                commute_constraints=state.criteria.commute_constraints,
+            )
+            preserved_answered = set(state.answered_topics) | _topics_from_criteria(
+                preserved_criteria
+            )
+            recovery_topic = (
+                state.current_topic
+                if preserved_criteria.has_required_commute
+                else QuestionTopic.COMMUTE
+            )
+            reconciled = _reconcile_inspection_state(
+                state,
+                next_criteria=preserved_criteria,
+                next_result=state.last_result,
+            )
+            return WizardState(
+                criteria=preserved_criteria,
+                answered_topics=frozenset(preserved_answered),
+                current_topic=recovery_topic,
+                current_prompt=state.current_prompt,
+                step_number=state.step_number,
+                last_result=state.last_result,
+                resolved_outcome=state.resolved_outcome,
+                run_id=state.run_id,
+                last_user_text=state.last_user_text,
+                error_message=f"{exc} 더 구체적인 주소, 지하철역 또는 랜드마크를 입력해 주세요.",
+                locked_relaxations=state.locked_relaxations,
+                selected_candidate_key=reconciled.selected_candidate_key,
+                neighborhood_assessment=reconciled.neighborhood_assessment,
+                live_listings=reconciled.live_listings,
+                error_diagnostics=err_diag,
+                assessment_diagnostics=reconciled.assessment_diagnostics,
+                live_listings_diagnostics=reconciled.live_listings_diagnostics,
+            )
+
+        unanswered = [topic for topic in NARROWING_TOPICS if topic not in answered]
+        resolved = resolve_outcome(result.outcome, has_unanswered_topics=bool(unanswered))
+        if resolved is SearchOutcome.TOO_MANY:
+            next_topic: QuestionTopic | None = (
+                state.current_topic if state.current_topic in unanswered else unanswered[0]
+            )
+            relax_status = RelaxationStatus.IDLE
+            relax_job_id: int | None = None
+        elif resolved is SearchOutcome.TOO_FEW:
+            next_topic = None
+            relax_status, relax_job_id = self._start_background_relaxation(
+                criteria=new_criteria,
+                result=result,
+                locked_actions=state.locked_relaxations,
+                last_user_text=state.last_user_text,
+                run_context=run_context,
+            )
+        else:
+            next_topic = None
+            relax_status = RelaxationStatus.IDLE
+            relax_job_id = None
+
+        reconciled = _reconcile_inspection_state(
+            state,
+            next_criteria=new_criteria,
+            next_result=result,
+        )
+        return WizardState(
+            criteria=new_criteria,
+            answered_topics=frozenset(answered),
+            current_topic=next_topic,
+            current_prompt=state.current_prompt,
+            step_number=state.step_number + 1,
+            last_result=result,
+            resolved_outcome=resolved,
+            run_id=state.run_id,
+            last_user_text=state.last_user_text,
+            error_message=None,
+            locked_relaxations=state.locked_relaxations,
+            relaxation_status=relax_status,
+            relaxation_job_id=relax_job_id,
+            pending_relaxation=None,
+            relaxation_error=None,
+            selected_candidate_key=reconciled.selected_candidate_key,
+            neighborhood_assessment=reconciled.neighborhood_assessment,
+            live_listings=reconciled.live_listings,
+            turn_diagnostics=TurnDiagnostics(
+                run_id=run_context.run_id,
+                step_number=run_context.step_number,
+                search_diagnostics=result.diagnostics,
+            ),
+            assessment_diagnostics=reconciled.assessment_diagnostics,
+            live_listings_diagnostics=reconciled.live_listings_diagnostics,
         )
 
     def verify_more_candidates(self, state: WizardState) -> WizardState:

@@ -395,7 +395,7 @@ def test_guided_wizard_updates_constraints_map_and_ranked_results_live(
             for h in at.html
         )
         assert any("Next step prompt for extra_commute" in md.value for md in at.markdown)
-        assert any("50,000만원" in md.value for md in at.markdown)
+        assert at.number_input(key="manual_criteria_max_deposit").value == 50_000
 
         # Turn 2: exhaust last topic -> resolveOutcome transitions TOO_MANY -> TARGET_REACHED
         at.text_area[0].input("No other destinations")
@@ -1486,22 +1486,27 @@ def test_streamlit_shell_manual_sort_selector_chat_sort_sync_and_commute_duratio
         at.text_area[0].input("테헤란로 152까지 30분 이내")
         at.button[0].click().run(timeout=15)
         assert not at.exception
-        assert len(at.selectbox) == 1
-        assert at.selectbox[0].value == SortCriterion.default()
+        assert (
+            at.selectbox(key="ranked_results_sort_criterion").value == SortCriterion.default()
+        )
         # Computed TravelTime commute durations appear on ranked candidate cards
         markdown_blob = "\n".join(m.value for m in at.markdown)
         assert "통근: 직장 8분" in markdown_blob
         assert "통근: 직장 15분" in markdown_blob
 
         # Manual UI sort selector -> lowestPrice
-        at.selectbox[0].select(SortCriterion.lowest_price()).run(timeout=15)
+        at.selectbox(key="ranked_results_sort_criterion").select(
+            SortCriterion.lowest_price()
+        ).run(timeout=15)
         assert not at.exception
         state = at.session_state["wizard_state"]
         assert state.criteria.sort_criterion == SortCriterion.lowest_price()
         assert [c.location_id for c in state.last_result.candidates] == [2, 3, 4, 1]
 
         # Manual UI sort selector -> largestFloorSpace (None strictly last)
-        at.selectbox[0].select(SortCriterion.largest_floor_space()).run(timeout=15)
+        at.selectbox(key="ranked_results_sort_criterion").select(
+            SortCriterion.largest_floor_space()
+        ).run(timeout=15)
         assert not at.exception
         state = at.session_state["wizard_state"]
         assert state.criteria.sort_criterion == SortCriterion.largest_floor_space()
@@ -1513,7 +1518,10 @@ def test_streamlit_shell_manual_sort_selector_chat_sort_sync_and_commute_duratio
         assert not at.exception
         state = at.session_state["wizard_state"]
         assert state.criteria.sort_criterion == SortCriterion.shortest_commute()
-        assert at.selectbox[0].value == SortCriterion.shortest_commute()
+        assert (
+            at.selectbox(key="ranked_results_sort_criterion").value
+            == SortCriterion.shortest_commute()
+        )
         # Ordered by 8m, 15m, 22m, then missing (loc 4) strictly last
         assert [c.location_id for c in state.last_result.candidates] == [3, 2, 1, 4]
 
@@ -1547,7 +1555,9 @@ def test_streamlit_shell_shortest_commute_shows_straight_line_fallback_when_api_
         assert not at.exception
 
         # Switch to shortestCommute -> triggers straight-line distance fallback cleanly
-        at.selectbox[0].select(SortCriterion.shortest_commute()).run(timeout=15)
+        at.selectbox(key="ranked_results_sort_criterion").select(
+            SortCriterion.shortest_commute()
+        ).run(timeout=15)
         assert not at.exception
         state = at.session_state["wizard_state"]
         assert state.last_result is not None

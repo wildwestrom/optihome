@@ -852,6 +852,60 @@ class OptiHomeRuntime:
             )
         return self._sync_cached_live_listings(next_state)
 
+    def apply_manual_criteria(
+        self,
+        state: WizardState,
+        criteria: SearchCriteria,
+    ) -> WizardState:
+        """Apply manually edited ``SearchCriteria``, preserving diagnostics on recoverable errors."""
+        self._ensure_run_started(state)
+        start = self._clock()
+        try:
+            next_state = self._wizard_controller.apply_manual_criteria(state, criteria)
+        except Exception as exc:
+            duration_ms = self._elapsed_ms(start)
+            if isinstance(exc, _RECOVERABLE_REPLY_ERRORS):
+                next_state = self._build_reply_error_state(state, exc)
+            else:
+                self._log_unhandled_exception(
+                    state,
+                    exc,
+                    operation="apply_manual_criteria",
+                    duration_ms=duration_ms,
+                )
+                raise
+        else:
+            duration_ms = self._elapsed_ms(start)
+
+        if next_state.error_diagnostics is not None and next_state is not state:
+            self._run_logger.log_error(
+                run_id=next_state.run_id,
+                step=state.step_number,
+                error=next_state.error_diagnostics,
+                operation="apply_manual_criteria",
+                handled=True,
+                duration_ms=duration_ms,
+            )
+        if next_state is not state:
+            self._run_logger.log(
+                run_id=next_state.run_id,
+                step=state.step_number,
+                event="manual_criteria_applied",
+                payload={
+                    "previous_criteria": state.criteria,
+                    "criteria": next_state.criteria,
+                    "resolved_outcome": next_state.resolved_outcome,
+                    "candidate_count": (
+                        len(next_state.last_result.candidates)
+                        if next_state.last_result is not None
+                        else None
+                    ),
+                    "error_message": next_state.error_message,
+                },
+                duration_ms=duration_ms,
+            )
+        return self._sync_cached_live_listings(next_state)
+
     def verify_more_candidates(self, state: WizardState) -> WizardState:
         """Scan an additional batch of unchecked candidates against live listings."""
         self._ensure_run_started(state)

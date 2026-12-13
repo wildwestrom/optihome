@@ -30,6 +30,7 @@ from optihome.ui.map import (
     resolve_clicked_candidate,
 )
 from optihome.ui.wizard import (
+    clear_manual_editor_state,
     render_active_constraints,
     render_ranked_results,
     render_wizard_card,
@@ -112,6 +113,7 @@ def _bind_session(session_id: str, state: WizardState) -> tuple[str, WizardState
     st.session_state.pop("last_map_click_sig", None)
     st.session_state.pop("_ranked_results_synced_sort_criterion", None)
     st.session_state.pop("ranked_results_sort_criterion", None)
+    clear_manual_editor_state()
     _write_session_query_param(session_id)
     return session_id, state
 
@@ -308,10 +310,18 @@ def run() -> None:
         if state.relaxation_status is RelaxationStatus.RUNNING:
             _background_relaxation_poller()
 
-        render_active_constraints(
+        manual_action = render_active_constraints(
             state.criteria,
             locked_relaxations=state.locked_relaxations,
         )
+        if manual_action.applied_criteria is not None:
+            with st.spinner("검색 조건을 적용하고 있어요..."):
+                next_state = runtime.apply_manual_criteria(
+                    state,
+                    manual_action.applied_criteria,
+                )
+                _commit_wizard_state(runtime, session_id, next_state)
+            st.rerun()
 
         if (
             state.resolved_outcome is SearchOutcome.TARGET_REACHED

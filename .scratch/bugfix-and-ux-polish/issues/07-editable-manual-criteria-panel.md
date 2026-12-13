@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Users can manually add, edit, and remove commute constraints (destination, max travel minutes, transport mode, `required` vs `preferred`) directly in the left-column criteria panel.
-- [ ] Users can manually edit housing types, deal type (`sale` / `jeonse` / `wolse`), budget caps, minimum floor space, and sort order directly in the panel.
-- [ ] Applying manual changes updates the same underlying search criteria used by the chat wizard, re-runs the search immediately, and refreshes the map and ranked results.
-- [ ] Subsequent natural-language turns in the chat wizard see and preserve the manually edited criteria, and chat updates immediately reflect in the manual controls.
-- [ ] Unit/integration tests verify bidirectional sync between manual criteria updates and conversational wizard turns.
+- [x] Users can manually add, edit, and remove commute constraints (destination, max travel minutes, transport mode, `required` vs `preferred`) directly in the left-column criteria panel.
+- [x] Users can manually edit housing types, deal type (`sale` / `jeonse` / `wolse`), budget caps, minimum floor space, and sort order directly in the panel.
+- [x] Applying manual changes updates the same underlying search criteria used by the chat wizard, re-runs the search immediately, and refreshes the map and ranked results.
+- [x] Subsequent natural-language turns in the chat wizard see and preserve the manually edited criteria, and chat updates immediately reflect in the manual controls.
+- [x] Unit/integration tests verify bidirectional sync between manual criteria updates and conversational wizard turns.
