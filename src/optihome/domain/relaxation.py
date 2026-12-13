@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import assert_never
 
 from optihome.domain.diagnostics import ClassifierCallDiagnostics
+from optihome.domain.formatting import format_manwon
 from optihome.domain.models import (
     Budget,
     CommuteConstraint,
@@ -89,6 +90,68 @@ class RelaxationFeedback:
     constraint_update: ConstraintUpdate = field(default_factory=ConstraintUpdate)
 
 
+_ALL_DEALS: tuple[Deal, ...] = (Deal.SALE, Deal.JEONSE, Deal.WOLSE)
+_DEAL_LABELS: dict[Deal, str] = {
+    Deal.SALE: "매매",
+    Deal.JEONSE: "전세",
+    Deal.WOLSE: "월세",
+}
+
+
+def _budget_caps_deal(budget: Budget, deal: Deal) -> bool:
+    """Return ``True`` when ``budget`` imposes an explicit cap on ``deal``."""
+    match deal:
+        case Deal.SALE:
+            return budget.max_sale is not None
+        case Deal.JEONSE:
+            return budget.max_deposit is not None
+        case Deal.WOLSE:
+            return budget.max_deposit is not None and budget.max_monthly_rent is not None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _budget_has_any_cap(budget: Budget) -> bool:
+    return (
+        budget.max_sale is not None
+        or budget.max_deposit is not None
+        or budget.max_monthly_rent is not None
+    )
+
+
+def _broadened_deals(
+    current_deals: tuple[Deal, ...] | None,
+    budget: Budget,
+) -> tuple[Deal, ...] | None:
+    """Return the budget-safe deal set after applying ``BROADEN_DEALS``.
+
+    Matches ``Spec.Relaxation.broadenedDeals``: when any budget cap is active,
+    only deal types explicitly capped by ``budget`` may be added beyond
+    ``current_deals``, preventing e.g. a rental search with ``max_sale=None``
+    from opening uncapped ``sale`` listings.
+    """
+    if current_deals is None:
+        return None
+    if not _budget_has_any_cap(budget):
+        return None
+    current_set = set(current_deals)
+    target = tuple(d for d in _ALL_DEALS if d in current_set or _budget_caps_deal(budget, d))
+    if len(target) == len(_ALL_DEALS):
+        return None
+    return target
+
+
+def _can_broaden_deals(criteria: SearchCriteria) -> bool:
+    if criteria.deals is None:
+        return False
+    current_set = set(criteria.deals)
+    has_cap = _budget_has_any_cap(criteria.budget)
+    return any(
+        d not in current_set and (not has_cap or _budget_caps_deal(criteria.budget, d))
+        for d in _ALL_DEALS
+    )
+
+
 def _active_budget_fields(criteria: SearchCriteria) -> tuple[bool, bool, bool]:
     """Return ``(sale_active, deposit_active, monthly_rent_active)`` for ``criteria.deals``."""
     if criteria.deals is None:
@@ -145,8 +208,7 @@ def applicable_relaxation_actions(
         actions.append(RelaxationAction.BROADEN_HOUSING_TYPES)
     if (
         RelaxationAction.BROADEN_DEALS not in locked_actions
-        and criteria.deals is not None
-        and len(set(criteria.deals)) < len(Deal)
+        and _can_broaden_deals(criteria)
     ):
         actions.append(RelaxationAction.BROADEN_DEALS)
     if (
@@ -207,11 +269,11 @@ def apply_relaxation_action(
             )
             parts: list[str] = []
             if sale_active and new_budget.max_sale is not None:
-                parts.append(f"매매 ≤ {new_budget.max_sale:,}만원")
+                parts.append(f"매매 ≤ {format_manwon(new_budget.max_sale)}")
             if deposit_active and new_budget.max_deposit is not None:
-                parts.append(f"보증금 ≤ {new_budget.max_deposit:,}만원")
+                parts.append(f"보증금 ≤ {format_manwon(new_budget.max_deposit)}")
             if rent_active and new_budget.max_monthly_rent is not None:
-                parts.append(f"월세 ≤ {new_budget.max_monthly_rent:,}만원")
+                parts.append(f"월세 ≤ {format_manwon(new_budget.max_monthly_rent)}")
             detail = f" ({', '.join(parts)})" if parts else ""
             return replace(criteria, budget=new_budget), f"예산 상한 약 20% 상향{detail}"
 
@@ -222,9 +284,15 @@ def apply_relaxation_action(
             )
 
         case RelaxationAction.BROADEN_DEALS:
+            target_deals = _broadened_deals(criteria.deals, criteria.budget)
+            if target_deals is None:
+                desc = "매매·전세·월세 전체 포함으로 거래 유형 확대"
+            else:
+                labels = "·".join(_DEAL_LABELS[d] for d in target_deals)
+                desc = f"{labels} 포함으로 거래 유형 확대"
             return (
-                replace(criteria, deals=None),
-                "매매·전세·월세 전체 포함으로 거래 유형 확대",
+                replace(criteria, deals=target_deals),
+                desc,
             )
 
         case RelaxationAction.LOWER_MIN_FLOOR_SPACE:

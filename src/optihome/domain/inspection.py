@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from optihome.domain.formatting import format_deal_price, format_manwon
 from optihome.domain.models import (
     Budget,
     Candidate,
@@ -151,35 +152,34 @@ def _has_active_budget(budget: Budget) -> bool:
 
 
 def _format_price(candidate: Candidate) -> str:
-    if candidate.deal is Deal.WOLSE:
-        return (
-            f"{candidate.latest_amount_manwon:,}만원 / "
-            f"월 {candidate.latest_monthly_rent_manwon:,}만원"
-        )
-    return f"{candidate.latest_amount_manwon:,}만원"
+    return format_deal_price(
+        candidate.deal,
+        candidate.latest_amount_manwon,
+        candidate.latest_monthly_rent_manwon,
+    )
 
 
 def _budget_constraint_note(candidate: Candidate, budget: Budget) -> str | None:
     if candidate.deal is Deal.SALE and budget.max_sale is not None:
         status = "예산 이내" if candidate.latest_amount_manwon <= budget.max_sale else "예산 초과"
-        return f"{status} (≤ {budget.max_sale:,}만원)"
+        return f"{status} (≤ {format_manwon(budget.max_sale)})"
     if candidate.deal is Deal.JEONSE and budget.max_deposit is not None:
         status = "예산 이내" if candidate.latest_amount_manwon <= budget.max_deposit else "예산 초과"
-        return f"{status} (≤ {budget.max_deposit:,}만원)"
+        return f"{status} (≤ {format_manwon(budget.max_deposit)})"
     if candidate.deal is Deal.WOLSE:
         parts: list[str] = []
         if budget.max_deposit is not None:
             dep_status = (
                 "이내" if candidate.latest_amount_manwon <= budget.max_deposit else "초과"
             )
-            parts.append(f"보증금 {dep_status} (≤ {budget.max_deposit:,}만원)")
+            parts.append(f"보증금 {dep_status} (≤ {format_manwon(budget.max_deposit)})")
         if budget.max_monthly_rent is not None:
             rent_status = (
                 "이내"
                 if candidate.latest_monthly_rent_manwon <= budget.max_monthly_rent
                 else "초과"
             )
-            parts.append(f"월세 {rent_status} (≤ {budget.max_monthly_rent:,}만원)")
+            parts.append(f"월세 {rent_status} (≤ {format_manwon(budget.max_monthly_rent)})")
         if parts:
             return ", ".join(parts)
     return None

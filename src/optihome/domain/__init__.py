@@ -20,6 +20,10 @@ from optihome.domain.diagnostics import (
     TurnDiagnostics,
     summarize_geojson,
 )
+from optihome.domain.formatting import (
+    format_deal_price,
+    format_manwon,
+)
 from optihome.domain.inspection import (
     CandidateInspection,
     CandidateKey,
@@ -194,6 +198,8 @@ __all__ = [
     "effective_monthly_cost_240",
     "filter_live_listings",
     "find_candidate_by_key",
+    "format_deal_price",
+    "format_manwon",
     "merge_criteria",
     "precision_caveat",
     "resolve_outcome",

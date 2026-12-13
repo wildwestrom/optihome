@@ -293,14 +293,17 @@ def test_propose_mode_keeps_original_criteria_until_user_accepts() -> None:
     assert settled.relaxation_status is RelaxationStatus.READY
     assert settled.pending_relaxation is not None
     assert settled.pending_relaxation.mode is RelaxationMode.PROPOSE
-    # PROPOSE keeps original criteria until confirmed, while previewing the 5 candidates on map
+    # PROPOSE keeps original criteria AND original displayed results until confirmed
     assert settled.criteria.budget.max_deposit == 30_000
     assert settled.last_result is not None
-    assert len(settled.last_result.candidates) == 5
+    assert len(settled.last_result.candidates) == 1
+    assert len(settled.pending_relaxation.result.candidates) == 5
 
-    # User accepts -> commits relaxed criteria and transitions to TARGET_REACHED
+    # User accepts -> commits relaxed criteria, shows relaxed candidates, and transitions to TARGET_REACHED
     accepted = controller.handle_reply(settled, "Looks good, accept the higher budget.")
     assert accepted.criteria.budget.max_deposit == 36_000
+    assert accepted.last_result is not None
+    assert len(accepted.last_result.candidates) == 5
     assert accepted.resolved_outcome is SearchOutcome.TARGET_REACHED
     assert accepted.pending_relaxation is None
     assert accepted.relaxation_status is RelaxationStatus.IDLE

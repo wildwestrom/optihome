@@ -111,8 +111,8 @@ def test_inspection_includes_only_answered_or_active_attributes_with_constraint_
 
     by_key = {attr.key: attr for attr in inspection.attributes}
     assert set(by_key.keys()) == {"price", "floor_space"}
-    assert by_key["price"].value == "42,000만원"
-    assert by_key["price"].constraint_note == "예산 이내 (≤ 50,000만원)"
+    assert by_key["price"].value == "4억 2,000만원"
+    assert by_key["price"].constraint_note == "예산 이내 (≤ 5억)"
     assert by_key["floor_space"].value == "59.8 m²"
     assert by_key["floor_space"].constraint_note == "충족 (≥ 55.0 m²)"
 
@@ -240,7 +240,7 @@ def test_inspection_reports_above_budget_and_below_floor_space_when_relaxed_cand
     )
 
     by_key = {attr.key: attr for attr in inspection.attributes}
-    assert by_key["price"].constraint_note == "예산 초과 (≤ 30,000만원)"
+    assert by_key["price"].constraint_note == "예산 초과 (≤ 3억)"
     assert by_key["floor_space"].constraint_note == "미달 (≥ 60.0 m²)"
 
 
@@ -379,7 +379,7 @@ def test_inspection_card_live_listings_ready_renders_matches_timestamp_and_refre
 
     markdown_text = "\n".join(md.value for md in at.markdown)
     assert "**전세**" in markdown_text
-    assert "42,000만원" in markdown_text
+    assert "4억 2,000만원" in markdown_text
     assert "59.8 m²" in markdown_text
     assert "12/20층" in markdown_text
     assert "https://new.land.naver.com/complexes/100?a=APT&articleNo=art-1" in markdown_text

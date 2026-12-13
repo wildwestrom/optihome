@@ -18,6 +18,7 @@ from optihome.domain import (
     NeighborhoodAssessmentStatus,
     Priority,
     TransportMode,
+    format_deal_price,
 )
 
 _DEAL_LABELS: dict[Deal, str] = {
@@ -91,9 +92,7 @@ def _render_neighborhood_section(
 
 
 def _format_live_listing_price(listing: LiveListing) -> str:
-    if listing.deal is Deal.WOLSE:
-        return f"{listing.amount_manwon:,}만원 / 월 {listing.monthly_rent_manwon:,}만원"
-    return f"{listing.amount_manwon:,}만원"
+    return format_deal_price(listing.deal, listing.amount_manwon, listing.monthly_rent_manwon)
 
 
 def _format_live_listing_line(listing: LiveListing) -> str:

@@ -512,7 +512,7 @@ def test_clicking_candidate_pin_displays_user_driven_inspection_card_and_precisi
 
         assert not at.exception
         assert any(selected.building_name in sh.value for sh in at.subheader)
-        assert any("30,000만원" in md.value for md in at.markdown)
+        assert any("3억" in md.value for md in at.markdown)
         assert any("동 단위" in info.value for info in at.info)
         # Unrequested attributes (floor space, transaction count) must not appear in the inspection card
         inspection = runtime.inspect_candidate(at.session_state["wizard_state"])
@@ -1162,9 +1162,9 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         assert provider.calls == expected_initial_calls
         assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.READY
         verified_md = "\n".join(md.value for md in at.markdown)
-        assert "29,000만원" in verified_md
+        assert "2억 9,000만원" in verified_md
         assert "8/15층" in verified_md
-        assert "60,000만원" not in verified_md
+        assert "6억" not in verified_md
 
         # Clicking unchecked candidate 11 pin automatically triggers live lookup and promotes it to verified
         selected = at.session_state["wizard_state"].last_result.candidates[10]
@@ -1179,10 +1179,10 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         assert live_state.status is LiveListingsStatus.READY
         assert live_state.fetched_at
         markdown_text = "\n".join(md.value for md in at.markdown)
-        assert "29,000만원" in markdown_text
+        assert "2억 9,000만원" in markdown_text
         assert "8/15층" in markdown_text
         assert "https://new.land.naver.com/articles/art-match-1" in markdown_text
-        assert "60,000만원" not in markdown_text
+        assert "6억" not in markdown_text
         assert any(live_state.fetched_at in c.value for c in at.caption)
 
         # Closing and reopening the same pin immediately renders cached listings without re-scraping
@@ -1193,7 +1193,7 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         assert not at.exception
         assert provider.calls == [*expected_initial_calls, (selected.location_id, False)]
         assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.READY
-        assert any("29,000만원" in md.value for md in at.markdown)
+        assert any("2억 9,000만원" in md.value for md in at.markdown)
 
         # Clicking Refresh listings busts only this candidate's cache (force_refresh=True)
         refresh_btn = next(b for b in at.button if b.label == "매물 새로고침")
@@ -1207,7 +1207,7 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         refreshed_state = at.session_state["wizard_state"].live_listings
         assert refreshed_state.fetched_at
         refreshed_md = "\n".join(md.value for md in at.markdown)
-        assert "27,500만원" in refreshed_md
+        assert "2억 7,500만원" in refreshed_md
         assert "11/15층" in refreshed_md
         assert "https://new.land.naver.com/articles/art-fresh-2" in refreshed_md
         assert any(refreshed_state.fetched_at in c.value for c in at.caption)
@@ -1644,7 +1644,7 @@ def test_streamlit_ranked_results_shows_preloaded_live_summaries_unverified_badg
         assert "테스트아파트 7" in markdown_blob
         assert "실시간 매물 확인됨" in markdown_blob
         assert "**2건**" in markdown_blob
-        assert "26,000만원" in markdown_blob
+        assert "2억 6,000만원" in markdown_blob
         assert "외 1건" in markdown_blob
         assert "실시간 매물 미확인" in markdown_blob
         # Verify-more button is removed; map shows full remaining pool

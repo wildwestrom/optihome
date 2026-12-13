@@ -774,13 +774,9 @@ class WizardController:
             )
 
         attempt = job_result.attempt
-        if attempt.additional_candidates > 0:
+        if attempt.additional_candidates > 0 and attempt.mode is RelaxationMode.AUTO_APPLY:
             self.cancel_live_scan(state)
-            next_criteria = (
-                attempt.relaxed_criteria
-                if attempt.mode is RelaxationMode.AUTO_APPLY
-                else attempt.original_criteria
-            )
+            next_criteria = attempt.relaxed_criteria
             next_result: SearchResult | None = attempt.result
             next_scan_status = (
                 LiveScanStatus.COMPLETED

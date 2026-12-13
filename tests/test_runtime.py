@@ -582,8 +582,9 @@ def test_headless_runtime_full_multi_turn_search_relaxation_inspection_and_reset
         assert state.relaxation_status is RelaxationStatus.READY
         assert state.pending_relaxation is not None
         assert state.pending_relaxation.additional_candidates == 3
+        assert len(state.pending_relaxation.result.candidates) == 4
         assert state.last_result is not None
-        assert len(state.last_result.candidates) == 4
+        assert len(state.last_result.candidates) == 1
         assert state.run_id == initial_run_id
 
         # Turn 3: accept proposed relaxation -> TARGET_REACHED

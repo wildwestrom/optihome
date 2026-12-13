@@ -204,3 +204,56 @@ def test_broaden_housing_types_only_considers_apartment_villa_and_officetel() ->
     assert "오피스텔" in desc
     assert "단독" not in desc
     assert "다가구" not in desc
+
+
+def test_broaden_deals_never_opens_uncapped_deal_types_when_budget_is_set() -> None:
+    base = _sample_criteria()
+
+    # User asked for wolse with deposit + monthly rent caps (no max_sale) ->
+    # can safely broaden to (jeonse, wolse) because jeonse respects max_deposit,
+    # but MUST NOT open uncapped sale!
+    wolse_only = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(max_deposit=15_000, max_monthly_rent=60),
+        housing_types=(HousingType.OFFICETEL,),
+        deals=(Deal.WOLSE,),
+        min_floor_space=84.0,
+    )
+    assert RelaxationAction.BROADEN_DEALS in applicable_relaxation_actions(wolse_only)
+    broader, desc = apply_relaxation_action(wolse_only, RelaxationAction.BROADEN_DEALS)
+    assert broader.deals == (Deal.JEONSE, Deal.WOLSE)
+    assert "전세" in desc
+    assert "월세" in desc
+    assert "매매" not in desc
+
+    # Once already at (jeonse, wolse) with no max_sale, BROADEN_DEALS is no longer applicable
+    assert RelaxationAction.BROADEN_DEALS not in applicable_relaxation_actions(broader)
+
+    # Jeonse with deposit cap only -> neither sale nor wolse is fully capped -> cannot broaden
+    jeonse_only = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(max_deposit=30_000),
+        deals=(Deal.JEONSE,),
+    )
+    assert RelaxationAction.BROADEN_DEALS not in applicable_relaxation_actions(jeonse_only)
+
+    # Sale with sale cap only -> neither jeonse nor wolse is capped -> cannot broaden
+    sale_only = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(max_sale=80_000),
+        deals=(Deal.SALE,),
+    )
+    assert RelaxationAction.BROADEN_DEALS not in applicable_relaxation_actions(sale_only)
+
+    # No budget cap at all -> broadening to all deals (None) is allowed
+    uncapped_wolse = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(),
+        deals=(Deal.WOLSE,),
+    )
+    assert RelaxationAction.BROADEN_DEALS in applicable_relaxation_actions(uncapped_wolse)
+    broader_uncapped, desc_uncapped = apply_relaxation_action(
+        uncapped_wolse, RelaxationAction.BROADEN_DEALS
+    )
+    assert broader_uncapped.deals is None
+    assert "매매·전세·월세" in desc_uncapped

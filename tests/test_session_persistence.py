@@ -988,7 +988,7 @@ def test_streamlit_refresh_restores_conversation_criteria_results_and_inspection
         )
         assert any(target.building_name in sh.value for sh in at_refreshed.subheader)
         assert any(f"Summary for {target.building_name}" in md.value for md in at_refreshed.markdown)
-        assert any("34,000만원" in md.value for md in at_refreshed.markdown)
+        assert any("3억 4,000만원" in md.value for md in at_refreshed.markdown)
         assert assessor2.calls == []
         assert listings2.calls == []
 

@@ -32,6 +32,7 @@ from optihome.domain import (
     SortKind,
     TransportMode,
     candidate_key,
+    format_deal_price,
     select_display_candidates,
 )
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS
@@ -212,18 +213,15 @@ def _step_heading(state: WizardState) -> str:
 
 
 def _format_candidate_price(candidate: Candidate) -> str:
-    if candidate.deal is Deal.WOLSE:
-        return (
-            f"{candidate.latest_amount_manwon:,}만원 / "
-            f"월 {candidate.latest_monthly_rent_manwon:,}만원"
-        )
-    return f"{candidate.latest_amount_manwon:,}만원"
+    return format_deal_price(
+        candidate.deal,
+        candidate.latest_amount_manwon,
+        candidate.latest_monthly_rent_manwon,
+    )
 
 
 def _format_live_listing_price(listing: LiveListing) -> str:
-    if listing.deal is Deal.WOLSE:
-        return f"{listing.amount_manwon:,}만원 / 월 {listing.monthly_rent_manwon:,}만원"
-    return f"{listing.amount_manwon:,}만원"
+    return format_deal_price(listing.deal, listing.amount_manwon, listing.monthly_rent_manwon)
 
 
 def _format_live_verification_summary(
