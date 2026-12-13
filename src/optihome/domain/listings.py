@@ -13,7 +13,9 @@ from optihome.domain.models import (
     HousingType,
     LeaseTerm,
     SearchCriteria,
+    UnitScope,
     classify_lease_term,
+    classify_unit_scope,
     matches_min_floor_space,
 )
 
@@ -27,6 +29,45 @@ _EXPLICIT_SHORT_TERM_PHRASES: tuple[str, ...] = (
     "깔세",
 )
 _SHORT_TERM_MONTHS_RE = re.compile(r"단기(?:[1-9]|10)개월")
+
+_EXPLICIT_PARTIAL_UNIT_PHRASES: tuple[str, ...] = (
+    "세대분리",
+    "분리세대",
+    "분리형세대",
+    "부분임대",
+    "쉐어하우스",
+    "셰어하우스",
+    "룸쉐어",
+    "독립세대",
+)
+_PARTIAL_AREA_USAGE_RE = re.compile(r"\d+[pP평]중\d+[pP평]")
+_LARGE_UNIT_STUDIO_MIN_AREA_M2: float = 60.0
+
+
+def _has_partial_unit_keyword(listing: LiveListing) -> bool:
+    """Detect explicit partial-unit or sharehouse phrasing in a rental listing's ``feature`` text.
+
+    Guarded against Naver Land false positives:
+    - Outright sales (``Deal.SALE``) always return ``False`` (buying a ``세대분리형``
+      apartment transfers the entire legal dwelling).
+    - Does not match plain ``분리형`` (normal kitchen-separated studios / two-rooms)
+      or ``방1`` (``방1 확장``).
+    - Matches ``원룸`` only when headline ``floor_space_m2 >= 60.0`` (a studio carved
+      out of a large apartment whose combined area is reported).
+    """
+    if listing.deal is Deal.SALE or not listing.feature:
+        return False
+    compact = re.sub(r"\s+", "", listing.feature)
+    if any(phrase in compact for phrase in _EXPLICIT_PARTIAL_UNIT_PHRASES):
+        return True
+    if _PARTIAL_AREA_USAGE_RE.search(compact) is not None:
+        return True
+    return (
+        listing.floor_space_m2 is not None
+        and not math.isnan(listing.floor_space_m2)
+        and listing.floor_space_m2 >= _LARGE_UNIT_STUDIO_MIN_AREA_M2
+        and "원룸" in compact
+    )
 
 
 def _has_short_term_keyword(listing: LiveListing) -> bool:
@@ -166,6 +207,18 @@ def filter_live_listings(
                 has_short_term_keyword=_has_short_term_keyword(listing),
             )
             is LeaseTerm.SHORT_TERM
+        ):
+            continue
+        if (
+            not criteria.include_partial_unit
+            and classify_unit_scope(
+                listing.deal,
+                listing.amount_manwon,
+                listing.monthly_rent_manwon,
+                None,
+                has_partial_unit_keyword=_has_partial_unit_keyword(listing),
+            )
+            is UnitScope.PARTIAL_UNIT
         ):
             continue
         if not criteria.budget.matches_amounts(

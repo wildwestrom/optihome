@@ -66,6 +66,7 @@ class ConstraintUpdate:
     sort_criterion: SortCriterion | None = None
     clear_sort_criterion: bool = False
     include_short_term: bool | None = None
+    include_partial_unit: bool | None = None
 
 
 def _normalize_key(text: str) -> str:
@@ -223,6 +224,11 @@ def merge_criteria(current: SearchCriteria, update: ConstraintUpdate) -> SearchC
             update.include_short_term
             if update.include_short_term is not None
             else current.include_short_term
+        ),
+        include_partial_unit=(
+            update.include_partial_unit
+            if update.include_partial_unit is not None
+            else current.include_partial_unit
         ),
     )
 

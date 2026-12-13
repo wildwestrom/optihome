@@ -53,7 +53,7 @@ private def verifyLiveListingsLoop
       | .lookupFailed =>
         verifyLiveListingsLoop checkLiveListing targetVerified scanCap verifiedRev (c :: unverifiedRev) (scanned + 1) rest
 
-/-- Scans ranked candidates against active live listings up to a scan cap, stopping early once the target number of confirmed live candidates (for example 10, distinct from the minimum threshold of 3) is found, dropping confirmed empty candidates, and keeping transient lookup failures as unverified while still counting them toward the scan cap. The function `checkLiveListing` is a stand-in for the shell's live-listing lookup; it applies `classifyLeaseTerm` (with `leaseMonths := none` and the shell's `hasShortTermKeyword` detector) so candidates whose only active live listings are `shortTerm` return `.noListings` when `includeShortTerm = false`. -/
+/-- Scans ranked candidates against active live listings up to a scan cap, stopping early once the target number of confirmed live candidates (for example 10, distinct from the minimum threshold of 3) is found, dropping confirmed empty candidates, and keeping transient lookup failures as unverified while still counting them toward the scan cap. The function `checkLiveListing` is a stand-in for the shell's live-listing lookup; it applies `classifyLeaseTerm` (with `leaseMonths := none` and the shell's `hasShortTermKeyword` detector) and `classifyUnitScope` (with the shell's `hasPartialUnitKeyword` detector) so candidates whose only active live listings are `shortTerm` or `partialUnit` return `.noListings` when excluded. -/
 def verifyLiveListings
     (checkLiveListing : Candidate → LiveCheckStatus)
     (targetVerified scanCap : Nat)

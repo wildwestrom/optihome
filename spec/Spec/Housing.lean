@@ -28,6 +28,14 @@ inductive LeaseTerm where
   | shortTerm
   deriving BEq, DecidableEq, Repr
 
+/-- Whether a housing listing covers an entire legal dwelling unit or only a subdivided portion of one. Under the Korean Building Act, a split-unit apartment (`세대분리형`) is registered as a single unit, so both MOLIT transaction records and Naver Land listings report the full combined floor area even when only an attached studio (`부분임대` / `분리세대`) or shared room (`쉐어하우스`) is being rented. -/
+inductive UnitScope where
+  /-- An entire legal dwelling unit (always true for outright sales). -/
+  | wholeUnit
+  /-- A partial-unit rental such as a split-unit studio, partial lease, or sharehouse room. -/
+  | partialUnit
+  deriving BEq, DecidableEq, Repr
+
 /-- How accurately a housing location was geocoded; un-geocoded records (`none`) are excluded before entering the core model. -/
 inductive Precision where
   /-- Matched to an exact lot-number (jibun) address. -/

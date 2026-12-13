@@ -233,6 +233,7 @@ def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
         ),
         "sort_criterion": _serialize_sort_criterion(criteria.sort_criterion),
         "include_short_term": bool(criteria.include_short_term),
+        "include_partial_unit": bool(criteria.include_partial_unit),
     }
 
 
@@ -284,6 +285,12 @@ def _deserialize_search_criteria(raw: Any, field_name: str) -> SearchCriteria:
             f"Expected bool for '{field_name}.include_short_term', "
             f"got {type(raw_include_short_term).__name__}."
         )
+    raw_include_partial_unit = obj.get("include_partial_unit", False)
+    if not isinstance(raw_include_partial_unit, bool):
+        raise SessionSerializationError(
+            f"Expected bool for '{field_name}.include_partial_unit', "
+            f"got {type(raw_include_partial_unit).__name__}."
+        )
     return SearchCriteria(
         commute_constraints=commutes,
         budget=budget,
@@ -292,6 +299,7 @@ def _deserialize_search_criteria(raw: Any, field_name: str) -> SearchCriteria:
         min_floor_space=min_floor_space,
         sort_criterion=sort_criterion,
         include_short_term=raw_include_short_term,
+        include_partial_unit=raw_include_partial_unit,
     )
 
 

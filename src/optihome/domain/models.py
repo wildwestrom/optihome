@@ -96,6 +96,55 @@ def classify_lease_term(
     return LeaseTerm.STANDARD
 
 
+class UnitScope(StrEnum):
+    """Whether a housing listing covers an entire legal dwelling unit or a subdivided portion.
+
+    Mirrors ``Spec.Housing.UnitScope``. Under the Korean Building Act, a split-unit
+    apartment (``세대분리형``) is registered as one unit, so both MOLIT and Naver Land
+    display the combined floor area even when only an attached studio or shared room is rented.
+    """
+
+    WHOLE_UNIT = "whole_unit"
+    PARTIAL_UNIT = "partial_unit"
+
+
+_EFFECTIVE_COST_RENT_MULTIPLIER: int = 240  # 5% annual conversion: deposit * 5 / 1200 + rent
+
+
+def effective_monthly_cost_240(amount_manwon: int, monthly_rent_manwon: int) -> int:
+    """Compute scaled monthly rental cost in exact integer arithmetic (``Spec.Budget.effectiveMonthlyCost240``)."""
+    return amount_manwon + _EFFECTIVE_COST_RENT_MULTIPLIER * monthly_rent_manwon
+
+
+def classify_unit_scope(
+    deal: Deal,
+    amount_manwon: int,
+    monthly_rent_manwon: int,
+    peer_median_effective_240: int | None = None,
+    *,
+    has_partial_unit_keyword: bool = False,
+) -> UnitScope:
+    """Classify a deal's unit scope mirroring ``Spec.Budget.classifyUnitScope``.
+
+    - ``SALE`` is always ``UnitScope.WHOLE_UNIT``.
+    - For ``JEONSE`` and ``WOLSE``, returns ``PARTIAL_UNIT`` if ``has_partial_unit_keyword``
+      is ``True`` or if ``peer_median_effective_240`` is recorded and
+      ``2 * effective_monthly_cost_240(amount_manwon, monthly_rent_manwon) < peer_median_effective_240``.
+    - Otherwise returns ``WHOLE_UNIT``.
+    """
+    if deal is Deal.SALE:
+        return UnitScope.WHOLE_UNIT
+    if has_partial_unit_keyword:
+        return UnitScope.PARTIAL_UNIT
+    if (
+        peer_median_effective_240 is not None
+        and 2 * effective_monthly_cost_240(amount_manwon, monthly_rent_manwon)
+        < peer_median_effective_240
+    ):
+        return UnitScope.PARTIAL_UNIT
+    return UnitScope.WHOLE_UNIT
+
+
 class Precision(StrEnum):
     """How accurately a housing location was geocoded; un-geocoded records are excluded."""
 
@@ -219,6 +268,7 @@ class Transaction:
     building_name: str | None = None
     contract_date: str = ""
     lease_months: int | None = None
+    peer_median_effective_240: int | None = None
 
     @property
     def display_address(self) -> str:
@@ -323,6 +373,7 @@ class Candidate:
         transactions: Iterable[Transaction],
         *,
         include_short_term: bool = False,
+        include_partial_unit: bool = False,
         raw_record_count: int | None = None,
         excluded_precision_none: int = 0,
     ) -> TransactionFilterResult:
@@ -333,6 +384,8 @@ class Candidate:
         - ``deals is None`` allows all; an empty sequence ``[]`` matches none.
         - Short-term ``wolse`` transactions (``LeaseTerm.SHORT_TERM``) are excluded unless
           ``include_short_term`` is ``True``.
+        - Partial-unit rental transactions (``UnitScope.PARTIAL_UNIT``) are excluded unless
+          ``include_partial_unit`` is ``True``.
         - ``budget.matches(tx)`` must hold.
         - When ``min_floor_space`` is set, missing/NaN ``floor_space`` is strictly excluded.
         - All geocoded ``Precision`` levels are included and preserved.
@@ -367,7 +420,21 @@ class Candidate:
                 )
                 is LeaseTerm.STANDARD
             )
-            deal_ok = (allowed_deals is None or tx.deal in allowed_deals) and lease_term_ok
+            unit_scope_ok = (
+                include_partial_unit
+                or classify_unit_scope(
+                    tx.deal,
+                    tx.amount_manwon,
+                    tx.monthly_rent_manwon,
+                    tx.peer_median_effective_240,
+                )
+                is UnitScope.WHOLE_UNIT
+            )
+            deal_ok = (
+                (allowed_deals is None or tx.deal in allowed_deals)
+                and lease_term_ok
+                and unit_scope_ok
+            )
             budget_ok = budget.matches(tx)
             floor_ok = matches_min_floor_space(min_floor_space, tx.floor_space)
 
@@ -455,6 +522,7 @@ class Candidate:
         transactions: Iterable[Transaction],
         *,
         include_short_term: bool = False,
+        include_partial_unit: bool = False,
     ) -> list[Candidate]:
         """Filter transactions then group surviving ones by (location_id, housing_type, deal)."""
         return cls.from_transactions_with_diagnostics(
@@ -464,6 +532,7 @@ class Candidate:
             min_floor_space=min_floor_space,
             transactions=transactions,
             include_short_term=include_short_term,
+            include_partial_unit=include_partial_unit,
         ).candidates
 
 
@@ -531,6 +600,7 @@ class SearchCriteria:
     min_floor_space: float | None = None
     sort_criterion: SortCriterion = field(default_factory=SortCriterion.default)
     include_short_term: bool = False
+    include_partial_unit: bool = False
 
     @property
     def has_required_commute(self) -> bool:

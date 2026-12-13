@@ -37,6 +37,46 @@ def to_int(s):
     return pd.to_numeric(s.str.replace(",", "", regex=False), errors="coerce").astype("Int64")
 
 
+_MIN_PEER_GROUP_SIZE = 3
+_AREA_BAND_M2 = 5.0
+_EFFECTIVE_COST_RENT_MULTIPLIER = 240
+
+
+def compute_peer_median_effective_240(tx: pd.DataFrame) -> pd.Series:
+    """Compute per-row same-building, same-5m2-band rental peer median ``deposit + 240 * rent``.
+
+    Returns nullable ``Int64`` with ``pd.NA`` for sales, rows missing ``area_m2``, or peer
+    groups with fewer than ``_MIN_PEER_GROUP_SIZE`` (3) transactions.
+    """
+    result = pd.Series(pd.NA, index=tx.index, dtype="Int64")
+    if tx.empty:
+        return result
+    deal_str = tx["deal"].astype(str)
+    rental_mask = (
+        deal_str.isin((Deal.JEONSE.value, Deal.WOLSE.value))
+        & tx["area_m2"].notna()
+        & tx["amount_manwon"].notna()
+        & tx["monthly_rent_manwon"].notna()
+    )
+    if not rental_mask.any():
+        return result
+    sub = tx.loc[rental_mask, ["location_id", "housing_type", "deal", "area_m2"]].copy()
+    sub["area_band"] = (sub["area_m2"] // _AREA_BAND_M2).astype("Int64")
+    sub["eff_240"] = (
+        tx.loc[rental_mask, "amount_manwon"].astype("int64")
+        + _EFFECTIVE_COST_RENT_MULTIPLIER
+        * tx.loc[rental_mask, "monthly_rent_manwon"].astype("int64")
+    )
+    grouped = sub.groupby(
+        ["location_id", "housing_type", "deal", "area_band"], sort=False
+    )["eff_240"]
+    counts = grouped.transform("count")
+    medians = grouped.transform("median")
+    valid = counts >= _MIN_PEER_GROUP_SIZE
+    result.loc[sub.index[valid]] = medians.loc[valid].round().astype("Int64")
+    return result
+
+
 def parse_lease_months(s: pd.Series) -> pd.Series:
     """Parse MOLIT ``계약기간`` (``YYYYMM~YYYYMM``) into non-negative month spans (``end - start``)."""
     parts = s.str.strip().str.extract(r"^(\d{4})(\d{2})~(\d{4})(\d{2})$")
@@ -109,6 +149,7 @@ def main():
     tx = tx.merge(geo[KEYS + ["location_id"]], on=KEYS, how="left")
     if tx.location_id.isna().any():
         sys.exit(f"{tx.location_id.isna().sum()} transactions have no row in {geo_path}; re-geocode")
+    tx["peer_median_effective_240"] = compute_peer_median_effective_240(tx)
 
     locs = geo.rename(columns={"location_id": "id", "시군구": "sigungu", "번지": "jibun", "도로명": "road"})
     os.makedirs(DB_DIR, exist_ok=True)

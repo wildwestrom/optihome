@@ -76,6 +76,7 @@ class HousingInfo:
     build_year: int | None
     contract_date: str        # YYYY-MM-DD
     lease_months: int | None = None  # contract-period span in months (end - start), when recorded
+    peer_median_effective_240: int | None = None  # same-building same-area-band peer median cost * 240
 
 
 class Closest(NamedTuple):
@@ -87,11 +88,9 @@ _SELECT_TEMPLATE = """
 SELECT l.sigungu, l.jibun, l.road, l.lat, l.lon, l.precision,
        t.housing_type, t.deal, t.amount_manwon, t.monthly_rent_manwon,
        t.area_m2, t.floor, t.building_name, t.build_year, t.contract_date,
-       {lease_months_expr}
+       {lease_months_expr}, {peer_median_expr}
 FROM transactions t JOIN locations l ON l.id = t.location_id
 """
-_SELECT = _SELECT_TEMPLATE.format(lease_months_expr="t.lease_months")
-_SELECT_LEGACY = _SELECT_TEMPLATE.format(lease_months_expr="NULL")
 _IN_BOX = "r.min_lat <= ? AND r.max_lat >= ? AND r.min_lon <= ? AND r.max_lon >= ?"
 
 
@@ -183,14 +182,15 @@ CREATE TABLE transactions (
     building_name TEXT,
     build_year INTEGER,
     contract_date TEXT NOT NULL,
-    lease_months INTEGER
+    lease_months INTEGER,
+    peer_median_effective_240 INTEGER
 );
 """
 _INDEXES = "CREATE INDEX transactions_location ON transactions(location_id, housing_type, deal);"
 _LOCATION_COLS = ["id", "sigungu", "jibun", "road", "lat", "lon", "precision"]
 _TRANSACTION_COLS = ["location_id", "housing_type", "deal", "amount_manwon", "monthly_rent_manwon",
                      "area_m2", "floor", "building_name", "build_year", "contract_date",
-                     "lease_months"]
+                     "lease_months", "peer_median_effective_240"]
 
 
 def _check_vocab(df, col: str, enum: type[StrEnum]) -> None:
@@ -212,6 +212,8 @@ def write_db(path: str, locations, transactions) -> None:
     """
     if "lease_months" not in transactions.columns:
         transactions = transactions.assign(lease_months=None)
+    if "peer_median_effective_240" not in transactions.columns:
+        transactions = transactions.assign(peer_median_effective_240=None)
     locations, transactions = locations[_LOCATION_COLS], transactions[_TRANSACTION_COLS]
     _check_vocab(locations, "precision", Precision)
     _check_vocab(transactions, "housing_type", HousingType)
@@ -248,7 +250,12 @@ class HousingDB:
         self.path = path
         with contextlib.closing(self._connect()) as con:
             cols = {row[1] for row in con.execute("PRAGMA table_info(transactions)").fetchall()}
-        self._select_sql = _SELECT if "lease_months" in cols else _SELECT_LEGACY
+        self._select_sql = _SELECT_TEMPLATE.format(
+            lease_months_expr="t.lease_months" if "lease_months" in cols else "NULL",
+            peer_median_expr=(
+                "t.peer_median_effective_240" if "peer_median_effective_240" in cols else "NULL"
+            ),
+        )
 
     def _connect(self) -> sqlite3.Connection:
         # One read-only connection per query keeps the object safe to share across threads.

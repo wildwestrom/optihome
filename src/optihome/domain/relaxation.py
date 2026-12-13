@@ -282,4 +282,5 @@ def revert_relaxation_actions(
         ),
         sort_criterion=relaxed.sort_criterion,
         include_short_term=relaxed.include_short_term,
+        include_partial_unit=relaxed.include_partial_unit,
     )

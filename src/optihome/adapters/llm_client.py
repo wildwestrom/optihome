@@ -145,6 +145,13 @@ class _ConstraintUpdateSchema(BaseModel):
             "단기임대를 제외해 달라고 명시한 경우 false로 설정하세요. 일반 월세 검색에서는 null로 둡니다."
         ),
     )
+    include_partial_unit: bool | None = Field(
+        default=None,
+        description=(
+            "사용자가 명시적으로 세대분리형·부분임대·쉐어하우스(분리세대 원룸 등)를 원하거나 포함해 달라고 "
+            "요청한 경우에만 true, 제외해 달라고 명시한 경우 false로 설정하세요. 일반 임대 검색에서는 null로 둡니다."
+        ),
+    )
 
 
 class _RelaxationFeedbackSchema(BaseModel):
@@ -296,6 +303,7 @@ def _schema_to_domain_with_diagnostics(
         sort_criterion=sort_criterion,
         clear_sort_criterion=parsed.clear_sort_criterion,
         include_short_term=parsed.include_short_term,
+        include_partial_unit=parsed.include_partial_unit,
     )
     return update, tuple(dropped)
 

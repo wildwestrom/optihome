@@ -64,20 +64,22 @@ private def groupTransactions : List Transaction → List Candidate
   | [] => []
   | tx :: txs => insertTransaction tx (groupTransactions txs)
 
-/-- Filters transactions first by optional active housing types and deals (`none` allows all; `some []` matches none), budget, optional minimum floor space (excluding records with missing floor space when a minimum is set), and lease term (excluding short-term rentals unless `includeShortTerm` is `true`), then groups surviving transactions by `(locationId, housingType, deal)` into candidates. -/
+/-- Filters transactions by active housing types and deals, budget, optional minimum floor space, lease term, and unit scope, then groups surviving transactions into deduplicated candidates. Optional active lists allow all values when `none` and match none when `some []`; missing floor space is excluded when a minimum is set; short-term rentals are excluded unless `includeShortTerm` is `true`; partial-unit rentals are excluded unless `includePartialUnit` is `true`. -/
 def Candidate.fromTransactions
     (housingTypes : Option (List HousingType))
     (deals : Option (List Deal))
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
     (includeShortTerm : Bool := false)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction) : List Candidate :=
   let surviving := transactions.filter fun tx =>
     matchesOptionalList housingTypes tx.housingType &&
     matchesOptionalList deals tx.deal &&
     budget.matches tx &&
     matchesMinFloorSpace minFloorSpace tx.floorSpace &&
-    (includeShortTerm || classifyLeaseTerm tx.deal tx.amountManwon tx.monthlyRentManwon tx.leaseMonths false == .standard)
+    (includeShortTerm || classifyLeaseTerm tx.deal tx.amountManwon tx.monthlyRentManwon tx.leaseMonths false == .standard) &&
+    (includePartialUnit || classifyUnitScope tx.deal tx.amountManwon tx.monthlyRentManwon tx.peerMedianEffective240 false == .wholeUnit)
   groupTransactions surviving
 
 theorem Candidate.fromTransactions_excludesShortTermByDefault
@@ -85,21 +87,49 @@ theorem Candidate.fromTransactions_excludesShortTermByDefault
     (deals : Option (List Deal))
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction)
     (hallShort : ∀ tx ∈ transactions,
       classifyLeaseTerm tx.deal tx.amountManwon tx.monthlyRentManwon tx.leaseMonths false = .shortTerm) :
-    Candidate.fromTransactions housingTypes deals budget minFloorSpace false transactions = [] := by
+    Candidate.fromTransactions housingTypes deals budget minFloorSpace false includePartialUnit transactions = [] := by
   unfold Candidate.fromTransactions
   have hnil : transactions.filter (fun tx =>
       matchesOptionalList housingTypes tx.housingType &&
       matchesOptionalList deals tx.deal &&
       budget.matches tx &&
       matchesMinFloorSpace minFloorSpace tx.floorSpace &&
-      (false || classifyLeaseTerm tx.deal tx.amountManwon tx.monthlyRentManwon tx.leaseMonths false == .standard)) = [] := by
+      (false || classifyLeaseTerm tx.deal tx.amountManwon tx.monthlyRentManwon tx.leaseMonths false == .standard) &&
+      (includePartialUnit || classifyUnitScope tx.deal tx.amountManwon tx.monthlyRentManwon tx.peerMedianEffective240 false == .wholeUnit)) = [] := by
     rw [List.filter_eq_nil_iff]
     intro tx htx
     simp only [Bool.false_or, hallShort tx htx]
     have hneq : (LeaseTerm.shortTerm == LeaseTerm.standard) = false := by decide
+    simp [hneq]
+  rw [hnil]
+  rfl
+
+theorem Candidate.fromTransactions_excludesPartialUnitByDefault
+    (housingTypes : Option (List HousingType))
+    (deals : Option (List Deal))
+    (budget : Budget)
+    (minFloorSpace : Option FloorSpace)
+    (includeShortTerm : Bool := false)
+    (transactions : List Transaction)
+    (hallPartial : ∀ tx ∈ transactions,
+      classifyUnitScope tx.deal tx.amountManwon tx.monthlyRentManwon tx.peerMedianEffective240 false = .partialUnit) :
+    Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm false transactions = [] := by
+  unfold Candidate.fromTransactions
+  have hnil : transactions.filter (fun tx =>
+      matchesOptionalList housingTypes tx.housingType &&
+      matchesOptionalList deals tx.deal &&
+      budget.matches tx &&
+      matchesMinFloorSpace minFloorSpace tx.floorSpace &&
+      (includeShortTerm || classifyLeaseTerm tx.deal tx.amountManwon tx.monthlyRentManwon tx.leaseMonths false == .standard) &&
+      (false || classifyUnitScope tx.deal tx.amountManwon tx.monthlyRentManwon tx.peerMedianEffective240 false == .wholeUnit)) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro tx htx
+    simp only [Bool.false_or, hallPartial tx htx]
+    have hneq : (UnitScope.partialUnit == UnitScope.wholeUnit) = false := by decide
     simp [hneq]
   rw [hnil]
   rfl
@@ -140,8 +170,9 @@ theorem Candidate.fromTransactions_transactionCount_atLeastOne
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
     (includeShortTerm : Bool := false)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction) :
-    ∀ c ∈ Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm transactions,
+    ∀ c ∈ Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm includePartialUnit transactions,
       c.transactionCount ≥ 1 :=
   groupTransactions_transactionCount_atLeastOne _
 
@@ -192,8 +223,9 @@ theorem Candidate.fromTransactions_everyCandidate_isAffordable
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
     (includeShortTerm : Bool := false)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction) :
-    ∀ c ∈ Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm transactions,
+    ∀ c ∈ Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm includePartialUnit transactions,
       ∃ tx ∈ transactions,
         tx.locationId = c.locationId ∧
         tx.housingType = c.housingType ∧
@@ -207,7 +239,7 @@ theorem Candidate.fromTransactions_everyCandidate_isAffordable
   rw [List.mem_filter] at htx
   rcases htx with ⟨htxMem, hpred⟩
   simp only [Bool.and_eq_true] at hpred
-  rcases hpred with ⟨⟨⟨⟨hHousing, hDeal⟩, hBudget⟩, hFloor⟩, _⟩
+  rcases hpred with ⟨⟨⟨⟨⟨hHousing, hDeal⟩, hBudget⟩, hFloor⟩, _⟩, _⟩
   refine ⟨tx, htxMem, hloc, htype, hdeal, ?_, ?_, hBudget, ?_⟩
   · intro hs hEq
     subst hEq
@@ -279,10 +311,11 @@ theorem Candidate.fromTransactions_noDuplicateKeys
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
     (includeShortTerm : Bool := false)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction) :
     List.Pairwise
       (fun a b => (a.locationId, a.housingType, a.deal) ≠ (b.locationId, b.housingType, b.deal))
-      (Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm transactions) :=
+      (Candidate.fromTransactions housingTypes deals budget minFloorSpace includeShortTerm includePartialUnit transactions) :=
   groupTransactions_noDuplicateKeys _
 
 theorem Candidate.fromTransactions_emptyHousingTypes_isEmpty
@@ -290,8 +323,9 @@ theorem Candidate.fromTransactions_emptyHousingTypes_isEmpty
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
     (includeShortTerm : Bool := false)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction) :
-    Candidate.fromTransactions (some []) deals budget minFloorSpace includeShortTerm transactions = [] := by
+    Candidate.fromTransactions (some []) deals budget minFloorSpace includeShortTerm includePartialUnit transactions = [] := by
   have h : transactions.filter (fun _ => false) = [] := by simp [List.filter_eq_nil_iff]
   simp [Candidate.fromTransactions, matchesOptionalList, h, groupTransactions]
 
@@ -300,7 +334,8 @@ theorem Candidate.fromTransactions_emptyDeals_isEmpty
     (budget : Budget)
     (minFloorSpace : Option FloorSpace)
     (includeShortTerm : Bool := false)
+    (includePartialUnit : Bool := false)
     (transactions : List Transaction) :
-    Candidate.fromTransactions housingTypes (some []) budget minFloorSpace includeShortTerm transactions = [] := by
+    Candidate.fromTransactions housingTypes (some []) budget minFloorSpace includeShortTerm includePartialUnit transactions = [] := by
   have h : transactions.filter (fun _ => false) = [] := by simp [List.filter_eq_nil_iff]
   simp [Candidate.fromTransactions, matchesOptionalList, h, groupTransactions]

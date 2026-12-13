@@ -68,9 +68,9 @@ uv run mypy
 The core domain model lives in `spec/Spec/`, read in dependency order:
 
 1. `spec/Spec/Lemma.lean` — Helper `lemma` macro for proof plumbing.
-2. `spec/Spec/Housing.lean` — Housing building categories (`HousingType`), deal structures (`Deal`), lease durations (`LeaseTerm`), and geocoding accuracy (`Precision`).
-3. `spec/Spec/Budget.lean` — Floor space, spending caps (`Budget`), historical transactions (`Transaction`), lease-term classification (`classifyLeaseTerm`), and budget matching.
-4. `spec/Spec/Candidate.lean` — Filtering (including default short-term rental exclusion) and grouping transactions into deduplicated `Candidate`s.
+2. `spec/Spec/Housing.lean` — Housing building categories (`HousingType`), deal structures (`Deal`), lease durations (`LeaseTerm`), unit scopes (`UnitScope`), and geocoding accuracy (`Precision`).
+3. `spec/Spec/Budget.lean` — Floor space, spending caps (`Budget`), historical transactions (`Transaction`), lease-term classification (`classifyLeaseTerm`), unit-scope classification (`effectiveMonthlyCost240`, `classifyUnitScope`), and budget matching.
+4. `spec/Spec/Candidate.lean` — Filtering (including default short-term and partial-unit rental exclusion) and grouping transactions into deduplicated `Candidate`s.
 5. `spec/Spec/Commute.lean` — Required vs. preferred commute constraints (`Priority`, `CommuteConstraint`) and reachability filtering.
 6. `spec/Spec/Outcome.lean` — Search result bands (`SearchOutcome`) and topic-exhaustion resolution.
 7. `spec/Spec/Relaxation.lean` — Constraint relaxation actions (`RelaxationAction`) and application modes (`RelaxationMode`).

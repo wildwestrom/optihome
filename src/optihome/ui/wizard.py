@@ -668,6 +668,7 @@ def render_active_constraints(
                 min_floor_space=min_floor_val if min_floor_val > 0 else None,
                 sort_criterion=selected_sort,
                 include_short_term=criteria.include_short_term,
+                include_partial_unit=criteria.include_partial_unit,
             )
 
         if locked_relaxations:
