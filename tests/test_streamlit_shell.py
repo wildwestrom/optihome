@@ -1231,3 +1231,59 @@ def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_match
             (selected.location_id, True),
             (selected.location_id, True),
         ]
+
+
+def test_streamlit_shell_passes_required_preferred_overlap_to_map_without_filtering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    req_work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    pref_gym = CommuteConstraint(
+        label="헬스장",
+        destination_query="강남역",
+        max_travel_minutes=15,
+        priority=Priority.PREFERRED,
+    )
+    seen_overlaps: list[Mapping[str, Any] | None] = []
+    real_render_map = map_ui.render_map
+
+    def _spy_render_map(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen_overlaps.append(kwargs.get("preferred_overlap_geojson"))
+        return real_render_map(*args, **kwargs)
+
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("optihome.ui.map.render_map", _spy_render_map)
+
+    # 30m required polygon covers all 5 candidates (lon 127.015..127.0154);
+    # 15m preferred polygon covers only a subset (lon 127.01525..127.04).
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=5,
+        updates=[ConstraintUpdate(commute_constraints=(req_work, pref_gym))],
+        polygons_by_minutes={
+            30: _rect_poly(127.00, 127.06),
+            15: _rect_poly(127.01525, 127.04),
+        },
+        cache_name="overlap_shell_cache.sqlite",
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("테헤란로 152 필수 30분, 강남역 헬스장 선호 15분")
+        at.button[0].click().run(timeout=15)
+
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.last_result is not None
+        # Preferred never filters out candidates
+        assert len(state.last_result.candidates) == 5
+        assert seen_overlaps[-1] is not None
+        assert shape(dict(seen_overlaps[-1])).bounds == pytest.approx(
+            (127.01525, 37.49, 127.04, 37.52)
+        )

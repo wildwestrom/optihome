@@ -373,6 +373,7 @@ def _serialize_search_result(result: SearchResult) -> dict[str, Any]:
             _serialize_resolved_commute(rc) for rc in result.resolved_constraints
         ],
         "required_intersection_geojson": result.required_intersection_geojson,
+        "preferred_overlap_geojson": result.preferred_overlap_geojson,
         "candidates": [_serialize_candidate(c) for c in result.candidates],
         "outcome": result.outcome.value,
         "total_matching_transactions": int(result.total_matching_transactions),
@@ -394,6 +395,14 @@ def _deserialize_search_result(raw: Any, field_name: str) -> SearchResult:
         if raw_inter is None
         else dict(_require_mapping(raw_inter, f"{field_name}.required_intersection_geojson"))
     )
+    raw_pref_overlap = obj.get("preferred_overlap_geojson")
+    preferred_overlap = (
+        None
+        if raw_pref_overlap is None
+        else dict(
+            _require_mapping(raw_pref_overlap, f"{field_name}.preferred_overlap_geojson")
+        )
+    )
     raw_candidates = _require_list(obj.get("candidates"), f"{field_name}.candidates")
     candidates = [
         _deserialize_candidate(item, f"{field_name}.candidates[{idx}]")
@@ -402,6 +411,7 @@ def _deserialize_search_result(raw: Any, field_name: str) -> SearchResult:
     return SearchResult(
         resolved_constraints=resolved,
         required_intersection_geojson=intersection,
+        preferred_overlap_geojson=preferred_overlap,
         candidates=candidates,
         outcome=_require_enum(obj.get("outcome"), SearchOutcome, f"{field_name}.outcome"),
         total_matching_transactions=_require_int(

@@ -158,6 +158,7 @@ def _rich_wizard_state() -> WizardState:
     result = SearchResult(
         resolved_constraints=resolved,
         required_intersection_geojson=_SAMPLE_POLYGON,
+        preferred_overlap_geojson=_SAMPLE_POLYGON,
         candidates=[cand1, cand2],
         outcome=SearchOutcome.TOO_FEW,
         total_matching_transactions=9,
@@ -244,6 +245,15 @@ def test_wizard_state_round_trip_initial_and_rich_state() -> None:
 
     restored_rich = deserialize_wizard_state(payload)
     assert restored_rich == rich
+    assert restored_rich.last_result is not None
+    assert restored_rich.last_result.preferred_overlap_geojson == _SAMPLE_POLYGON
+
+    # Older v1 snapshots without preferred_overlap_geojson deserialize cleanly to None
+    legacy_doc = json.loads(payload)
+    legacy_doc["state"]["last_result"].pop("preferred_overlap_geojson", None)
+    restored_legacy = deserialize_wizard_state(json.dumps(legacy_doc))
+    assert restored_legacy.last_result is not None
+    assert restored_legacy.last_result.preferred_overlap_geojson is None
 
 
 def test_wizard_state_round_trip_preserves_none_vs_empty_criteria_and_normalizes_nan() -> None:

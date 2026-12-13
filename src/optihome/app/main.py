@@ -244,6 +244,7 @@ def run() -> None:
             map_state = render_map(
                 resolved_constraints=state.last_result.resolved_constraints,
                 required_intersection_geojson=state.last_result.required_intersection_geojson,
+                preferred_overlap_geojson=state.last_result.preferred_overlap_geojson,
                 candidates=state.last_result.candidates,
                 selected_candidate_key=rendered_selected_key,
             )

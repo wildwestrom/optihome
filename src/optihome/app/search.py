@@ -8,6 +8,7 @@ from typing import Any
 
 from optihome.adapters.geometry import (
     intersect_isochrones,
+    intersect_required_with_preferred,
     rank_candidates_by_preferred,
 )
 from optihome.app._diagnostics import (
@@ -76,6 +77,7 @@ class SearchService:
         start: float,
         resolved: Sequence[ResolvedCommuteConstraint],
         required_intersection_geojson: dict[str, Any] | None,
+        preferred_overlap_geojson: dict[str, Any] | None,
         intersection_summary: GeoJsonSummary | None,
         geocodes: Sequence[GeocodeDiagnostics],
         isochrones: Sequence[IsochroneDiagnostics],
@@ -107,6 +109,7 @@ class SearchService:
             outcome=outcome,
             total_matching_transactions=sum(c.transaction_count for c in candidates),
             diagnostics=diagnostics,
+            preferred_overlap_geojson=preferred_overlap_geojson,
         )
 
     def search(
@@ -171,6 +174,9 @@ class SearchService:
         required_isochrones = [
             rc.isochrone_geojson for rc in resolved if rc.constraint.priority is Priority.REQUIRED
         ]
+        preferred_isochrones = [
+            rc.isochrone_geojson for rc in resolved if rc.constraint.priority is Priority.PREFERRED
+        ]
 
         required_intersection = intersect_isochrones(required_isochrones)
         intersection_summary = summarize_geojson(required_intersection)
@@ -181,12 +187,18 @@ class SearchService:
                 start=start,
                 resolved=resolved,
                 required_intersection_geojson=None,
+                preferred_overlap_geojson=None,
                 intersection_summary=None,
                 geocodes=geocode_diags,
                 isochrones=isochrone_diags,
                 filter_funnel=TransactionFunnel(),
                 candidates=[],
             )
+
+        preferred_overlap = intersect_required_with_preferred(
+            required_intersection,
+            preferred_isochrones,
+        )
 
         query_res = call_housing_query(self._housing_repo, required_intersection)
         filter_res = Candidate.from_transactions_with_diagnostics(
@@ -204,6 +216,7 @@ class SearchService:
             start=start,
             resolved=resolved,
             required_intersection_geojson=required_intersection,
+            preferred_overlap_geojson=preferred_overlap,
             intersection_summary=intersection_summary,
             geocodes=geocode_diags,
             isochrones=isochrone_diags,

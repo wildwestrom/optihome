@@ -16,6 +16,7 @@ from shapely.geometry import (
     shape,
 )
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from optihome.domain.models import (
     Candidate,
@@ -97,6 +98,41 @@ def intersect_isochrones(
     if polygonal is None:
         return None
     result: dict[str, Any] = _tuples_to_lists(mapping(polygonal))
+    return result
+
+
+def intersect_required_with_preferred(
+    required_intersection: Mapping[str, Any] | None,
+    preferred_isochrones: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """Compute the 2D overlap between ``required_intersection`` and any preferred isochrone.
+
+    Intersects ``required_intersection`` with the geometric union of all valid
+    ``preferred_isochrones`` so the highlighted zone matches every area inside the
+    required commute intersection that satisfies at least one preferred constraint.
+    Returns ``None`` when there is no required intersection, no preferred isochrones,
+    or no positive-area overlap.
+    """
+    if required_intersection is None or not preferred_isochrones:
+        return None
+
+    req_geom = _parse_polygonal(required_intersection)
+    if req_geom is None:
+        return None
+
+    pref_geoms = [
+        geom
+        for iso in preferred_isochrones
+        if (geom := _parse_polygonal(iso)) is not None
+    ]
+    if not pref_geoms:
+        return None
+
+    pref_union = pref_geoms[0] if len(pref_geoms) == 1 else unary_union(pref_geoms)
+    overlap = _extract_polygonal(req_geom.intersection(pref_union))
+    if overlap is None:
+        return None
+    result: dict[str, Any] = _tuples_to_lists(mapping(overlap))
     return result
 
 

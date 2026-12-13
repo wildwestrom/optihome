@@ -311,3 +311,150 @@ def test_merge_criteria_updates_existing_commute_and_supports_clearing() -> None
     assert merged.deals == (Deal.WOLSE,)
     assert merged.min_floor_space is None
     assert QuestionTopic.EXTRA_COMMUTE in topics_populated_by(update, merged)
+
+
+def test_merge_criteria_preserves_distinct_destinations_with_duplicate_label_and_disambiguates() -> (
+    None
+):
+    first_work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    second_work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 영등포구 여의대로 108",
+        max_travel_minutes=40,
+        priority=Priority.PREFERRED,
+    )
+    third_work = CommuteConstraint(
+        label="직장",
+        destination_query="경기도 성남시 분당구 판교역로 166",
+        max_travel_minutes=45,
+        priority=Priority.PREFERRED,
+    )
+
+    # Adding a second destination with the same label across turns preserves both
+    after_first = merge_criteria(
+        SearchCriteria(commute_constraints=(), budget=Budget()),
+        ConstraintUpdate(commute_constraints=(first_work,)),
+    )
+    update_second = ConstraintUpdate(commute_constraints=(second_work,))
+    after_second = merge_criteria(after_first, update_second)
+
+    assert len(after_second.commute_constraints) == 2
+    assert after_second.commute_constraints[0] == first_work
+    assert after_second.commute_constraints[1].destination_query == second_work.destination_query
+    assert after_second.commute_constraints[1].label == "직장 (2)"
+    assert after_second.commute_constraints[1].priority is Priority.PREFERRED
+    assert QuestionTopic.EXTRA_COMMUTE in topics_populated_by(update_second, after_second)
+
+    # Adding a third destination with the same label increments disambiguation cleanly
+    after_third = merge_criteria(
+        after_second,
+        ConstraintUpdate(commute_constraints=(third_work,)),
+    )
+    assert [c.label for c in after_third.commute_constraints] == ["직장", "직장 (2)", "직장 (3)"]
+
+    # Duplicate labels in a single turn with distinct addresses are also both preserved
+    same_turn = merge_criteria(
+        SearchCriteria(commute_constraints=(), budget=Budget()),
+        ConstraintUpdate(commute_constraints=(first_work, second_work)),
+    )
+    assert [c.label for c in same_turn.commute_constraints] == ["직장", "직장 (2)"]
+    assert [c.destination_query for c in same_turn.commute_constraints] == [
+        first_work.destination_query,
+        second_work.destination_query,
+    ]
+
+
+def test_merge_criteria_updates_existing_destination_by_address_without_duplicate_or_collision() -> (
+    None
+):
+    work_1 = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    work_2 = CommuteConstraint(
+        label="직장 (2)",
+        destination_query="서울특별시 영등포구 여의대로 108",
+        max_travel_minutes=35,
+        priority=Priority.PREFERRED,
+    )
+    current = SearchCriteria(commute_constraints=(work_1, work_2), budget=Budget())
+
+    # Same address (with extra whitespace) and generic label "직장" updates slot 2 without colliding
+    updated_same_addr = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시  영등포구  여의대로 108",
+        max_travel_minutes=45,
+        priority=Priority.REQUIRED,
+    )
+    merged = merge_criteria(current, ConstraintUpdate(commute_constraints=(updated_same_addr,)))
+    assert len(merged.commute_constraints) == 2
+    assert merged.commute_constraints[0] == work_1
+    assert merged.commute_constraints[1].label == "직장 (2)"
+    assert merged.commute_constraints[1].max_travel_minutes == 45
+    assert merged.commute_constraints[1].priority is Priority.REQUIRED
+
+    # Renaming the same address to a distinct label adopts the new label cleanly
+    renamed = CommuteConstraint(
+        label="배우자 직장",
+        destination_query="서울특별시 영등포구 여의대로 108",
+        max_travel_minutes=40,
+        priority=Priority.REQUIRED,
+    )
+    merged_renamed = merge_criteria(merged, ConstraintUpdate(commute_constraints=(renamed,)))
+    assert [c.label for c in merged_renamed.commute_constraints] == ["직장", "배우자 직장"]
+    assert merged_renamed.commute_constraints[1].max_travel_minutes == 40
+
+
+def test_merge_criteria_explicit_replacement_updates_target_destination_address_in_place() -> None:
+    work = CommuteConstraint(
+        label="직장",
+        destination_query="강남역",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    gym = CommuteConstraint(
+        label="헬스장",
+        destination_query="역삼역",
+        max_travel_minutes=15,
+        priority=Priority.PREFERRED,
+    )
+    current = SearchCriteria(commute_constraints=(work, gym), budget=Budget())
+
+    # Replace by existing label
+    moved_work = CommuteConstraint(
+        label="직장",
+        destination_query="판교역",
+        max_travel_minutes=35,
+        priority=Priority.REQUIRED,
+    )
+    replaced_by_label = merge_criteria(
+        current,
+        ConstraintUpdate(
+            commute_constraints=(moved_work,),
+            replace_commute_targets=("직장",),
+        ),
+    )
+    assert replaced_by_label.commute_constraints == (moved_work, gym)
+
+    # Replace by existing destination_query with a new label
+    moved_gym = CommuteConstraint(
+        label="수영장",
+        destination_query="선릉역",
+        max_travel_minutes=20,
+        priority=Priority.PREFERRED,
+    )
+    replaced_by_query = merge_criteria(
+        replaced_by_label,
+        ConstraintUpdate(
+            commute_constraints=(moved_gym,),
+            replace_commute_targets=("역삼역",),
+        ),
+    )
+    assert replaced_by_query.commute_constraints == (moved_work, moved_gym)

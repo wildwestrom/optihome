@@ -238,6 +238,7 @@ def test_empty_required_intersection_returns_zero_candidates_too_few_without_que
     )
 
     assert result.required_intersection_geojson is None
+    assert result.preferred_overlap_geojson is None
     assert result.candidates == []
     assert result.total_matching_transactions == 0
     assert result.outcome is SearchOutcome.TOO_FEW
@@ -258,6 +259,7 @@ def test_preferred_constraint_never_filters_and_improves_ranking() -> None:
         _sample_tx(2, lon=127.02, lat=37.52),  # outside gym
         _sample_tx(3, lon=127.05, lat=37.54),  # inside gym
     ]
+    repo = _SpatialStubHousingRepo(txs)
     service = SearchService(
         geocoder=_StubGeocoder({"Work": work, "Gym": gym, "Far": far}),
         isochrone_provider=_StubIsochroneProvider(
@@ -267,7 +269,7 @@ def test_preferred_constraint_never_filters_and_improves_ranking() -> None:
                 (far.lat, far.lon): far_iso,
             }
         ),
-        housing_repo=_SpatialStubHousingRepo(txs),
+        housing_repo=repo,
     )
 
     req_work = CommuteConstraint(
@@ -304,6 +306,19 @@ def test_preferred_constraint_never_filters_and_improves_ranking() -> None:
     assert with_gym.candidates[0].location_id == 3
     assert with_gym.candidates[0].matched_preferred == ("Gym",)
     assert with_gym.candidates[1].matched_preferred == ()
+
+    # Overlap polygon is populated strictly for visualization, never for candidate filtering
+    assert baseline.preferred_overlap_geojson is None
+    assert with_gym.preferred_overlap_geojson is not None
+    assert shape(with_gym.preferred_overlap_geojson).bounds == pytest.approx(
+        (127.04, 37.53, 127.06, 37.55)
+    )
+    assert with_disjoint_pref.preferred_overlap_geojson is None
+    # Every search queried the housing repository using only the required isochrone area
+    assert all(
+        shape(area).bounds == pytest.approx((127.00, 37.50, 127.06, 37.55))
+        for area in repo.queried_areas
+    )
 
 
 def test_search_raises_when_destination_not_found() -> None:

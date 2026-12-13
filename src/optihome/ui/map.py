@@ -43,6 +43,10 @@ _REQUIRED_PALETTE: tuple[tuple[str, str], ...] = (
 )
 _PREFERRED_COLORS: tuple[str, str] = ("#f59e0b", "#d97706")  # amber
 _INTERSECTION_COLORS: tuple[str, str] = ("#10b981", "#047857")  # emerald
+_PREFERRED_OVERLAP_COLORS: tuple[str, str] = ("#ea580c", "#9a3412")  # vivid orange-coral
+
+REQUIRED_INTERSECTION_LAYER_NAME: str = "필수 통근 권역 교집합"
+PREFERRED_OVERLAP_LAYER_NAME: str = "필수 ∩ 선호 중첩 권역"
 
 _HOUSING_LABELS: dict[HousingType, str] = {
     HousingType.APARTMENT: "아파트",
@@ -204,6 +208,51 @@ def _isochrone_style(
     return style
 
 
+def _build_legend_html(
+    *,
+    has_required: bool,
+    has_preferred: bool,
+    has_required_intersection: bool,
+    has_preferred_overlap: bool,
+) -> str | None:
+    entries: list[tuple[str, str, str, str]] = []
+    if has_required:
+        fill, stroke = _REQUIRED_PALETTE[0]
+        entries.append((fill, stroke, "dashed", "필수 통근 권역"))
+    if has_preferred:
+        fill, stroke = _PREFERRED_COLORS
+        entries.append((fill, stroke, "dashed", "선호 통근 권역"))
+    if has_required_intersection:
+        fill, stroke = _INTERSECTION_COLORS
+        entries.append((fill, stroke, "solid", REQUIRED_INTERSECTION_LAYER_NAME))
+    if has_preferred_overlap:
+        fill, stroke = _PREFERRED_OVERLAP_COLORS
+        entries.append((fill, stroke, "solid", PREFERRED_OVERLAP_LAYER_NAME))
+
+    if not entries:
+        return None
+
+    rows = "".join(
+        "<div style='display:flex;align-items:center;gap:6px;margin-top:3px;'>"
+        f"<span style='display:inline-block;width:14px;height:10px;"
+        f"background:{fill};opacity:0.65;border:2px {border_style} {stroke};"
+        "border-radius:2px;flex-shrink:0;'></span>"
+        f"<span>{html.escape(label)}</span>"
+        "</div>"
+        for fill, stroke, border_style, label in entries
+    )
+    return (
+        "<div id='optihome-map-legend' style='"
+        "position:fixed;bottom:18px;left:18px;z-index:1000;"
+        "background:rgba(255,255,255,0.92);color:#111827;"
+        "padding:8px 10px;border-radius:6px;"
+        "box-shadow:0 1px 6px rgba(0,0,0,0.22);"
+        "font-size:12px;line-height:1.3;pointer-events:none;'>"
+        "<div style='font-weight:600;margin-bottom:2px;'>통근 권역 범례</div>"
+        f"{rows}</div>"
+    )
+
+
 def select_map_candidates(
     candidates: Sequence[Candidate],
     *,
@@ -239,12 +288,13 @@ def build_map(
     *,
     resolved_constraints: Sequence[ResolvedCommuteConstraint] = (),
     required_intersection_geojson: Mapping[str, Any] | None = None,
+    preferred_overlap_geojson: Mapping[str, Any] | None = None,
     candidates: Sequence[Candidate] = (),
     selected_candidate_key: CandidateKey | None = None,
     cluster_threshold: int = DEFAULT_CLUSTER_THRESHOLD,
     max_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
 ) -> folium.Map:
-    """Create a Folium map with individual isochrones, required intersection, and candidates."""
+    """Create a Folium map with individual isochrones, intersections, and candidates."""
     visible_candidates = select_map_candidates(
         candidates,
         max_markers=max_markers,
@@ -270,6 +320,7 @@ def build_map(
     fmap = folium.Map(location=list(cfg.center), zoom_start=cfg.zoom)
 
     required_index = 0
+    has_preferred = False
     for rc in resolved_constraints:
         if rc.constraint.priority is Priority.REQUIRED:
             fill_color, stroke_color = _REQUIRED_PALETTE[required_index % len(_REQUIRED_PALETTE)]
@@ -283,6 +334,7 @@ def build_map(
             )
             layer_name = f"필수: {rc.constraint.label} ({rc.constraint.max_travel_minutes}분)"
         else:
+            has_preferred = True
             fill_color, stroke_color = _PREFERRED_COLORS
             style = _isochrone_style(
                 fill_color,
@@ -308,8 +360,22 @@ def build_map(
         )
         folium.GeoJson(
             dict(required_intersection_geojson),
-            name="필수 통근 권역 교집합",
+            name=REQUIRED_INTERSECTION_LAYER_NAME,
             style_function=lambda _feat, s=intersection_style: s,
+        ).add_to(fmap)
+
+    if preferred_overlap_geojson is not None:
+        overlap_style = _isochrone_style(
+            _PREFERRED_OVERLAP_COLORS[0],
+            _PREFERRED_OVERLAP_COLORS[1],
+            fill_opacity=0.32,
+            weight=3,
+        )
+        folium.GeoJson(
+            dict(preferred_overlap_geojson),
+            name=PREFERRED_OVERLAP_LAYER_NAME,
+            tooltip=folium.Tooltip(PREFERRED_OVERLAP_LAYER_NAME),
+            style_function=lambda _feat, s=overlap_style: s,
         ).add_to(fmap)
 
     for rc in resolved_constraints:
@@ -361,8 +427,22 @@ def build_map(
                 **marker_kwargs,
             ).add_to(marker_target)
 
-    if resolved_constraints or required_intersection_geojson is not None:
+    if (
+        resolved_constraints
+        or required_intersection_geojson is not None
+        or preferred_overlap_geojson is not None
+    ):
         folium.LayerControl(collapsed=True).add_to(fmap)
+
+    legend_html = _build_legend_html(
+        has_required=required_index > 0,
+        has_preferred=has_preferred,
+        has_required_intersection=required_intersection_geojson is not None,
+        has_preferred_overlap=preferred_overlap_geojson is not None,
+    )
+    if legend_html is not None:
+        root: Any = fmap.get_root()
+        root.html.add_child(folium.Element(legend_html))
 
     return fmap
 
@@ -372,6 +452,7 @@ def render_map(
     *,
     resolved_constraints: Sequence[ResolvedCommuteConstraint] = (),
     required_intersection_geojson: Mapping[str, Any] | None = None,
+    preferred_overlap_geojson: Mapping[str, Any] | None = None,
     candidates: Sequence[Candidate] = (),
     selected_candidate_key: CandidateKey | None = None,
     cluster_threshold: int = DEFAULT_CLUSTER_THRESHOLD,
@@ -384,6 +465,7 @@ def render_map(
         config,
         resolved_constraints=resolved_constraints,
         required_intersection_geojson=required_intersection_geojson,
+        preferred_overlap_geojson=preferred_overlap_geojson,
         candidates=candidates,
         selected_candidate_key=selected_candidate_key,
         cluster_threshold=cluster_threshold,

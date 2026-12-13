@@ -421,3 +421,4 @@ class SearchResult:
     outcome: SearchOutcome
     total_matching_transactions: int
     diagnostics: SearchDiagnostics | None = None
+    preferred_overlap_geojson: dict[str, Any] | None = None

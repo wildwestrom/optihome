@@ -388,3 +388,36 @@ def test_too_few_outcome_preserves_candidates_and_prompts_for_adjustment() -> No
     assert len(state.last_result.candidates) == 1
     assert classifier.calls == []
     assert "too_few" in state.current_prompt
+
+
+def test_duplicate_label_second_commute_in_wizard_preserves_both_and_disambiguates() -> None:
+    first_work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    second_work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 영등포구 여의대로 108",
+        max_travel_minutes=40,
+        priority=Priority.PREFERRED,
+    )
+    llm = FakeLLMClient(
+        [
+            ConstraintUpdate(commute_constraints=(first_work,)),
+            ConstraintUpdate(commute_constraints=(second_work,)),
+        ]
+    )
+    classifier = FakeClassifier([QuestionTopic.EXTRA_COMMUTE, QuestionTopic.BUDGET])
+    search = FakeSearchService([20, 20])
+    controller = WizardController(search_service=search, llm=llm, classifier=classifier)
+
+    state = controller.handle_reply(controller.initial_state(), "강남 테헤란로 152 직장 30분 필수")
+    next_state = controller.handle_reply(state, "여의대로 108도 40분 이내면 좋겠어요")
+
+    assert len(next_state.criteria.commute_constraints) == 2
+    assert next_state.criteria.commute_constraints[0] == first_work
+    assert next_state.criteria.commute_constraints[1].label == "직장 (2)"
+    assert next_state.criteria.commute_constraints[1].destination_query == "서울특별시 영등포구 여의대로 108"
+    assert next_state.criteria.commute_constraints[1].priority is Priority.PREFERRED

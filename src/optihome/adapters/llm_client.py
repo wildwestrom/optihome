@@ -48,6 +48,8 @@ _PARSE_SYSTEM_INSTRUCTION = """당신은 사용자의 자유 입력 답변에서
   - 사용자가 목적지만 언급하고 통근 시간을 말하지 않으면 max_travel_minutes의 기본값은 30으로 설정하세요.
   - 주된 직장·학교·핵심 목적지는 priority 기본값을 "required"로, "가까우면 좋겠다", "선호", "덤으로 좋겠다" 등 선택적 희망 사항이면 "preferred"로 설정하세요.
   - 자가용(운전), 도보, 자전거가 명시되지 않는 한 transport_mode 기본값은 "public_transport"로 설정하세요.
+  - 기존 목적지에 추가로 다른 목적지(예: 배우자 직장, 두 번째 직장, 선호 장소)를 언급하면 replace_commute_targets는 비워 두고, 가급적 기존 목적지와 구분되는 라벨(예: "배우자 직장", "제2 직장", "헬스장")을 부여하세요.
+  - 새 목적지를 추가하는 것이 아니라 기존 목적지의 위치/주소를 명시적으로 변경·대체하려는 경우(예: "강남역 직장을 판교역으로 바꿔줘")에만 replace_commute_targets에 대체될 기존 목적지의 label 또는 destination_query를 넣으세요.
 - 사용자가 실제로 언급했거나 분명히 암시한 필드만 채우고, 언급하지 않은 필드는 null 또는 빈 값으로 두세요.
 - clear_* 플래그는 사용자가 기존에 설정된 조건을 명시적으로 해제할 때만 true로 설정하세요 (예: "주거 형태 상관없음", "면적 제한 없음").
 """
@@ -94,6 +96,13 @@ class _CommuteSchema(BaseModel):
 
 class _ConstraintUpdateSchema(BaseModel):
     commute_constraints: list[_CommuteSchema] = Field(default_factory=list)
+    replace_commute_targets: list[str] = Field(
+        default_factory=list,
+        description=(
+            "새 목적지 추가가 아니라 기존 통근 목적지의 주소를 명시적으로 대체할 때만, "
+            "대체될 기존 목적지의 label 또는 destination_query 목록을 기재합니다."
+        ),
+    )
     budget_max_sale: int | None = None
     budget_max_deposit: int | None = None
     budget_max_monthly_rent: int | None = None
@@ -219,8 +228,13 @@ def _schema_to_domain_with_diagnostics(
         parsed.min_floor_space, field_name=f"{prefix}min_floor_space", dropped=dropped
     )
 
+    replace_commute_targets = tuple(
+        dict.fromkeys(t.strip() for t in parsed.replace_commute_targets if t.strip())
+    )
+
     update = ConstraintUpdate(
         commute_constraints=tuple(commutes),
+        replace_commute_targets=replace_commute_targets,
         budget_max_sale=max_sale,
         budget_max_deposit=max_deposit,
         budget_max_monthly_rent=max_monthly_rent,

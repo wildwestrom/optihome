@@ -471,7 +471,11 @@ class WizardController:
             )
         except DestinationNotFoundError as exc:
             err_diag = ErrorDiagnostics.from_exception(exc, run_context=run_context)
-            non_commute_update = replace(update, commute_constraints=())
+            non_commute_update = replace(
+                update,
+                commute_constraints=(),
+                replace_commute_targets=(),
+            )
             preserved_criteria = merge_criteria(state.criteria, non_commute_update)
             preserved_answered = set(state.answered_topics) | set(
                 topics_populated_by(non_commute_update, preserved_criteria)

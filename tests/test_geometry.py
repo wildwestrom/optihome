@@ -10,6 +10,7 @@ from shapely.geometry import Point, shape
 from optihome.adapters.geometry import (
     geojson_centroid,
     intersect_isochrones,
+    intersect_required_with_preferred,
     rank_candidates_by_preferred,
 )
 from optihome.domain import (
@@ -161,3 +162,46 @@ def test_rank_candidates_by_preferred_preserves_all_candidates_when_none_match()
 
     assert [c.location_id for c in ranked] == [1, 2]
     assert all(c.matched_preferred == () for c in ranked)
+
+
+def test_intersect_required_with_preferred_computes_overlap_for_single_preferred() -> None:
+    required = _rect(127.00, 37.50, 127.06, 37.56)
+    preferred = _rect(127.03, 37.52, 127.09, 37.58)
+
+    overlap = intersect_required_with_preferred(required, [preferred])
+
+    assert overlap is not None
+    assert overlap["type"] == "Polygon"
+    geom = shape(overlap)
+    assert geom.bounds == pytest.approx((127.03, 37.52, 127.06, 37.56))
+    assert geom.contains(Point(127.045, 37.54))
+    assert not geom.contains(Point(127.01, 37.54))
+    assert not geom.contains(Point(127.08, 37.54))
+
+
+def test_intersect_required_with_preferred_unions_multiple_preferred_polygons() -> None:
+    required = _rect(127.00, 37.50, 127.10, 37.56)
+    pref_west = _rect(127.01, 37.51, 127.03, 37.54)
+    pref_east = _rect(127.07, 37.51, 127.09, 37.54)
+    pref_far = _rect(128.00, 35.00, 128.10, 35.10)
+
+    overlap = intersect_required_with_preferred(required, [pref_west, pref_east, pref_far])
+
+    assert overlap is not None
+    assert overlap["type"] == "MultiPolygon"
+    geom = shape(overlap)
+    assert geom.contains(Point(127.02, 37.525))
+    assert geom.contains(Point(127.08, 37.525))
+    assert not geom.contains(Point(127.05, 37.525))
+    assert not geom.contains(Point(128.05, 35.05))
+
+
+def test_intersect_required_with_preferred_returns_none_when_missing_disjoint_or_touching() -> None:
+    required = _rect(127.00, 37.50, 127.05, 37.55)
+    disjoint = _rect(127.10, 37.50, 127.15, 37.55)
+    edge_touching = _rect(127.05, 37.50, 127.10, 37.55)
+
+    assert intersect_required_with_preferred(None, [disjoint]) is None
+    assert intersect_required_with_preferred(required, []) is None
+    assert intersect_required_with_preferred(required, [disjoint]) is None
+    assert intersect_required_with_preferred(required, [edge_touching]) is None

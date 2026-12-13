@@ -898,7 +898,7 @@ def test_headless_full_search_turns_emit_complete_pipeline_trace_into_in_memory_
             "Here are your 4 matching homes!",
             # Turn 4 invalid JSON -> LLMError in submit_reply
             "{broken-json",
-            # Turn 5 unknown destination -> DestinationNotFoundError
+            # Turn 5 unknown destination replacing Work -> DestinationNotFoundError
             json.dumps(
                 {
                     "commute_constraints": [
@@ -908,7 +908,8 @@ def test_headless_full_search_turns_emit_complete_pipeline_trace_into_in_memory_
                             "max_travel_minutes": 20,
                             "priority": "required",
                         }
-                    ]
+                    ],
+                    "replace_commute_targets": ["Work"],
                 }
             ),
         ]
@@ -1117,6 +1118,7 @@ def test_headless_full_search_turns_emit_complete_pipeline_trace_into_in_memory_
         ]
         assert step5_recs[2]["payload"]["query"] == "UnknownNowhere"
         assert step5_recs[2]["payload"]["found"] is False
+        assert s5_err.criteria.commute_constraints == s3.criteria.commute_constraints
 
     # Every emitted line has uniform envelope, valid timestamp, and zero raw coordinates
     for line, rec in zip(

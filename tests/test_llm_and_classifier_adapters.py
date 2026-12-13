@@ -95,7 +95,35 @@ def test_gemini_parse_constraints_extracts_multi_field_json() -> None:
     assert update.housing_types == (HousingType.APARTMENT,)
     assert update.deals == (Deal.JEONSE,)
     assert update.min_floor_space == 59.5
+    assert update.replace_commute_targets == ()
     assert len(fake_client.models.calls) == 1
+
+
+def test_gemini_parse_constraints_extracts_replace_commute_targets_cleanly() -> None:
+    payload = {
+        "commute_constraints": [
+            {
+                "label": "직장",
+                "destination_query": "판교역",
+                "max_travel_minutes": 35,
+                "priority": "required",
+                "transport_mode": "public_transport",
+            }
+        ],
+        "replace_commute_targets": [" 직장 ", "", "직장", "강남역"],
+    }
+    fake_client = _FakeGeminiClient(text=json.dumps(payload))
+    llm = GeminiLLMClient(client_factory=lambda: fake_client)
+
+    update = llm.parse_constraints(
+        "강남역 직장을 판교역 35분으로 바꿔줘",
+        current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+        current_topic=QuestionTopic.COMMUTE,
+    )
+
+    assert update.replace_commute_targets == ("직장", "강남역")
+    assert len(update.commute_constraints) == 1
+    assert update.commute_constraints[0].destination_query == "판교역"
 
 
 def test_gemini_parse_constraints_raises_llm_error_on_invalid_json_or_missing_key(

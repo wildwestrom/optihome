@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] When at least one `Priority.required` and one `Priority.preferred` isochrone exist and overlap, the map renders a distinct highlighted overlap polygon for their intersection (with a clear legend/layer label) in addition to the individual isochrones.
-- [ ] `Priority.preferred` constraints still never filter out candidates (matching `filterReachable_preferredNeverFilters`).
-- [ ] Entering a second commute destination whose LLM-assigned label matches an existing destination with a different address adds a second constraint (disambiguating the label if needed) instead of overwriting the first.
-- [ ] Updating an existing destination (same address or explicit modification of an existing destination) still updates that constraint cleanly without creating duplicates.
-- [ ] Tests cover both `required ∩ preferred` overlap geometry/rendering and duplicate-label commute merging.
+- [x] When at least one `Priority.required` and one `Priority.preferred` isochrone exist and overlap, the map renders a distinct highlighted overlap polygon for their intersection (with a clear legend/layer label) in addition to the individual isochrones.
+- [x] `Priority.preferred` constraints still never filter out candidates (matching `filterReachable_preferredNeverFilters`).
+- [x] Entering a second commute destination whose LLM-assigned label matches an existing destination with a different address adds a second constraint (disambiguating the label if needed) instead of overwriting the first.
+- [x] Updating an existing destination (same address or explicit modification of an existing destination) still updates that constraint cleanly without creating duplicates.
+- [x] Tests cover both `required ∩ preferred` overlap geometry/rendering and duplicate-label commute merging.

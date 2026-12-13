@@ -23,6 +23,8 @@ from optihome.ui.map import (
     DEFAULT_CENTER,
     DEFAULT_MAX_MAP_MARKERS,
     DEFAULT_ZOOM,
+    PREFERRED_OVERLAP_LAYER_NAME,
+    REQUIRED_INTERSECTION_LAYER_NAME,
     SELECTED_CANDIDATE_ZOOM,
     MapConfig,
     build_map,
@@ -453,3 +455,83 @@ def test_candidate_marker_tooltip_covers_supported_housing_types_without_detache
         assert label in tooltip
         assert "단독" not in tooltip
         assert "다가구" not in tooltip
+
+
+def test_build_map_highlights_required_preferred_overlap_with_distinct_style_and_legend() -> None:
+    work = _resolved(
+        "직장",
+        lat=37.50,
+        lon=127.02,
+        priority=Priority.REQUIRED,
+        iso=_rect(127.00, 37.49, 127.06, 37.54),
+    )
+    gym = _resolved(
+        "헬스장",
+        lat=37.52,
+        lon=127.04,
+        priority=Priority.PREFERRED,
+        iso=_rect(127.03, 37.51, 127.08, 37.55),
+    )
+    required_intersection = _rect(127.00, 37.49, 127.06, 37.54)
+    preferred_overlap = _rect(127.03, 37.51, 127.06, 37.54)
+
+    fmap = build_map(
+        resolved_constraints=(work, gym),
+        required_intersection_geojson=required_intersection,
+        preferred_overlap_geojson=preferred_overlap,
+        candidates=[_candidate(1, matched_preferred=("헬스장",))],
+    )
+
+    geojson_layers = [c for c in fmap._children.values() if isinstance(c, folium.GeoJson)]
+    layer_names = [layer.layer_name for layer in geojson_layers]
+    assert len(geojson_layers) == 4
+    assert REQUIRED_INTERSECTION_LAYER_NAME in layer_names
+    assert PREFERRED_OVERLAP_LAYER_NAME in layer_names
+    # Overlap layer must be added after required intersection so it renders on top
+    assert layer_names.index(PREFERRED_OVERLAP_LAYER_NAME) > layer_names.index(
+        REQUIRED_INTERSECTION_LAYER_NAME
+    )
+
+    req_layer = next(
+        layer for layer in geojson_layers if layer.layer_name == REQUIRED_INTERSECTION_LAYER_NAME
+    )
+    overlap_layer = next(
+        layer for layer in geojson_layers if layer.layer_name == PREFERRED_OVERLAP_LAYER_NAME
+    )
+    req_style = req_layer.style_function({})
+    overlap_style = overlap_layer.style_function({})
+    assert overlap_style["fillColor"] != req_style["fillColor"]
+    assert overlap_style["color"] != req_style["color"]
+    assert overlap_style["fillOpacity"] > req_style["fillOpacity"]
+
+    rendered = fmap.get_root().render()
+    assert PREFERRED_OVERLAP_LAYER_NAME in rendered
+    assert "optihome-map-legend" in rendered
+
+
+def test_build_map_omits_preferred_overlap_layer_and_legend_entry_when_none() -> None:
+    work = _resolved(
+        "직장",
+        lat=37.50,
+        lon=127.02,
+        priority=Priority.REQUIRED,
+        iso=_rect(127.00, 37.49, 127.06, 37.54),
+    )
+    far_pref = _resolved(
+        "해변",
+        lat=35.10,
+        lon=129.00,
+        priority=Priority.PREFERRED,
+        iso=_rect(128.90, 35.00, 129.10, 35.20),
+    )
+
+    fmap = build_map(
+        resolved_constraints=(work, far_pref),
+        required_intersection_geojson=_rect(127.00, 37.49, 127.06, 37.54),
+        preferred_overlap_geojson=None,
+    )
+
+    geojson_layers = [c for c in fmap._children.values() if isinstance(c, folium.GeoJson)]
+    layer_names = {layer.layer_name for layer in geojson_layers}
+    assert PREFERRED_OVERLAP_LAYER_NAME not in layer_names
+    assert PREFERRED_OVERLAP_LAYER_NAME not in fmap.get_root().render()
