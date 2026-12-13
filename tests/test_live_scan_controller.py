@@ -339,3 +339,75 @@ def test_on_demand_fetch_folds_back_into_live_verification_result(tmp_path: Path
         resorted = runtime.set_sort_criterion(fetched, SortCriterion.lowest_price())
         assert resorted.live_scan_status is LiveScanStatus.RUNNING
         _poll_until_scan_done(runtime, resorted)
+
+
+def test_open_session_resumes_unscanned_live_verification_after_reload(tmp_path: Path) -> None:
+    """Restoring a session persisted mid-scan (scanned_count=0) auto-resumes background live scan."""
+    gate = threading.Event()
+
+    def handle(cand: Candidate) -> LiveListingFetchResult:
+        gate.wait(timeout=2.0)
+        return LiveListingFetchResult(
+            status=LiveListingsStatus.READY,
+            listings=(_listing(cand.location_id),),
+        )
+
+    session_db = tmp_path / "sessions.sqlite3"
+    with OptiHomeRuntime(
+        geocoder=_FakeGeocoder(),
+        isochrone_provider=_FakeIsochrone(),
+        housing_repo=_FakeHousingRepo(5),
+        llm=_FakeLLM(),
+        classifier=_FakeClassifier(),
+        live_listing_provider=_ScriptedLiveProvider(handle),
+        cache_path=tmp_path / "cache.sqlite3",
+        session_db_path=session_db,
+        log_dir=tmp_path / "logs",
+    ) as runtime:
+        opened = runtime.open_session()
+        state = runtime.submit_reply(opened.state, "강남역 30분 이내")
+        assert state.live_scan_status is LiveScanStatus.RUNNING
+        assert state.last_result is not None
+        assert state.last_result.live_verification is not None
+        assert state.last_result.live_verification.scanned_count == 0
+        runtime.save_session(opened.session_id, state)
+
+        # Simulate a browser refresh / session reload while the original scan had not saved any progress
+        gate.set()
+        reopened = runtime.open_session(opened.session_id)
+        assert reopened.restored is True
+        assert reopened.state.live_scan_status is LiveScanStatus.RUNNING
+        assert reopened.state.live_scan_job_id is not None
+
+        done = _poll_until_scan_done(runtime, reopened.state)
+        assert done.last_result is not None
+        lv = done.last_result.live_verification
+        assert lv is not None
+        assert len(lv.verified) == 5
+        assert lv.scanned_count == 5
+
+
+def test_completed_scan_shortfall_replaces_stale_prompt_with_live_summary(tmp_path: Path) -> None:
+    """When live verification flips outcome to TOO_FEW, current_prompt must not claim many results."""
+    def handle(_cand: Candidate) -> LiveListingFetchResult:
+        return LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE, listings=())
+
+    with OptiHomeRuntime(
+        geocoder=_FakeGeocoder(),
+        isochrone_provider=_FakeIsochrone(),
+        housing_repo=_FakeHousingRepo(15),
+        llm=_FakeLLM(),
+        classifier=_FakeClassifier(),
+        live_listing_provider=_ScriptedLiveProvider(handle),
+        cache_path=tmp_path / "cache.sqlite3",
+        log_dir=tmp_path / "logs",
+    ) as runtime:
+        state = runtime.submit_reply(runtime.initial_state(), "강남역 30분 이내")
+        assert state.resolved_outcome is SearchOutcome.TOO_MANY
+        stale_prompt = state.current_prompt
+
+        done = _poll_until_scan_done(runtime, state)
+        assert done.resolved_outcome is SearchOutcome.TOO_FEW
+        assert done.current_prompt != stale_prompt
+        assert "15" in done.current_prompt
+        assert "실시간 매물" in done.current_prompt

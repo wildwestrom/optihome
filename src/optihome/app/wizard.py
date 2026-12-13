@@ -29,6 +29,7 @@ from optihome.domain import (
     LiveCheckStatus,
     LiveListingDiagnostics,
     LiveListingsState,
+    LiveVerificationResult,
     LLMCallDiagnostics,
     NeighborhoodAssessmentState,
     QuestionTopic,
@@ -59,6 +60,23 @@ INITIAL_WIZARD_PROMPT: str = (
     "예산, 거래 유형(매매/전세/월세), 주거 형태, 최소 전용면적 중 정해 두신 조건이 "
     "있다면 함께 알려주세요."
 )
+
+
+def _format_live_scan_shortfall_prompt(verification: LiveVerificationResult) -> str:
+    """Build an accurate wizard prompt when completed live verification drops below MIN_CANDIDATES."""
+    scanned = verification.scanned_count
+    verified = len(verification.verified)
+    if verified == 0:
+        return (
+            f"실거래 기준 상위 {scanned:,}곳의 실시간 매물을 확인했으나 현재 조건에 맞는 "
+            "활성 매물이 있는 단지를 찾지 못했어요. 완화할 수 있는 조건을 알려주시거나, "
+            "잠시 후 제안되는 조건 완화안을 확인해 보세요."
+        )
+    return (
+        f"실거래 기준 상위 {scanned:,}곳의 실시간 매물을 확인한 결과, 현재 조건에 맞는 "
+        f"활성 매물이 있는 단지가 {verified:,}곳뿐이에요. 완화할 수 있는 조건을 알려주시거나, "
+        "잠시 후 제안되는 조건 완화안을 확인해 보세요."
+    )
 
 
 def generate_run_id() -> str:
@@ -263,6 +281,30 @@ class WizardController:
         if job_id is None:
             return LiveScanStatus.COMPLETED, None, 0
         return LiveScanStatus.RUNNING, job_id, -1
+
+    def resume_live_scan_if_needed(self, state: WizardState) -> WizardState:
+        """Resume a background live scan when a restored session has unscanned candidates."""
+        if (
+            state.live_scan_status is LiveScanStatus.RUNNING
+            or state.last_result is None
+            or state.last_result.live_verification is None
+            or not state.last_result.live_verification.unchecked
+        ):
+            return state
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+        scan_status, scan_job_id, scan_revision = self._start_background_live_scan(
+            result=state.last_result,
+            criteria=state.criteria,
+            run_context=run_context,
+        )
+        if scan_status is not LiveScanStatus.RUNNING:
+            return state
+        return replace(
+            state,
+            live_scan_status=scan_status,
+            live_scan_job_id=scan_job_id,
+            live_scan_revision=scan_revision,
+        )
 
     @staticmethod
     def selected_candidate(state: WizardState) -> Candidate | None:
@@ -601,12 +643,14 @@ class WizardController:
         next_relax_status = state.relaxation_status
         next_relax_job_id = state.relaxation_job_id
         next_topic = state.current_topic
+        next_prompt = state.current_prompt
         if (
             snap.is_complete
             and next_resolved is SearchOutcome.TOO_FEW
             and state.relaxation_status is RelaxationStatus.IDLE
             and state.pending_relaxation is None
         ):
+            next_prompt = _format_live_scan_shortfall_prompt(snap.verification)
             next_topic = None
             run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
             next_relax_status, next_relax_job_id = self._start_background_relaxation(
@@ -625,6 +669,7 @@ class WizardController:
         return replace(
             state,
             current_topic=next_topic,
+            current_prompt=next_prompt,
             last_result=next_result,
             resolved_outcome=next_resolved,
             relaxation_status=next_relax_status,

@@ -135,6 +135,7 @@ class RankedResultsAction:
 
     selected_candidate_key: CandidateKey | None = None
     selected_sort_criterion: SortCriterion | None = None
+    verify_more_clicked: bool = False
 
 
 def format_sort_criterion(
@@ -275,13 +276,13 @@ def render_wizard_card(state: WizardState) -> WizardAction:
         st.caption(_step_heading(state))
         st.markdown(state.current_prompt)
 
-        if state.relaxation_status is RelaxationStatus.RUNNING:
+        if state.relaxation_status == RelaxationStatus.RUNNING:
             st.info(
                 "백그라운드에서 조건 완화 방안을 찾고 있어요 — 양보할 수 있는 조건을 알려주시거나, "
                 "잠시만 기다리시면 추천 대안을 안내해 드릴게요."
             )
         elif (
-            state.relaxation_status is RelaxationStatus.READY
+            state.relaxation_status == RelaxationStatus.READY
             and state.pending_relaxation is not None
         ):
             attempt = state.pending_relaxation
@@ -298,7 +299,7 @@ def render_wizard_card(state: WizardState) -> WizardAction:
             )
             details = "\n".join(f"- {desc}" for desc in attempt.descriptions)
             st.info(f"**{mode_label} ({delta_label})**\n{details}")
-        elif state.relaxation_status is RelaxationStatus.FAILED and state.relaxation_error:
+        elif state.relaxation_status == RelaxationStatus.FAILED and state.relaxation_error:
             st.warning(f"백그라운드 조건 완화를 사용할 수 없어요: {state.relaxation_error}")
 
         if state.error_message:
@@ -698,6 +699,7 @@ def render_ranked_results(
     active_sort = sort_criterion if sort_criterion is not None else SortCriterion.default()
     clicked_key: CandidateKey | None = None
     changed_sort: SortCriterion | None = None
+    verify_more_clicked = False
     constraints: Sequence[CommuteConstraint] = (
         commute_constraints
         if commute_constraints is not None
@@ -764,6 +766,22 @@ def render_ranked_results(
                 if lv.unchecked:
                     summary_parts.append(f"미검사 {len(lv.unchecked):,}곳")
                 st.caption(f"{' · '.join(summary_parts)} ({map_note}).")
+                if not display_candidates:
+                    if lv.scanned_count == 0 and lv.unchecked:
+                        st.info(
+                            "아직 실시간 매물 확인이 시작되지 않았어요. "
+                            "아래 버튼으로 상위 단지의 실시간 매물을 확인해 보세요."
+                        )
+                    else:
+                        next_step_hint = (
+                            "조건을 완화하거나 추가 단지의 매물을 확인해 보세요."
+                            if lv.unchecked
+                            else "조건을 완화해 다시 검색해 보세요."
+                        )
+                        st.info(
+                            f"상위 {lv.scanned_count:,}곳의 실시간 매물을 확인했으나 "
+                            f"현재 조건에 맞는 활성 매물이 없었어요. {next_step_hint}"
+                        )
         else:
             verified_keys = set()
             unverified_keys = set()
@@ -825,7 +843,20 @@ def render_ranked_results(
                 ):
                     clicked_key = cand_key
 
+        if (
+            lv is not None
+            and not live_scan_in_progress
+            and len(lv.verified) < max_display
+            and lv.unchecked
+        ):
+            verify_more_clicked = st.button(
+                "추가 단지 실시간 매물 확인",
+                key="verify_more_live_listings",
+                use_container_width=True,
+            )
+
     return RankedResultsAction(
         selected_candidate_key=clicked_key,
         selected_sort_criterion=changed_sort,
+        verify_more_clicked=verify_more_clicked,
     )

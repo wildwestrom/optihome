@@ -1853,3 +1853,123 @@ def test_streamlit_shows_top_10_ranked_results_on_too_many_and_too_few(
             b for b in at_few.button if (b.key or "").startswith("inspect_ranked_")
         ]
         assert len(inspect_buttons) == 2
+
+
+def test_get_active_session_preserves_in_memory_state_across_hot_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hot-reloading WizardState must not discard an in-memory session with an active live scan."""
+    import optihome.app.main as main_mod
+
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=5,
+        live_listing_provider=_CountingLiveListingProvider(),
+        cache_name="hot_reload.sqlite",
+    ) as runtime:
+        opened = runtime.open_session()
+        fake_session_state: dict[str, object] = {
+            "session_id": opened.session_id,
+            "wizard_state": opened.state,
+        }
+        monkeypatch.setattr(main_mod.st, "session_state", fake_session_state)
+        monkeypatch.setattr(main_mod, "_read_session_query_param", lambda: opened.session_id)
+
+        # Simulate Streamlit hot-reloading WizardState so isinstance(active_state, WizardState) is False
+        reloaded_cls = type("WizardState", (), {})
+        monkeypatch.setattr(main_mod, "WizardState", reloaded_cls)
+
+        open_calls = 0
+        orig_open = runtime.open_session
+
+        def _counting_open(sid: str | None = None) -> object:
+            nonlocal open_calls
+            open_calls += 1
+            return orig_open(sid)
+
+        monkeypatch.setattr(runtime, "open_session", _counting_open)
+
+        sid, state = main_mod._get_active_session(runtime)
+        assert sid == opened.session_id
+        assert state is opened.state
+        assert open_calls == 0
+
+
+def test_streamlit_empty_live_results_explains_shortfall_and_allows_verify_more(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When top 50 candidates have no live listings, UI explains why and lets the user scan more."""
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+
+    class _LateMatchLiveProvider:
+        def get_cached_listings(self, _candidate: Candidate) -> LiveListingFetchResult | None:
+            return None
+
+        def fetch_listings(
+            self,
+            candidate: Candidate,
+            *,
+            force_refresh: bool = False,
+        ) -> LiveListingFetchResult:
+            del force_refresh
+            # First 50 candidates have no live listings; candidates 51-55 are live
+            if candidate.location_id > 50:
+                return LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(
+                        LiveListing(
+                            article_id=f"art-{candidate.location_id}",
+                            housing_type=candidate.housing_type,
+                            deal=candidate.deal,
+                            amount_manwon=candidate.latest_amount_manwon,
+                            monthly_rent_manwon=candidate.latest_monthly_rent_manwon,
+                            floor_space_m2=candidate.latest_floor_space,
+                        ),
+                    ),
+                    fetched_at="2026-12-13T14:00:00+00:00",
+                )
+            return LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE, listings=())
+
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=55,
+        updates=[ConstraintUpdate(commute_constraints=(work,))],
+        live_listing_provider=_LateMatchLiveProvider(),
+        cache_name="empty_live_verify_more.sqlite",
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("Work at 테헤란로 152 within 30m")
+        at.button[0].click().run(timeout=15)
+        deadline = time.monotonic() + 5.0
+        while (
+            at.session_state["wizard_state"].live_scan_status is LiveScanStatus.RUNNING
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+            at.run(timeout=15)
+
+        assert not at.exception
+        # Explicit empty-state explanation is shown
+        assert any("실시간 매물을 확인했으나" in info.value and "50" in info.value for info in at.info)
+        # Verify-more button is available because unchecked candidates remain
+        verify_more_btn = next(
+            (b for b in at.button if b.key == "verify_more_live_listings"),
+            None,
+        )
+        assert verify_more_btn is not None
+
+        verify_more_btn.click().run(timeout=15)
+        assert not at.exception
+        inspect_buttons = [b for b in at.button if (b.key or "").startswith("inspect_ranked_")]
+        assert len(inspect_buttons) == 3

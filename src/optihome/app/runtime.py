@@ -449,7 +449,8 @@ class OptiHomeRuntime:
         if requested:
             loaded = self.load_session(requested)
             if loaded is not None:
-                return WizardSession(session_id=requested, state=loaded, restored=True)
+                resumed = self._wizard_controller.resume_live_scan_if_needed(loaded)
+                return WizardSession(session_id=requested, state=resumed, restored=True)
         new_id = self._mint_distinct_session_id(requested or None)
         fresh_state = self.initial_state()
         self.save_session(new_id, fresh_state)

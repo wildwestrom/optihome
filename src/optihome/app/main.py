@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeGuard
 
 import streamlit as st
 
@@ -119,6 +119,15 @@ def _bind_session(session_id: str, state: WizardState) -> tuple[str, WizardState
     return session_id, state
 
 
+def _is_wizard_state(value: object) -> TypeGuard[WizardState]:
+    """Recognize ``WizardState`` even across Streamlit module hot-reloads."""
+    return isinstance(value, WizardState) or (
+        type(value).__name__ == "WizardState"
+        and hasattr(value, "run_id")
+        and hasattr(value, "live_scan_status")
+    )
+
+
 def _get_active_session(runtime: OptiHomeRuntime) -> tuple[str, WizardState]:
     url_session_id = _read_session_query_param()
     active_session_id = st.session_state.get("session_id")
@@ -127,7 +136,7 @@ def _get_active_session(runtime: OptiHomeRuntime) -> tuple[str, WizardState]:
     if (
         isinstance(active_session_id, str)
         and active_session_id
-        and isinstance(active_state, WizardState)
+        and _is_wizard_state(active_state)
         and url_session_id == active_session_id
     ):
         return active_session_id, active_state
@@ -272,7 +281,7 @@ def _poll_relaxation_into_state(
     session_id: str,
     state: WizardState,
 ) -> WizardState:
-    if state.relaxation_status is not RelaxationStatus.RUNNING:
+    if state.relaxation_status != RelaxationStatus.RUNNING:
         return state
     polled = runtime.poll_relaxation(state)
     if polled is not state:
@@ -284,7 +293,7 @@ def _poll_relaxation_into_state(
 def _background_relaxation_poller() -> None:
     runtime = _get_active_runtime()
     session_id, state = _get_active_session(runtime)
-    if state.relaxation_status is not RelaxationStatus.RUNNING:
+    if state.relaxation_status != RelaxationStatus.RUNNING:
         return
     polled = _poll_relaxation_into_state(runtime, session_id, state)
     if polled is not state:
@@ -296,7 +305,7 @@ def _poll_live_scan_into_state(
     session_id: str,
     state: WizardState,
 ) -> WizardState:
-    if state.live_scan_status is not LiveScanStatus.RUNNING:
+    if state.live_scan_status != LiveScanStatus.RUNNING:
         return state
     polled = runtime.poll_live_scan(state)
     if polled is not state:
@@ -308,7 +317,7 @@ def _poll_live_scan_into_state(
 def _background_live_scan_poller() -> None:
     runtime = _get_active_runtime()
     session_id, state = _get_active_session(runtime)
-    if state.live_scan_status is not LiveScanStatus.RUNNING:
+    if state.live_scan_status != LiveScanStatus.RUNNING:
         return
     polled = _poll_live_scan_into_state(runtime, session_id, state)
     if polled is not state:
@@ -322,9 +331,9 @@ def run() -> None:
 
     runtime = _get_active_runtime()
     session_id, state = _get_active_session(runtime)
-    if state.live_scan_status is LiveScanStatus.RUNNING:
+    if state.live_scan_status == LiveScanStatus.RUNNING:
         state = _poll_live_scan_into_state(runtime, session_id, state)
-    if state.relaxation_status is RelaxationStatus.RUNNING:
+    if state.relaxation_status == RelaxationStatus.RUNNING:
         state = _poll_relaxation_into_state(runtime, session_id, state)
 
     wizard_col, map_col = st.columns([5, 7], gap="large")
@@ -341,9 +350,9 @@ def run() -> None:
                 _commit_wizard_state(runtime, session_id, next_state)
             st.rerun()
 
-        if state.live_scan_status is LiveScanStatus.RUNNING:
+        if state.live_scan_status == LiveScanStatus.RUNNING:
             _background_live_scan_poller()
-        if state.relaxation_status is RelaxationStatus.RUNNING:
+        if state.relaxation_status == RelaxationStatus.RUNNING:
             _background_relaxation_poller()
 
         manual_action = render_active_constraints(
@@ -365,7 +374,7 @@ def run() -> None:
                 sort_criterion=state.criteria.sort_criterion,
                 commute_constraints=state.criteria.commute_constraints,
                 selected_candidate_key=state.selected_candidate_key,
-                live_scan_in_progress=state.live_scan_status is LiveScanStatus.RUNNING,
+                live_scan_in_progress=state.live_scan_status == LiveScanStatus.RUNNING,
             )
             if results_action.selected_sort_criterion is not None:
                 with st.spinner("정렬 기준을 적용하고 있어요..."):
@@ -373,6 +382,11 @@ def run() -> None:
                         state,
                         results_action.selected_sort_criterion,
                     )
+                    _commit_wizard_state(runtime, session_id, next_state)
+                st.rerun()
+            elif results_action.verify_more_clicked:
+                with st.spinner("추가 단지의 실시간 매물을 확인하고 있어요..."):
+                    next_state = runtime.verify_more_candidates(state)
                     _commit_wizard_state(runtime, session_id, next_state)
                 st.rerun()
             elif results_action.selected_candidate_key is not None:
