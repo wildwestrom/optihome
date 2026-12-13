@@ -153,6 +153,16 @@ def _render_result_summary(
 
     if result.required_intersection_geojson is None:
         st.info("필수 통근 권역이 서로 겹치지 않아 검색된 후보가 없어요.")
+    elif (
+        result.live_verification is not None
+        and display_outcome is SearchOutcome.TOO_FEW
+        and len(result.live_verification.verified) < MIN_CANDIDATES
+    ):
+        lv = result.live_verification
+        st.info(
+            f"상위 {lv.scanned_count}곳의 실시간 매물을 확인했으나 "
+            f"조건에 맞는 매물이 있는 단지가 {len(lv.verified)}곳({MIN_CANDIDATES}곳 미만)뿐이에요."
+        )
 
     parts = [rc.summary_label for rc in result.resolved_constraints]
     if parts:
@@ -238,6 +248,11 @@ def run() -> None:
                         state,
                         results_action.selected_sort_criterion,
                     )
+                    _commit_wizard_state(runtime, session_id, next_state)
+                st.rerun()
+            elif results_action.verify_more_clicked:
+                with st.spinner("추가 후보의 실시간 매물을 확인하고 있어요..."):
+                    next_state = runtime.verify_more_candidates(state)
                     _commit_wizard_state(runtime, session_id, next_state)
                 st.rerun()
             elif results_action.selected_candidate_key is not None:

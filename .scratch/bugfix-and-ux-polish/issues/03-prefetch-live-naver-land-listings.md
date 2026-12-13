@@ -4,11 +4,11 @@
 
 **Blocked by:** 02: Remove `HousingType.detached` across domain, filters, LLM, and UI
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Every search (starting from the first turn) runs `verifyLiveListings` over the ranked candidate pool using cached-or-live Naver Land lookups, stopping once 3 `LiveCheckStatus.live` candidates are found or `liveScanCap` (10) lookups have been performed.
-- [ ] Candidates returning `LiveCheckStatus.noListings` (0 live listings matching the active criteria) are removed from the search result; candidates returning `LiveCheckStatus.lookupFailed` (transient network/timeout/browser error) remain in the pool as `unverified` with a clear badge and count toward `liveScanCap` but not toward the 3-verified floor.
-- [ ] `classifyVerifiedOutcome` returns `SearchOutcome.tooFew` when fewer than 3 verified candidates are found (triggering relaxation and informing the LLM/user), and evaluates `classifyOutcome` against the remaining pool (`verified + unverified + unchecked`) when 3+ verified candidates are found so large pools still classify as `SearchOutcome.tooMany`.
-- [ ] Re-evaluating on a later turn (after re-sorting or relaxing criteria) reuses cached Naver Land responses within TTL and re-filters them against the current criteria rather than permanently banning previously non-matching complexes.
-- [ ] The ranked results list shows live-verified candidates with live listing counts/summaries pre-loaded (no extra click needed to inspect live listings) plus an optional action to verify more candidates; unchecked candidates remain visible as map pins.
-- [ ] Unit tests verify all `Spec.LiveVerification` invariants (`neverExceedsScanCap`, `stopsAtMinCandidates`, `shortfallIsTooFew`, `sufficientUsesRemainingPool`, `lookupFailed` handling).
+- [x] Every search (starting from the first turn) runs `verifyLiveListings` over the ranked candidate pool using cached-or-live Naver Land lookups, stopping once 3 `LiveCheckStatus.live` candidates are found or `liveScanCap` (10) lookups have been performed.
+- [x] Candidates returning `LiveCheckStatus.noListings` (0 live listings matching the active criteria) are removed from the search result; candidates returning `LiveCheckStatus.lookupFailed` (transient network/timeout/browser error) remain in the pool as `unverified` with a clear badge and count toward `liveScanCap` but not toward the 3-verified floor.
+- [x] `classifyVerifiedOutcome` returns `SearchOutcome.tooFew` when fewer than 3 verified candidates are found (triggering relaxation and informing the LLM/user), and evaluates `classifyOutcome` against the remaining pool (`verified + unverified + unchecked`) when 3+ verified candidates are found so large pools still classify as `SearchOutcome.tooMany`.
+- [x] Re-evaluating on a later turn (after re-sorting or relaxing criteria) reuses cached Naver Land responses within TTL and re-filters them against the current criteria rather than permanently banning previously non-matching complexes.
+- [x] The ranked results list shows live-verified candidates with live listing counts/summaries pre-loaded (no extra click needed to inspect live listings) plus an optional action to verify more candidates; unchecked candidates remain visible as map pins.
+- [x] Unit tests verify all `Spec.LiveVerification` invariants (`neverExceedsScanCap`, `stopsAtMinCandidates`, `shortfallIsTooFew`, `sufficientUsesRemainingPool`, `lookupFailed` handling).

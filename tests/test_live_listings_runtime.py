@@ -435,13 +435,28 @@ def test_runtime_live_listings_fetch_filter_cache_peek_and_single_candidate_refr
         ),
     )
     c3_unavailable = LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)
+    c4_initial = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            _make_listing(
+                "d1",
+                deal=Deal.JEONSE,
+                amount_manwon=46_000,
+                floor_space_m2=80.0,
+                complex_id="440000",
+            ),
+        ),
+    )
+    c5_unavailable = LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)
     provider = _FakeLiveListingProvider(
         {
             1: [c1_initial, c1_refreshed],
             2: [c2_initial],
             3: [c3_unavailable],
+            4: [c4_initial],
+            5: [c5_unavailable],
         },
-        complex_ids={1: "119219", 2: "220000"},
+        complex_ids={1: "119219", 2: "220000", 4: "440000"},
     )
     update = ConstraintUpdate(
         commute_constraints=(work,),
@@ -454,74 +469,86 @@ def test_runtime_live_listings_fetch_filter_cache_peek_and_single_candidate_refr
         cache_path=tmp_path / "live_cache.sqlite",
         geocoder=_StubGeocoder({work.destination_query: geo}),
         isochrone_provider=_StubIsochroneProvider({(37.50002, 127.03654, 30): _ISO}),
-        housing_repo=_StubHousingRepo(_sample_transactions(4)),
+        housing_repo=_StubHousingRepo(_sample_transactions(5)),
         llm=_ScriptedLLM(updates=[update]),
         classifier=_ScriptedClassifier(),
         neighborhood_assessor=_StubNeighborhoodAssessor(),
         live_listing_provider=provider,
     ) as runtime:
-        state = runtime.handle_reply(runtime.initial_state(), "Work within 30m, jeonse <= 5억, >= 60m2")
+        state = runtime.handle_reply(
+            runtime.initial_state(), "Work within 30m, jeonse <= 5억, >= 60m2"
+        )
         assert state.last_result is not None
+        assert state.last_result.live_verification is not None
+        # Search pre-verified 1, 2, dropped 3 (UNAVAILABLE), verified 4 (stops at 3!), left 5 unchecked
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
+        assert [c.location_id for c in state.last_result.live_verification.verified] == [1, 2, 4]
+        assert [c.location_id for c in state.last_result.live_verification.unchecked] == [5]
+
         k1 = candidate_key(state.last_result.candidates[0])
         k2 = candidate_key(state.last_result.candidates[1])
-        k3 = candidate_key(state.last_result.candidates[2])
+        k5 = candidate_key(state.last_result.candidates[3])
 
-        # Cold selection leaves live_listings IDLE and does not scrape
+        # Selecting verified candidate 1 immediately exposes pre-loaded live listings (0 extra scrapes)
         state = runtime.select_candidate(state, k1)
-        assert state.live_listings == LiveListingsState()
-        assert provider.calls == []
-
-        # On-demand fetch scrapes once, filters strictly against criteria, preserves total_cached_count
-        state = runtime.fetch_live_listings(state)
-        assert provider.calls == [(1, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
         assert state.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in state.live_listings.listings] == ["a1"]
         assert state.live_listings.total_cached_count == 4
         assert state.live_listings.fetched_at is not None
-        assert state.live_listings.cache_hit is False
 
-        # Deselecting resets live_listings; re-selecting peeks cache without scraping
+        # Deselecting resets live_listings; re-selecting serves pre-loaded/cached listings without scraping
         cleared = runtime.select_candidate(state, None)
         assert cleared.live_listings == LiveListingsState()
         reselected = runtime.select_candidate(cleared, k1)
-        assert provider.calls == [(1, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
         assert reselected.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in reselected.live_listings.listings] == ["a1"]
         assert reselected.live_listings.total_cached_count == 4
-        assert reselected.live_listings.fetched_at == state.live_listings.fetched_at
-        assert reselected.live_listings.cache_hit is True
 
-        # Fetch candidate 2 and candidate 3 (UNAVAILABLE)
-        s2 = runtime.fetch_live_listings(runtime.select_candidate(reselected, k2))
-        assert provider.calls == [(1, False), (2, False)]
-        assert [item.article_id for item in s2.live_listings.listings] == ["b1"]
+        # Selecting unchecked candidate 5 leaves live_listings IDLE until explicitly fetched
+        s5_cold = runtime.select_candidate(reselected, k5)
+        assert s5_cold.live_listings == LiveListingsState()
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
 
-        s3 = runtime.fetch_live_listings(runtime.select_candidate(s2, k3))
-        assert provider.calls == [(1, False), (2, False), (3, False)]
-        assert s3.live_listings.status is LiveListingsStatus.UNAVAILABLE
-        assert s3.live_listings.total_cached_count == 0
-        assert s3.live_listings.listings == ()
+        s5 = runtime.fetch_live_listings(s5_cold)
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
+        assert s5.live_listings.status is LiveListingsStatus.UNAVAILABLE
+        assert s5.live_listings.total_cached_count == 0
+        assert s5.live_listings.listings == ()
 
-        # Re-selecting candidate 3 auto-populates cached UNAVAILABLE without scraping
-        s3_re = runtime.select_candidate(runtime.select_candidate(s3, None), k3)
-        assert provider.calls == [(1, False), (2, False), (3, False)]
-        assert s3_re.live_listings.status is LiveListingsStatus.UNAVAILABLE
-        assert s3_re.live_listings.cache_hit is True
+        # Re-selecting candidate 5 auto-populates cached UNAVAILABLE without scraping
+        s5_re = runtime.select_candidate(runtime.select_candidate(s5, None), k5)
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
+        assert s5_re.live_listings.status is LiveListingsStatus.UNAVAILABLE
 
         # Single-candidate force_refresh=True busts ONLY candidate 1
-        s1_again = runtime.select_candidate(s3_re, k1)
+        s1_again = runtime.select_candidate(s5_re, k1)
         s1_refreshed = runtime.fetch_live_listings(s1_again, force_refresh=True)
-        assert provider.calls == [(1, False), (2, False), (3, False), (1, True)]
+        assert provider.calls == [
+            (1, False),
+            (2, False),
+            (3, False),
+            (4, False),
+            (5, False),
+            (1, True),
+        ]
         assert [item.article_id for item in s1_refreshed.live_listings.listings] == ["a1", "a5"]
         assert s1_refreshed.live_listings.total_cached_count == 2
         assert s1_refreshed.live_listings.cache_hit is False
 
         # Candidate 2's cache entry was NOT busted
         s2_cached = runtime.select_candidate(s1_refreshed, k2)
-        assert provider.calls == [(1, False), (2, False), (3, False), (1, True)]
+        assert provider.calls == [
+            (1, False),
+            (2, False),
+            (3, False),
+            (4, False),
+            (5, False),
+            (1, True),
+        ]
         assert s2_cached.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in s2_cached.live_listings.listings] == ["b1"]
-        assert s2_cached.live_listings.cache_hit is True
 
 
 def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scraping(
@@ -536,7 +563,22 @@ def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scrap
             _make_listing("a_pricey", deal=Deal.JEONSE, amount_manwon=70_000, floor_space_m2=95.0),
         ),
     )
-    provider = _FakeLiveListingProvider({1: [c1_listings]}, complex_ids={1: "119219"})
+    c2_listings = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            _make_listing("b_mid", deal=Deal.JEONSE, amount_manwon=45_000, floor_space_m2=84.5),
+        ),
+    )
+    c3_listings = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            _make_listing("c_mid", deal=Deal.JEONSE, amount_manwon=45_000, floor_space_m2=84.5),
+        ),
+    )
+    provider = _FakeLiveListingProvider(
+        {1: [c1_listings], 2: [c2_listings], 3: [c3_listings]},
+        complex_ids={1: "119219", 2: "220000", 3: "330000"},
+    )
 
     updates = [
         ConstraintUpdate(
@@ -563,16 +605,15 @@ def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scrap
     ) as runtime:
         s1 = runtime.handle_reply(runtime.initial_state(), "Work within 30m, <= 5억, >= 60m2")
         assert s1.last_result is not None
+        assert provider.calls == [(1, False), (2, False), (3, False)]
         k1 = candidate_key(s1.last_result.candidates[0])
         s1 = runtime.select_candidate(s1, k1)
-        s1 = runtime.fetch_live_listings(s1)
-        assert provider.calls == [(1, False)]
         assert [item.article_id for item in s1.live_listings.listings] == ["a_mid"]
         assert s1.live_listings.total_cached_count == 3
 
         # Turn 2 changes criteria: candidate 1 remains selected and cached listings re-filter with 0 scrapes
         s2 = runtime.handle_reply(s1, "Raise budget to 8억 and >= 40m2")
-        assert provider.calls == [(1, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False)]
         assert s2.selected_candidate_key == k1
         assert s2.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in s2.live_listings.listings] == [
@@ -585,7 +626,7 @@ def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scrap
 
         # Turn 3 excludes candidate 1 from search results -> clears selection and live_listings
         s3 = runtime.handle_reply(s2, "Actually max 3억")
-        assert provider.calls == [(1, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False)]
         assert s3.selected_candidate_key is None
         assert s3.live_listings == LiveListingsState()
 
@@ -650,7 +691,22 @@ def test_runtime_refilters_cached_live_listings_when_relaxation_updates_criteria
             _make_listing("a_53", deal=Deal.JEONSE, amount_manwon=53_000, floor_space_m2=84.5),
         ),
     )
-    provider = _FakeLiveListingProvider({1: [c1_listings]}, complex_ids={1: "119219"})
+    c2_listings = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            _make_listing("b_52", deal=Deal.JEONSE, amount_manwon=52_000, floor_space_m2=84.5),
+        ),
+    )
+    c3_listings = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            _make_listing("c_54", deal=Deal.JEONSE, amount_manwon=54_000, floor_space_m2=84.5),
+        ),
+    )
+    provider = _FakeLiveListingProvider(
+        {1: [c1_listings], 2: [c2_listings], 3: [c3_listings]},
+        complex_ids={1: "119219", 2: "220000", 3: "330000"},
+    )
 
     with OptiHomeRuntime(
         cache_path=tmp_path / "relax_live_cache.sqlite",
@@ -685,11 +741,10 @@ def test_runtime_refilters_cached_live_listings_when_relaxation_updates_criteria
         assert state.relaxation_status is RelaxationStatus.RUNNING
         assert started.wait(timeout=3.0)
         assert state.last_result is not None
+        assert provider.calls == [(1, False)]
         k1 = candidate_key(state.last_result.candidates[0])
 
         state = runtime.select_candidate(state, k1)
-        state = runtime.fetch_live_listings(state)
-        assert provider.calls == [(1, False)]
         assert [item.article_id for item in state.live_listings.listings] == ["a_45"]
 
         # Unblock background relaxation which increases budget (+20% -> 57_600) via AUTO_APPLY
@@ -703,7 +758,8 @@ def test_runtime_refilters_cached_live_listings_when_relaxation_updates_criteria
 
         assert settled.relaxation_status is RelaxationStatus.READY
         assert settled.selected_candidate_key == k1
-        assert provider.calls == [(1, False)]
+        # Candidate 1 was served from SQLite cache (not re-scraped); only new candidates 2 & 3 were fetched
+        assert provider.calls == [(1, False), (2, False), (3, False)]
         assert settled.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in settled.live_listings.listings] == ["a_45", "a_53"]
         assert settled.live_listings.total_cached_count == 2
@@ -715,14 +771,20 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
 ) -> None:
     work, geo = _work_constraint(30)
     sink = InMemoryRunLogSink()
-    c1_ready = LiveListingFetchResult(
+    pre_ready = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            _make_listing("pre-ok", deal=Deal.JEONSE, amount_manwon=45_000, floor_space_m2=84.5),
+        ),
+    )
+    c4_ready = LiveListingFetchResult(
         status=LiveListingsStatus.READY,
         listings=(
             _make_listing("a1", deal=Deal.JEONSE, amount_manwon=45_000, floor_space_m2=84.5),
             _make_listing("a2", deal=Deal.JEONSE, amount_manwon=90_000, floor_space_m2=84.5),
         ),
     )
-    c2_error = LiveListingError(
+    c5_error = LiveListingError(
         "Naver Land returned HTTP 429",
         diagnostics=LiveListingDiagnostics(
             cache_hit=False,
@@ -733,14 +795,17 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
             duration_ms=55.0,
         ),
     )
-    c3_unavail = LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)
+    c6_unavail = LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)
     provider = _FakeLiveListingProvider(
         {
-            1: [c1_ready],
-            2: [c2_error, RuntimeError("Unexpected Playwright crash")],
-            3: [c3_unavail],
+            1: [pre_ready],
+            2: [pre_ready],
+            3: [pre_ready],
+            4: [c4_ready],
+            5: [c5_error, RuntimeError("Unexpected Playwright crash")],
+            6: [c6_unavail],
         },
-        complex_ids={1: "119219", 2: "220000"},
+        complex_ids={4: "119219", 5: "220000"},
     )
     update = ConstraintUpdate(
         commute_constraints=(work,),
@@ -752,7 +817,7 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
         cache_path=tmp_path / "trace_live.sqlite",
         geocoder=_StubGeocoder({work.destination_query: geo}),
         isochrone_provider=_StubIsochroneProvider({(37.50002, 127.03654, 30): _ISO}),
-        housing_repo=_StubHousingRepo(_sample_transactions(4)),
+        housing_repo=_StubHousingRepo(_sample_transactions(6)),
         llm=_ScriptedLLM(updates=[update]),
         classifier=_ScriptedClassifier(),
         neighborhood_assessor=_StubNeighborhoodAssessor(),
@@ -767,46 +832,47 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
 
         s1 = runtime.handle_reply(s0, "Work within 30m, <= 5억")
         assert s1.last_result is not None
-        k1 = candidate_key(s1.last_result.candidates[0])
-        k2 = candidate_key(s1.last_result.candidates[1])
-        k3 = candidate_key(s1.last_result.candidates[2])
+        # Candidates 1..3 verified during search; 4..6 remain unchecked for on-demand inspection tests
+        k4 = candidate_key(s1.last_result.candidates[3])
+        k5 = candidate_key(s1.last_result.candidates[4])
+        k6 = candidate_key(s1.last_result.candidates[5])
 
         # 1. Cold READY (miss)
-        s_c1 = runtime.fetch_live_listings(runtime.select_candidate(s1, k1))
-        assert s_c1.live_listings.status is LiveListingsStatus.READY
-        assert s_c1.live_listings_diagnostics is not None
-        assert s_c1.live_listings_diagnostics.matched_count == 1
-        assert s_c1.live_listings_diagnostics.total_fetched_count == 2
+        s_c4 = runtime.fetch_live_listings(runtime.select_candidate(s1, k4))
+        assert s_c4.live_listings.status is LiveListingsStatus.READY
+        assert s_c4.live_listings_diagnostics is not None
+        assert s_c4.live_listings_diagnostics.matched_count == 1
+        assert s_c4.live_listings_diagnostics.total_fetched_count == 2
 
         # 2. Warm READY (SQLite cache hit via explicit fetch_live_listings)
-        s_c1_hit = runtime.fetch_live_listings(s_c1)
-        assert s_c1_hit.live_listings.cache_hit is True
+        s_c4_hit = runtime.fetch_live_listings(s_c4)
+        assert s_c4_hit.live_listings.cache_hit is True
 
         # 3. Single-candidate force_refresh=True
-        s_c1_ref = runtime.fetch_live_listings(s_c1_hit, force_refresh=True)
-        assert s_c1_ref.live_listings.cache_hit is False
+        s_c4_ref = runtime.fetch_live_listings(s_c4_hit, force_refresh=True)
+        assert s_c4_ref.live_listings.cache_hit is False
 
         # 4. Handled LiveListingError -> LiveListingsState(FAILED), not cached
-        s_c2 = runtime.select_candidate(s_c1_ref, k2)
-        s_c2_err = runtime.fetch_live_listings(s_c2)
-        assert s_c2_err.live_listings == LiveListingsState(
+        s_c5 = runtime.select_candidate(s_c4_ref, k5)
+        s_c5_err = runtime.fetch_live_listings(s_c5)
+        assert s_c5_err.live_listings == LiveListingsState(
             status=LiveListingsStatus.FAILED,
             error="Naver Land returned HTTP 429",
         )
-        assert s_c2_err.live_listings_diagnostics is not None
-        assert s_c2_err.live_listings_diagnostics.outcome is LiveListingsStatus.FAILED
-        assert s_c2_err.error_diagnostics is not None
-        assert s_c2_err.error_diagnostics.error_type == "LiveListingError"
+        assert s_c5_err.live_listings_diagnostics is not None
+        assert s_c5_err.live_listings_diagnostics.outcome is LiveListingsStatus.FAILED
+        assert s_c5_err.error_diagnostics is not None
+        assert s_c5_err.error_diagnostics.error_type == "LiveListingError"
         # Deselecting clears the live-listings error_diagnostics cleanly
-        assert runtime.select_candidate(s_c2_err, None).error_diagnostics is None
+        assert runtime.select_candidate(s_c5_err, None).error_diagnostics is None
 
         # 5. Unhandled RuntimeError -> logs live_listings(failed) + error(handled=False) and re-raises
         with pytest.raises(RuntimeError, match="Unexpected Playwright crash"):
-            runtime.fetch_live_listings(s_c2_err)
+            runtime.fetch_live_listings(s_c5_err)
 
         # 6. UNAVAILABLE
-        s_c3 = runtime.fetch_live_listings(runtime.select_candidate(s_c2_err, k3))
-        assert s_c3.live_listings.status is LiveListingsStatus.UNAVAILABLE
+        s_c6 = runtime.fetch_live_listings(runtime.select_candidate(s_c5_err, k6))
+        assert s_c6.live_listings.status is LiveListingsStatus.UNAVAILABLE
 
     live_evts = [
         r for r in sink.records(run_id="run-live-trace") if r["event"] == "live_listings"
@@ -820,7 +886,7 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
     assert miss_evt["payload"]["total_fetched_count"] == 2
     assert miss_evt["payload"]["matched_count"] == 1
     assert miss_evt["payload"]["complex_id"] == "119219"
-    assert miss_evt["payload"]["candidate_key"] == [1, "apartment", "jeonse"]
+    assert miss_evt["payload"]["candidate_key"] == [4, "apartment", "jeonse"]
     assert miss_evt["payload"]["error"] is None
 
     assert hit_evt["payload"]["cache_hit"] is True
@@ -833,7 +899,7 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
 
     assert handled_err_evt["payload"]["outcome"] == "failed"
     assert handled_err_evt["payload"]["complex_id"] == "220000"
-    assert handled_err_evt["payload"]["candidate_key"] == [2, "apartment", "jeonse"]
+    assert handled_err_evt["payload"]["candidate_key"] == [5, "apartment", "jeonse"]
     assert handled_err_evt["payload"]["error"]["error_type"] == "LiveListingError"
     assert "Traceback (most recent call last):" in handled_err_evt["payload"]["error"]["traceback"]
 
@@ -842,7 +908,7 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
 
     assert unavail_evt["payload"]["outcome"] == "unavailable"
     assert unavail_evt["payload"]["matched_count"] == 0
-    assert unavail_evt["payload"]["candidate_key"] == [3, "apartment", "jeonse"]
+    assert unavail_evt["payload"]["candidate_key"] == [6, "apartment", "jeonse"]
 
     error_evts = [
         r
@@ -856,4 +922,130 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
     assert error_evts[1]["payload"]["error_type"] == "LiveListingError"
     assert error_evts[2]["payload"]["handled"] is False
     assert error_evts[2]["payload"]["error_type"] == "RuntimeError"
+
+
+def test_runtime_live_shortfall_triggers_relaxation_reuses_cache_and_verify_more(
+    tmp_path: Path,
+) -> None:
+    work, geo = _work_constraint(30)
+    sink = InMemoryRunLogSink()
+    # 6 historical candidates under <= 4.5억, but only loc 1 has a live listing <= 4.5억!
+    # Locs 2, 3, 4, 5, 6 have live listings at 5.0억 -> initially dropped as noListings -> TOO_FEW!
+    # Relaxation increases budget (+20% -> 5.4억) -> re-uses SQLite cache with 0 extra scrapes!
+    txs = _sample_transactions(6)
+    provider = _FakeLiveListingProvider(
+        {
+            1: [
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(_make_listing("l-1", amount_manwon=44_000),),
+                )
+            ],
+            2: [
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(_make_listing("l-2", amount_manwon=50_000),),
+                )
+            ],
+            3: [
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(_make_listing("l-3", amount_manwon=50_000),),
+                )
+            ],
+            4: [
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(_make_listing("l-4", amount_manwon=50_000),),
+                )
+            ],
+            5: [
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(_make_listing("l-5", amount_manwon=50_000),),
+                )
+            ],
+            6: [
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(_make_listing("l-6", amount_manwon=50_000),),
+                )
+            ],
+        }
+    )
+
+    with OptiHomeRuntime(
+        cache_path=tmp_path / "shortfall_relax_cache.sqlite",
+        geocoder=_StubGeocoder({work.destination_query: geo}),
+        isochrone_provider=_StubIsochroneProvider({(37.50002, 127.03654, 30): _ISO}),
+        housing_repo=_StubHousingRepo(txs),
+        llm=_ScriptedLLM(
+            updates=[
+                ConstraintUpdate(
+                    commute_constraints=(work,),
+                    deals=(Deal.JEONSE,),
+                    budget_max_deposit=45_000,
+                )
+            ],
+            feedbacks=[RelaxationFeedback(accept_relaxed=True)],
+        ),
+        classifier=_ScriptedClassifier(
+            decisions=[
+                RelaxationDecision(
+                    action=RelaxationAction.INCREASE_BUDGET,
+                    mode=RelaxationMode.AUTO_APPLY,
+                )
+            ]
+        ),
+        neighborhood_assessor=_StubNeighborhoodAssessor(),
+        live_listing_provider=provider,
+        log_sink=sink,
+    ) as runtime:
+        s0 = runtime.initial_state(run_id="run-shortfall-relax")
+        s1 = runtime.handle_reply(s0, "Work within 30m, jeonse <= 4.5억")
+        assert s1.resolved_outcome is SearchOutcome.TOO_FEW
+        assert s1.relaxation_status is RelaxationStatus.RUNNING
+        assert s1.last_result is not None
+        assert s1.last_result.live_verification is not None
+        assert [c.location_id for c in s1.last_result.live_verification.verified] == [1]
+        assert len(provider.calls) == 6  # scanned all 6 trying to reach 3 verified
+
+        settled = s1
+        for _ in range(100):
+            settled = runtime.poll_relaxation(settled)
+            if settled.relaxation_status is not RelaxationStatus.RUNNING:
+                break
+            threading.Event().wait(0.02)
+
+        assert settled.relaxation_status is RelaxationStatus.READY
+        assert settled.pending_relaxation is not None
+        # Zero additional scrapes during relaxation — every complex reused SQLite cache!
+        assert len(provider.calls) == 6
+        assert settled.last_result is not None
+        assert settled.last_result.outcome is SearchOutcome.TARGET_REACHED
+        assert settled.last_result.live_verification is not None
+        assert [c.location_id for c in settled.last_result.live_verification.verified] == [1, 2, 3]
+        assert [c.location_id for c in settled.last_result.live_verification.unchecked] == [4, 5, 6]
+
+        # Accept relaxed criteria and verify more unchecked candidates
+        accepted = runtime.handle_reply(settled, "수락")
+        assert accepted.resolved_outcome is SearchOutcome.TARGET_REACHED
+        more = runtime.verify_more_candidates(accepted)
+        assert len(provider.calls) == 6  # still 0 extra scrapes (all served from SQLite cache)
+        assert more.last_result is not None
+        assert more.last_result.live_verification is not None
+        assert [c.location_id for c in more.last_result.live_verification.verified] == [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+        ]
+        assert more.last_result.live_verification.unchecked == ()
+
+    assert any(
+        r["event"] == "live_verification_more" for r in sink.records(run_id="run-shortfall-relax")
+    )
+
 

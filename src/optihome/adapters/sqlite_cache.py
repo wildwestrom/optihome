@@ -49,6 +49,7 @@ from optihome.ports import (
 )
 
 DEFAULT_CACHE_PATH = Path(".cache/optihome_api_cache.sqlite")
+DEFAULT_LIVE_LISTINGS_TTL_SECONDS: float = 6 * 3600.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS api_cache (
@@ -640,6 +641,10 @@ def _deserialize_cached_listings_payload(
     return result, complex_id
 
 
+def _default_utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class CachedLiveListingProvider(_CachedAdapter):
     """``LiveListingProvider`` decorator caching unfiltered building listings in ``SqliteApiCache``."""
 
@@ -650,10 +655,28 @@ class CachedLiveListingProvider(_CachedAdapter):
         inner: LiveListingProvider,
         cache: SqliteApiCache,
         *,
+        ttl_seconds: float | None = DEFAULT_LIVE_LISTINGS_TTL_SECONDS,
         clock: Callable[[], float] = time.perf_counter,
+        now_fn: Callable[[], datetime] = _default_utc_now,
     ) -> None:
         super().__init__(cache, clock=clock)
+        if ttl_seconds is not None and ttl_seconds < 0:
+            raise ValueError("ttl_seconds must be non-negative or None.")
         self._inner = inner
+        self._ttl_seconds = ttl_seconds
+        self._now_fn = now_fn
+
+    def _is_expired(self, created_at: str) -> bool:
+        if self._ttl_seconds is None:
+            return False
+        try:
+            created_dt = datetime.fromisoformat(created_at)
+        except ValueError:
+            return True
+        if created_dt.tzinfo is None:
+            created_dt = created_dt.replace(tzinfo=UTC)
+        age_seconds = (self._now_fn() - created_dt).total_seconds()
+        return age_seconds > self._ttl_seconds
 
     def _read_cached_entry(
         self,
@@ -666,6 +689,8 @@ class CachedLiveListingProvider(_CachedAdapter):
         if entry is None:
             return None
         payload, created_at = entry
+        if self._is_expired(created_at):
+            return None
         return _deserialize_cached_listings_payload(payload, created_at)
 
     def get_cached_listings(self, candidate: Candidate) -> LiveListingFetchResult | None:

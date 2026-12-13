@@ -20,7 +20,6 @@ from optihome.app._diagnostics import (
 )
 from optihome.app.run_logger import RunLogger
 from optihome.domain import (
-    MIN_CANDIDATES,
     ClassifierCallDiagnostics,
     ErrorDiagnostics,
     RelaxationAction,
@@ -91,6 +90,27 @@ class _RelaxationJob:
                 ),
             )
         return self._future.result()
+
+
+def _effective_candidate_count(result: SearchResult) -> int:
+    """Return verified count when live verification caused ``TOO_FEW``, else pool length."""
+    if result.outcome is SearchOutcome.TOO_FEW and result.live_verification is not None:
+        return len(result.live_verification.verified)
+    return len(result.candidates)
+
+
+def _compute_additional_candidates(
+    original: SearchResult,
+    updated: SearchResult,
+) -> int:
+    """Compute non-negative improvement across remaining pool and live-verified counts."""
+    pool_delta = len(updated.candidates) - len(original.candidates)
+    if original.live_verification is not None and updated.live_verification is not None:
+        verified_delta = len(updated.live_verification.verified) - len(
+            original.live_verification.verified
+        )
+        return max(0, pool_delta, verified_delta)
+    return max(0, pool_delta)
 
 
 class BackgroundRelaxationRunner:
@@ -194,13 +214,18 @@ class BackgroundRelaxationRunner:
         descriptions: Sequence[str],
         mode: RelaxationMode | None,
         result: SearchResult | None = None,
+        additional_candidates_override: int | None = None,
         relaxed_criteria: SearchCriteria | None = None,
         error: ErrorDiagnostics | None = None,
     ) -> None:
         if result is not None:
             count = len(result.candidates)
             candidate_count: int | None = count
-            additional_candidates: int | None = max(0, count - original_count)
+            additional_candidates: int | None = (
+                additional_candidates_override
+                if additional_candidates_override is not None
+                else max(0, count - original_count)
+            )
             outcome: SearchOutcome | None = result.outcome
         elif status == "no_actions":
             candidate_count = original_count
@@ -307,7 +332,7 @@ class BackgroundRelaxationRunner:
                         self._classifier,
                         available_actions=available,
                         criteria=working_criteria,
-                        candidate_count=len(working_result.candidates),
+                        candidate_count=_effective_candidate_count(working_result),
                         last_user_text=last_user_text,
                         clock=self._clock,
                         run_logger=self._run_logger,
@@ -342,7 +367,7 @@ class BackgroundRelaxationRunner:
                     applied.append(decision.action)
                     descriptions.append(desc)
 
-                    if len(working_result.candidates) >= MIN_CANDIDATES:
+                    if working_result.outcome is not SearchOutcome.TOO_FEW:
                         break
             except Exception as exc:  # noqa: BLE001 - capture any worker exception into ErrorDiagnostics
                 duration_ms = elapsed_ms(start, self._clock)
@@ -400,6 +425,7 @@ class BackgroundRelaxationRunner:
                     duration_ms=duration_ms,
                 )
 
+            additional = _compute_additional_candidates(original_result, working_result)
             attempt = RelaxationAttempt(
                 original_criteria=criteria,
                 relaxed_criteria=working_criteria,
@@ -408,7 +434,7 @@ class BackgroundRelaxationRunner:
                 mode=chosen_mode,
                 result=working_result,
                 original_count=original_count,
-                additional_candidates=max(0, len(working_result.candidates) - original_count),
+                additional_candidates=additional,
                 run_id=run_id,
                 step_number=step_number,
                 classifier_calls=tuple(classifier_calls),
@@ -425,6 +451,7 @@ class BackgroundRelaxationRunner:
                 descriptions=descriptions,
                 mode=chosen_mode,
                 result=working_result,
+                additional_candidates_override=additional,
                 relaxed_criteria=working_criteria,
             )
             return RelaxationJobResult(

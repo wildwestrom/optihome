@@ -114,6 +114,18 @@ def _filter_criteria_changed(a: SearchCriteria, b: SearchCriteria) -> bool:
     )
 
 
+def _reported_candidate_count(
+    result: SearchResult | None,
+    outcome: SearchOutcome | None,
+) -> int:
+    """Return verified count when live verification caused ``TOO_FEW``, else remaining pool count."""
+    if result is None:
+        return 0
+    if outcome is SearchOutcome.TOO_FEW and result.live_verification is not None:
+        return len(result.live_verification.verified)
+    return len(result.candidates)
+
+
 def _reconcile_inspection_state(
     state: WizardState,
     *,
@@ -292,11 +304,66 @@ class WizardController:
                 relaxed_criteria=next_pending_relaxed,
                 result=self._re_sort_result(next_pending.result, next_pending_relaxed),
             )
+        next_resolved = state.resolved_outcome
+        if next_result is not None and next_result.live_verification is not None:
+            unanswered = [topic for topic in NARROWING_TOPICS if topic not in state.answered_topics]
+            next_resolved = resolve_outcome(
+                next_result.outcome,
+                has_unanswered_topics=bool(unanswered),
+            )
+        reconciled = _reconcile_inspection_state(
+            state,
+            next_criteria=next_criteria,
+            next_result=next_result,
+        )
         return replace(
             state,
             criteria=next_criteria,
             last_result=next_result,
+            resolved_outcome=next_resolved,
             pending_relaxation=next_pending,
+            selected_candidate_key=reconciled.selected_candidate_key,
+            neighborhood_assessment=reconciled.neighborhood_assessment,
+            assessment_diagnostics=reconciled.assessment_diagnostics,
+            live_listings=reconciled.live_listings,
+            live_listings_diagnostics=reconciled.live_listings_diagnostics,
+            error_message=None,
+        )
+
+    def verify_more_candidates(self, state: WizardState) -> WizardState:
+        """Verify an additional batch of ``unchecked`` candidates on ``state.last_result``."""
+        if state.last_result is None:
+            return state
+        verify_more_fn = getattr(self._search_service, "verify_more_candidates", None)
+        if not callable(verify_more_fn):
+            return state
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+        next_result: SearchResult = verify_more_fn(
+            state.last_result,
+            state.criteria,
+            run_context=run_context,
+        )
+        if next_result is state.last_result:
+            return state
+        unanswered = [topic for topic in NARROWING_TOPICS if topic not in state.answered_topics]
+        next_resolved = resolve_outcome(
+            next_result.outcome,
+            has_unanswered_topics=bool(unanswered),
+        )
+        reconciled = _reconcile_inspection_state(
+            state,
+            next_criteria=state.criteria,
+            next_result=next_result,
+        )
+        return replace(
+            state,
+            last_result=next_result,
+            resolved_outcome=next_resolved,
+            selected_candidate_key=reconciled.selected_candidate_key,
+            neighborhood_assessment=reconciled.neighborhood_assessment,
+            assessment_diagnostics=reconciled.assessment_diagnostics,
+            live_listings=reconciled.live_listings,
+            live_listings_diagnostics=reconciled.live_listings_diagnostics,
             error_message=None,
         )
 
@@ -380,7 +447,10 @@ class WizardController:
                 topic=None,
                 outcome=SearchOutcome.TOO_FEW,
                 criteria=next_criteria,
-                candidate_count=len(next_result.candidates) if next_result is not None else 0,
+                candidate_count=_reported_candidate_count(
+                    next_result,
+                    next_result.outcome if next_result is not None else SearchOutcome.TOO_FEW,
+                ),
                 last_user_text=state.last_user_text,
                 relaxation=attempt,
                 run_logger=self._run_logger,
@@ -490,12 +560,21 @@ class WizardController:
         )
         if is_sort_only and state.last_result is not None:
             re_sorted = self._re_sort_result(state.last_result, new_criteria)
+            next_resolved: SearchOutcome | None = state.resolved_outcome
+            if re_sorted.live_verification is not None:
+                unanswered = [
+                    topic for topic in NARROWING_TOPICS if topic not in state.answered_topics
+                ]
+                next_resolved = resolve_outcome(
+                    re_sorted.outcome,
+                    has_unanswered_topics=bool(unanswered),
+                )
             prompt_res = call_llm_generate_prompt(
                 self._llm,
                 topic=state.current_topic,
-                outcome=state.resolved_outcome,
+                outcome=next_resolved,
                 criteria=new_criteria,
-                candidate_count=len(re_sorted.candidates),
+                candidate_count=_reported_candidate_count(re_sorted, next_resolved),
                 last_user_text=cleaned,
                 run_logger=self._run_logger,
                 run_context=run_context,
@@ -512,7 +591,7 @@ class WizardController:
                 current_prompt=prompt_res.value,
                 step_number=state.step_number + 1,
                 last_result=re_sorted,
-                resolved_outcome=state.resolved_outcome,
+                resolved_outcome=next_resolved,
                 run_id=state.run_id,
                 last_user_text=cleaned,
                 error_message=None,
@@ -787,7 +866,7 @@ class WizardController:
             topic=next_topic,
             outcome=resolved,
             criteria=new_criteria,
-            candidate_count=len(result.candidates),
+            candidate_count=_reported_candidate_count(result, resolved),
             last_user_text=cleaned_user_text,
             run_logger=self._run_logger,
             run_context=run_context,

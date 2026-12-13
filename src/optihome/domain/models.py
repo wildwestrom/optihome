@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from optihome.domain.diagnostics import (
     FilterCascadeCounts,
@@ -14,6 +14,11 @@ from optihome.domain.diagnostics import (
     SearchDiagnostics,
     TransactionFunnel,
 )
+
+if TYPE_CHECKING:
+    from optihome.domain.inspection import CandidateKey
+    from optihome.domain.listings import LiveListingsState
+    from optihome.domain.live_verification import LiveVerificationResult
 
 MIN_CANDIDATES: int = 3
 MAX_CANDIDATES: int = 10
@@ -478,3 +483,7 @@ class SearchResult:
     diagnostics: SearchDiagnostics | None = None
     preferred_overlap_geojson: dict[str, Any] | None = None
     commute_minutes_estimated: bool = False
+    live_verification: LiveVerificationResult | None = None
+    live_listings_by_candidate: dict[CandidateKey, LiveListingsState] = field(
+        default_factory=dict
+    )

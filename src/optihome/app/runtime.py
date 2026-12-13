@@ -68,6 +68,7 @@ from optihome.domain import (
     RelaxationStatus,
     RunContext,
     SearchCriteria,
+    SearchResult,
     SortCriterion,
     TurnDiagnostics,
     candidate_key,
@@ -299,11 +300,21 @@ class OptiHomeRuntime:
             shared_cache=self._api_cache,
         )
 
+        search_live_provider: LiveListingProvider | None = (
+            self._live_listing_provider
+            if (
+                live_listing_provider is not None
+                or (isochrone_provider is None and housing_repo is None)
+            )
+            else None
+        )
+
         self._search_service = SearchService(
             geocoder=self._geocoder,
             isochrone_provider=self._isochrone_provider,
             housing_repo=self._housing_repo,
             travel_time_provider=self._travel_time_provider,
+            live_listing_provider=search_live_provider,
             clock=self._clock,
             run_logger=self._run_logger,
         )
@@ -733,11 +744,17 @@ class OptiHomeRuntime:
         *,
         candidate: Candidate | None = None,
     ) -> WizardState:
-        """Populate ``state.live_listings`` from cache without scraping, filtered to ``state.criteria``."""
+        """Populate ``state.live_listings`` from pre-loaded results or cache without scraping."""
         if state.selected_candidate_key is None or (
             state.live_listings.status is not LiveListingsStatus.IDLE
         ):
             return state
+        if state.last_result is not None:
+            prefetched = state.last_result.live_listings_by_candidate.get(
+                state.selected_candidate_key
+            )
+            if prefetched is not None and prefetched.status is not LiveListingsStatus.IDLE:
+                return replace(state, live_listings=prefetched)
         target = candidate if candidate is not None else WizardController.selected_candidate(state)
         if target is None:
             return state
@@ -833,7 +850,34 @@ class OptiHomeRuntime:
                 },
                 duration_ms=self._elapsed_ms(start),
             )
-        return next_state
+        return self._sync_cached_live_listings(next_state)
+
+    def verify_more_candidates(self, state: WizardState) -> WizardState:
+        """Scan an additional batch of unchecked candidates against live listings."""
+        self._ensure_run_started(state)
+        start = self._clock()
+        next_state = self._call_logged(
+            state,
+            "verify_more_candidates",
+            lambda: self._wizard_controller.verify_more_candidates(state),
+        )
+        if next_state is not state and next_state.last_result is not None:
+            lv = next_state.last_result.live_verification
+            self._run_logger.log(
+                run_id=state.run_id,
+                step=state.step_number,
+                event="live_verification_more",
+                payload={
+                    "verified_count": len(lv.verified) if lv is not None else 0,
+                    "unverified_count": len(lv.unverified) if lv is not None else 0,
+                    "unchecked_count": len(lv.unchecked) if lv is not None else 0,
+                    "scanned_count": lv.scanned_count if lv is not None else 0,
+                    "candidate_count": len(next_state.last_result.candidates),
+                    "resolved_outcome": next_state.resolved_outcome,
+                },
+                duration_ms=self._elapsed_ms(start),
+            )
+        return self._sync_cached_live_listings(next_state)
 
     def _failed_assessment_diagnostics(
         self,
@@ -1043,6 +1087,18 @@ class OptiHomeRuntime:
         )
         return error_diag, live_diag
 
+    @staticmethod
+    def _with_updated_result_live_listings(
+        state: WizardState,
+        cand_key: CandidateKey,
+        live_state: LiveListingsState,
+    ) -> SearchResult | None:
+        if state.last_result is None:
+            return None
+        updated_map = dict(state.last_result.live_listings_by_candidate)
+        updated_map[cand_key] = live_state
+        return replace(state.last_result, live_listings_by_candidate=updated_map)
+
     def fetch_live_listings(
         self,
         state: WizardState,
@@ -1075,12 +1131,23 @@ class OptiHomeRuntime:
                 handled=True,
                 base=exc.diagnostics,
             )
+            failed_live_state = LiveListingsState(
+                status=LiveListingsStatus.FAILED,
+                error=str(exc).strip() or type(exc).__name__,
+            )
+            updated_result = (
+                self._with_updated_result_live_listings(
+                    state,
+                    candidate_key(candidate),
+                    failed_live_state,
+                )
+                if candidate is not None
+                else state.last_result
+            )
             return replace(
                 state,
-                live_listings=LiveListingsState(
-                    status=LiveListingsStatus.FAILED,
-                    error=str(exc).strip() or type(exc).__name__,
-                ),
+                last_result=updated_result,
+                live_listings=failed_live_state,
                 live_listings_diagnostics=live_diag,
                 error_diagnostics=error_diag,
             )
@@ -1109,8 +1176,14 @@ class OptiHomeRuntime:
             event="live_listings",
             diagnostics=enriched_diag,
         )
+        updated_result = self._with_updated_result_live_listings(
+            state,
+            candidate_key(candidate),
+            next_live_listings,
+        )
         return replace(
             state,
+            last_result=updated_result,
             live_listings=next_live_listings,
             live_listings_diagnostics=enriched_diag,
             error_diagnostics=None,

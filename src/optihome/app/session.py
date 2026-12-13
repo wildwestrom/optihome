@@ -22,6 +22,7 @@ from optihome.domain import (
     LiveListing,
     LiveListingsState,
     LiveListingsStatus,
+    LiveVerificationResult,
     NeighborhoodAssessment,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
@@ -423,6 +424,91 @@ def _deserialize_candidate(raw: Any, field_name: str) -> Candidate:
     )
 
 
+def _serialize_live_verification_result(
+    result: LiveVerificationResult,
+) -> dict[str, Any]:
+    return {
+        "verified": [_serialize_candidate(c) for c in result.verified],
+        "unverified": [_serialize_candidate(c) for c in result.unverified],
+        "unchecked": [_serialize_candidate(c) for c in result.unchecked],
+        "scanned_count": int(result.scanned_count),
+    }
+
+
+def _deserialize_live_verification_result(
+    raw: Any,
+    field_name: str,
+) -> LiveVerificationResult | None:
+    if raw is None:
+        return None
+    obj = _require_mapping(raw, field_name)
+    raw_verified = _require_list(obj.get("verified", []), f"{field_name}.verified")
+    raw_unverified = _require_list(obj.get("unverified", []), f"{field_name}.unverified")
+    raw_unchecked = _require_list(obj.get("unchecked", []), f"{field_name}.unchecked")
+    scanned_count = _require_int(
+        obj.get("scanned_count", 0),
+        f"{field_name}.scanned_count",
+        minimum=0,
+    )
+    return LiveVerificationResult(
+        verified=tuple(
+            _deserialize_candidate(item, f"{field_name}.verified[{idx}]")
+            for idx, item in enumerate(raw_verified)
+        ),
+        unverified=tuple(
+            _deserialize_candidate(item, f"{field_name}.unverified[{idx}]")
+            for idx, item in enumerate(raw_unverified)
+        ),
+        unchecked=tuple(
+            _deserialize_candidate(item, f"{field_name}.unchecked[{idx}]")
+            for idx, item in enumerate(raw_unchecked)
+        ),
+        scanned_count=scanned_count,
+    )
+
+
+def _serialize_live_listings_by_candidate(
+    items: Mapping[CandidateKey, LiveListingsState],
+) -> list[dict[str, Any]]:
+    ordered_keys = sorted(
+        items,
+        key=lambda k: (int(k[0]), k[1].value, k[2].value),
+    )
+    return [
+        {
+            "candidate_key": _serialize_candidate_key(key),
+            "state": _serialize_live_listings_state(items[key]),
+        }
+        for key in ordered_keys
+    ]
+
+
+def _deserialize_live_listings_by_candidate(
+    raw: Any,
+    field_name: str,
+) -> dict[CandidateKey, LiveListingsState]:
+    if raw is None:
+        return {}
+    entries = _require_list(raw, field_name)
+    out: dict[CandidateKey, LiveListingsState] = {}
+    for idx, entry in enumerate(entries):
+        obj = _require_mapping(entry, f"{field_name}[{idx}]")
+        key = _deserialize_candidate_key(
+            obj.get("candidate_key"),
+            f"{field_name}[{idx}].candidate_key",
+        )
+        if key is None:
+            raise SessionSerializationError(
+                f"Expected non-null candidate_key for '{field_name}[{idx}].candidate_key'."
+            )
+        state = _deserialize_live_listings_state(
+            obj.get("state"),
+            f"{field_name}[{idx}].state",
+        )
+        out[key] = state
+    return out
+
+
 def _serialize_search_result(result: SearchResult) -> dict[str, Any]:
     return {
         "resolved_constraints": [
@@ -434,6 +520,14 @@ def _serialize_search_result(result: SearchResult) -> dict[str, Any]:
         "outcome": result.outcome.value,
         "total_matching_transactions": int(result.total_matching_transactions),
         "commute_minutes_estimated": bool(result.commute_minutes_estimated),
+        "live_verification": (
+            _serialize_live_verification_result(result.live_verification)
+            if result.live_verification is not None
+            else None
+        ),
+        "live_listings_by_candidate": _serialize_live_listings_by_candidate(
+            result.live_listings_by_candidate
+        ),
     }
 
 
@@ -465,6 +559,14 @@ def _deserialize_search_result(raw: Any, field_name: str) -> SearchResult:
         _deserialize_candidate(item, f"{field_name}.candidates[{idx}]")
         for idx, item in enumerate(raw_candidates)
     ]
+    live_verification = _deserialize_live_verification_result(
+        obj.get("live_verification"),
+        f"{field_name}.live_verification",
+    )
+    live_listings_by_candidate = _deserialize_live_listings_by_candidate(
+        obj.get("live_listings_by_candidate"),
+        f"{field_name}.live_listings_by_candidate",
+    )
     return SearchResult(
         resolved_constraints=resolved,
         required_intersection_geojson=intersection,
@@ -481,6 +583,8 @@ def _deserialize_search_result(raw: Any, field_name: str) -> SearchResult:
             obj.get("commute_minutes_estimated", False),
             f"{field_name}.commute_minutes_estimated",
         ),
+        live_verification=live_verification,
+        live_listings_by_candidate=live_listings_by_candidate,
     )
 
 

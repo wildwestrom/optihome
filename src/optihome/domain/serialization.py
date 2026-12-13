@@ -33,6 +33,7 @@ from optihome.domain.listings import (
     LiveListingFetchResult,
     LiveListingsState,
 )
+from optihome.domain.live_verification import LiveVerificationResult
 from optihome.domain.models import (
     Budget,
     Candidate,
@@ -390,6 +391,15 @@ def _serialize_live_listings_state(state: LiveListingsState) -> dict[str, Any]:
     }
 
 
+def _serialize_live_verification_result(result: LiveVerificationResult) -> dict[str, Any]:
+    return {
+        "verified": [_serialize_candidate(item) for item in result.verified],
+        "unverified": [_serialize_candidate(item) for item in result.unverified],
+        "unchecked": [_serialize_candidate(item) for item in result.unchecked],
+        "scanned_count": int(result.scanned_count),
+    }
+
+
 def _serialize_live_listing_diagnostics(diag: LiveListingDiagnostics) -> dict[str, Any]:
     return {
         "cache_hit": bool(diag.cache_hit),
@@ -472,6 +482,7 @@ _SERIALIZERS: dict[type[Any], _DomainSerializer] = {
     LiveListingDiagnostics: _serialize_live_listing_diagnostics,
     LiveListingFetchResult: _serialize_live_listing_fetch_result,
     LiveListingsState: _serialize_live_listings_state,
+    LiveVerificationResult: _serialize_live_verification_result,
     RelaxationAttempt: _serialize_relaxation_attempt,
     RelaxationDecision: _serialize_relaxation_decision,
     RelaxationDiagnostics: _serialize_relaxation_diagnostics,
@@ -506,6 +517,7 @@ def serialize_domain(
         | LiveListingDiagnostics
         | LiveListingFetchResult
         | LiveListingsState
+        | LiveVerificationResult
         | RelaxationAttempt
         | RelaxationDecision
         | RelaxationDiagnostics

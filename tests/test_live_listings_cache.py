@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from optihome.adapters.sqlite_cache import (
+    DEFAULT_LIVE_LISTINGS_TTL_SECONDS,
     CachedLiveListingProvider,
     SqliteApiCache,
     normalize_live_listings_key,
@@ -504,3 +505,51 @@ def test_cached_provider_preserves_diagnostic_complex_id_across_cache_hit(tmp_pa
     assert stub.calls == 1
     assert hit.diagnostics.complex_id == "777888"
     assert hit.diagnostics.cache_hit is True
+
+
+def test_cached_live_listing_provider_reuses_within_ttl_and_refetches_after_expiry(
+    tmp_path: Path,
+) -> None:
+    assert DEFAULT_LIVE_LISTINGS_TTL_SECONDS > 0
+    cache = SqliteApiCache(tmp_path / "ttl_cache.sqlite")
+    candidate = _make_candidate()
+    v1 = (_make_listing("ttl-1", amount_manwon=70_000),)
+    v2 = (_make_listing("ttl-2", amount_manwon=68_000),)
+
+    now_holder = [datetime.now(UTC)]
+    inner = _CountingListingProvider(
+        [
+            LiveListingFetchResult(status=LiveListingsStatus.READY, listings=v1),
+            LiveListingFetchResult(status=LiveListingsStatus.READY, listings=v2),
+        ]
+    )
+    provider = CachedLiveListingProvider(
+        inner=inner,
+        cache=cache,
+        ttl_seconds=300.0,
+        now_fn=lambda: now_holder[0],
+    )
+
+    first = provider.fetch_listings(candidate)
+    assert first.cache_hit is False
+    assert first.listings == v1
+    assert len(inner.calls) == 1
+
+    # 120 seconds later (within 300s TTL): cache hit with zero scrapes
+    now_holder[0] = now_holder[0] + timedelta(seconds=120)
+    peek_fresh = provider.get_cached_listings(candidate)
+    assert peek_fresh is not None
+    assert peek_fresh.listings == v1
+    within_ttl = provider.fetch_listings(candidate)
+    assert within_ttl.cache_hit is True
+    assert within_ttl.listings == v1
+    assert len(inner.calls) == 1
+
+    # 301 seconds after creation (beyond 300s TTL): expired -> miss & re-fetch
+    now_holder[0] = now_holder[0] + timedelta(seconds=200)
+    assert provider.get_cached_listings(candidate) is None
+    refreshed = provider.fetch_listings(candidate)
+    assert refreshed.cache_hit is False
+    assert refreshed.listings == v2
+    assert len(inner.calls) == 2
+

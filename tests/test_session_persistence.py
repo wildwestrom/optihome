@@ -39,6 +39,7 @@ from optihome.domain import (
     LiveListingFetchResult,
     LiveListingsState,
     LiveListingsStatus,
+    LiveVerificationResult,
     NeighborhoodAssessment,
     NeighborhoodAssessmentState,
     NeighborhoodAssessmentStatus,
@@ -256,6 +257,8 @@ def test_wizard_state_round_trip_initial_and_rich_state() -> None:
     legacy_doc["state"]["criteria"].pop("sort_criterion", None)
     legacy_doc["state"]["last_result"].pop("preferred_overlap_geojson", None)
     legacy_doc["state"]["last_result"].pop("commute_minutes_estimated", None)
+    legacy_doc["state"]["last_result"].pop("live_verification", None)
+    legacy_doc["state"]["last_result"].pop("live_listings_by_candidate", None)
     for cand_obj in legacy_doc["state"]["last_result"]["candidates"]:
         cand_obj.pop("commute_minutes", None)
     restored_legacy = deserialize_wizard_state(json.dumps(legacy_doc))
@@ -263,27 +266,50 @@ def test_wizard_state_round_trip_initial_and_rich_state() -> None:
     assert restored_legacy.last_result is not None
     assert restored_legacy.last_result.preferred_overlap_geojson is None
     assert restored_legacy.last_result.commute_minutes_estimated is False
+    assert restored_legacy.last_result.live_verification is None
+    assert restored_legacy.last_result.live_listings_by_candidate == {}
     assert restored_legacy.last_result.candidates[0].commute_minutes == ()
 
-    # Round-trip explicit sort_criterion, commute_minutes, and commute_minutes_estimated
-    sorted_state = replace(
+    # Round-trip explicit sort_criterion, commute_minutes, live_verification, and pre-loaded listings
+    assert rich.last_result is not None
+    cand0 = rich.last_result.candidates[0]
+    cand1 = rich.last_result.candidates[1]
+    verified_state = replace(
         rich,
         criteria=replace(rich.criteria, sort_criterion=SortCriterion.shortest_commute("직장")),
         last_result=replace(
             rich.last_result,
             candidates=[
-                replace(rich.last_result.candidates[0], commute_minutes=(("직장", 18), ("헬스장", 9))),
+                replace(cand0, commute_minutes=(("직장", 18), ("헬스장", 9))),
                 *rich.last_result.candidates[1:],
             ],
             commute_minutes_estimated=True,
+            live_verification=LiveVerificationResult(
+                verified=(cand0,),
+                unverified=(cand1,),
+                unchecked=(),
+                scanned_count=3,
+            ),
+            live_listings_by_candidate={
+                candidate_key(cand0): rich.live_listings,
+                candidate_key(cand1): LiveListingsState(
+                    status=LiveListingsStatus.FAILED,
+                    error="Naver timeout",
+                ),
+            },
         ),
     )
-    restored_sorted = deserialize_wizard_state(serialize_wizard_state(sorted_state))
-    assert restored_sorted == sorted_state
+    restored_sorted = deserialize_wizard_state(serialize_wizard_state(verified_state))
+    assert restored_sorted == verified_state
     assert restored_sorted.criteria.sort_criterion == SortCriterion.shortest_commute("직장")
     assert restored_sorted.last_result is not None
     assert restored_sorted.last_result.candidates[0].commute_minutes == (("직장", 18), ("헬스장", 9))
     assert restored_sorted.last_result.commute_minutes_estimated is True
+    assert restored_sorted.last_result.live_verification is not None
+    assert restored_sorted.last_result.live_verification.scanned_count == 3
+    assert restored_sorted.last_result.live_listings_by_candidate[candidate_key(cand1)].status is (
+        LiveListingsStatus.FAILED
+    )
 
 
 def test_wizard_state_round_trip_preserves_none_vs_empty_criteria_and_normalizes_nan() -> None:
@@ -909,12 +935,12 @@ def test_streamlit_refresh_restores_conversation_criteria_results_and_inspection
 
         next(b for b in at.button if b.label == "주변 환경 분석 생성").click().run(timeout=15)
         assert not at.exception
-        next(b for b in at.button if b.label == "실시간 매물 확인").click().run(timeout=15)
-        assert not at.exception
 
         saved_state = at.session_state["wizard_state"]
+        assert saved_state.live_listings.status is LiveListingsStatus.READY
         assert assessor1.calls == [target.location_id]
-        assert listings1.calls == [(target.location_id, False)]
+        # Top 3 candidates were pre-verified during the initial search without extra clicks
+        assert listings1.calls == [(1, False), (2, False), (3, False)]
 
     # Simulate a full browser refresh with a brand-new AppTest and brand-new runtime instance
     assessor2 = _CountingAssessor()

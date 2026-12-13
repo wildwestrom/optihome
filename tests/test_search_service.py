@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
 from shapely.geometry import Point, shape
 
+from optihome.adapters import CachedLiveListingProvider, SqliteApiCache
 from optihome.app.search import DestinationNotFoundError, SearchService
 from optihome.domain import (
+    LIVE_SCAN_CAP,
     Budget,
+    Candidate,
     CommuteConstraint,
     Deal,
     GeocodedLocation,
     GeoPoint,
     HousingType,
+    LiveListing,
+    LiveListingFetchResult,
+    LiveListingsStatus,
     Precision,
     Priority,
     SearchCriteria,
@@ -23,8 +30,9 @@ from optihome.domain import (
     SortCriterion,
     Transaction,
     TransportMode,
+    candidate_key,
 )
-from optihome.ports import TravelTimeError
+from optihome.ports import LiveListingError, TravelTimeError
 
 
 def _rect(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> dict[str, Any]:
@@ -481,3 +489,282 @@ def test_search_service_shortest_commute_falls_back_to_straight_line_when_api_un
     assert res.commute_minutes_estimated is True
     assert [c.location_id for c in res.candidates] == [2, 3, 1]
     assert all(c.commute_minutes_for("직장") is not None for c in res.candidates)
+
+
+class _StubLiveListingProvider:
+    def __init__(
+        self,
+        responses: Mapping[int, LiveListingFetchResult | Exception],
+    ) -> None:
+        self._responses = dict(responses)
+        self.calls: list[int] = []
+
+    def get_cached_listings(self, candidate: Candidate) -> LiveListingFetchResult | None:
+        del candidate
+        return None
+
+    def fetch_listings(
+        self,
+        candidate: Candidate,
+        *,
+        force_refresh: bool = False,
+    ) -> LiveListingFetchResult:
+        del force_refresh
+        self.calls.append(candidate.location_id)
+        outcome = self._responses.get(candidate.location_id)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if outcome is None:
+            return LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)
+        return outcome
+
+
+def _live_result(
+    article_id: str,
+    *,
+    amount_manwon: int = 28_000,
+    deal: Deal = Deal.JEONSE,
+    floor_space_m2: float = 59.5,
+) -> LiveListingFetchResult:
+    return LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            LiveListing(
+                article_id=article_id,
+                housing_type=HousingType.APARTMENT,
+                deal=deal,
+                amount_manwon=amount_manwon,
+                floor_space_m2=floor_space_m2,
+                floor_info="9/15층",
+                listing_url=f"https://fin.land.naver.com/articles/{article_id}",
+            ),
+        ),
+        fetched_at="2026-12-13T08:00:00+00:00",
+    )
+
+
+def test_search_service_verifies_live_listings_drops_empty_keeps_unverified_and_classifies_pool() -> (
+    None
+):
+    dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
+    iso = _rect(127.00, 37.49, 127.06, 37.53)
+    # 15 candidates in ranked order 1..15 (equal preferred & tx_count=1 -> preserve input order)
+    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 16)]
+    responses: dict[int, LiveListingFetchResult | Exception] = {
+        1: LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE),  # dropped
+        2: _live_result("a-2", amount_manwon=29_000),  # verified #1
+        3: _live_result("a-3-over", amount_manwon=90_000),  # filtered out -> noListings -> dropped
+        4: LiveListingError("Naver timeout"),  # unverified (lookupFailed)
+        5: _live_result("a-5", amount_manwon=27_000),  # verified #2
+        6: _live_result("a-6", amount_manwon=25_000),  # verified #3 -> stops!
+        7: _live_result("a-7", amount_manwon=20_000),  # must NOT be scanned
+    }
+    provider = _StubLiveListingProvider(responses)
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=_SpatialStubHousingRepo(txs),
+        live_listing_provider=provider,
+    )
+
+    res = service.search(
+        SearchCriteria(
+            commute_constraints=(
+                CommuteConstraint(
+                    label="Work",
+                    destination_query="Work",
+                    max_travel_minutes=30,
+                    priority=Priority.REQUIRED,
+                ),
+            ),
+            budget=Budget(max_deposit=40_000),
+            deals=(Deal.JEONSE,),
+        )
+    )
+
+    assert provider.calls == [1, 2, 3, 4, 5, 6]
+    assert res.live_verification is not None
+    assert [c.location_id for c in res.live_verification.verified] == [2, 5, 6]
+    assert [c.location_id for c in res.live_verification.unverified] == [4]
+    assert [c.location_id for c in res.live_verification.unchecked] == list(range(7, 16))
+    assert res.live_verification.scanned_count == 6
+    # Remaining pool = 3 verified + 1 unverified + 9 unchecked = 13 > 10 -> TOO_MANY
+    assert [c.location_id for c in res.candidates] == [2, 5, 6, 4, *range(7, 16)]
+    assert res.outcome is SearchOutcome.TOO_MANY
+
+    # Pre-loaded live listings stored for verified candidates and FAILED state for unverified
+    k2 = candidate_key(res.live_verification.verified[0])
+    k4 = candidate_key(res.live_verification.unverified[0])
+    assert res.live_listings_by_candidate[k2].status is LiveListingsStatus.READY
+    assert [item.article_id for item in res.live_listings_by_candidate[k2].listings] == ["a-2"]
+    assert res.live_listings_by_candidate[k4].status is LiveListingsStatus.FAILED
+    assert "Naver timeout" in (res.live_listings_by_candidate[k4].error or "")
+
+
+def test_search_service_live_verification_shortfall_returns_too_few_at_scan_cap() -> None:
+    dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
+    iso = _rect(127.00, 37.49, 127.06, 37.53)
+    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 16)]
+    responses: dict[int, LiveListingFetchResult | Exception] = {
+        1: _live_result("a-1"),
+        2: LiveListingError("HTTP 429"),
+        3: LiveListingError("HTTP 429"),
+        4: LiveListingError("HTTP 429"),
+        5: _live_result("a-5"),
+        # 6..10 default to UNAVAILABLE (noListings)
+        11: _live_result("a-11"),  # beyond scan cap 10
+    }
+    provider = _StubLiveListingProvider(responses)
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=_SpatialStubHousingRepo(txs),
+        live_listing_provider=provider,
+    )
+
+    res = service.search(
+        SearchCriteria(
+            commute_constraints=(
+                CommuteConstraint(
+                    label="Work",
+                    destination_query="Work",
+                    max_travel_minutes=30,
+                    priority=Priority.REQUIRED,
+                ),
+            ),
+            budget=Budget(max_deposit=40_000),
+        )
+    )
+
+    assert len(provider.calls) == LIVE_SCAN_CAP
+    assert res.live_verification is not None
+    assert [c.location_id for c in res.live_verification.verified] == [1, 5]
+    assert [c.location_id for c in res.live_verification.unverified] == [2, 3, 4]
+    assert [c.location_id for c in res.live_verification.unchecked] == [11, 12, 13, 14, 15]
+    # Even though 2 + 3 + 5 = 10 candidates remain, verified < 3 -> TOO_FEW
+    assert len(res.candidates) == 10
+    assert res.outcome is SearchOutcome.TOO_FEW
+
+
+def test_search_service_reuses_sqlite_cache_on_relaxation_and_resort_without_banning(
+    tmp_path: Path,
+) -> None:
+    dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
+    iso = _rect(127.00, 37.49, 127.06, 37.53)
+    txs = [
+        _sample_tx(1, lon=127.02, lat=37.50, amount=30_000),
+        _sample_tx(2, lon=127.02, lat=37.50, amount=28_000),
+        _sample_tx(3, lon=127.02, lat=37.50, amount=25_000),
+        _sample_tx(4, lon=127.02, lat=37.50, amount=20_000),
+    ]
+    inner = _StubLiveListingProvider(
+        {
+            # Loc 1 has a live listing at 45,000만원 (above 35,000 initially, matches 50,000 later!)
+            1: _live_result("a-1-45k", amount_manwon=45_000),
+            2: _live_result("a-2", amount_manwon=28_000),
+            3: _live_result("a-3", amount_manwon=25_000),
+            4: _live_result("a-4", amount_manwon=20_000),
+        }
+    )
+    cached_provider = CachedLiveListingProvider(
+        inner=inner,
+        cache=SqliteApiCache(tmp_path / "search_live_cache.sqlite"),
+    )
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=_SpatialStubHousingRepo(txs),
+        live_listing_provider=cached_provider,
+    )
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="Work",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+
+    # Turn 1: strict 35,000 budget -> loc 1 dropped as noListings, loc 2/3/4 verified
+    strict = service.search(
+        SearchCriteria(commute_constraints=(work,), budget=Budget(max_deposit=35_000))
+    )
+    assert inner.calls == [1, 2, 3, 4]
+    assert strict.live_verification is not None
+    assert [c.location_id for c in strict.live_verification.verified] == [2, 3, 4]
+    assert [c.location_id for c in strict.candidates] == [2, 3, 4]
+
+    # Turn 2: relaxed 50,000 budget -> loc 1 NOT banned, served from SQLite cache (0 new scrapes!)
+    relaxed_criteria = SearchCriteria(
+        commute_constraints=(work,),
+        budget=Budget(max_deposit=50_000),
+    )
+    relaxed = service.search(relaxed_criteria)
+    assert inner.calls == [1, 2, 3, 4]  # zero extra network lookups!
+    assert relaxed.live_verification is not None
+    assert [c.location_id for c in relaxed.live_verification.verified] == [1, 2, 3]
+    assert [c.location_id for c in relaxed.live_verification.unchecked] == [4]
+
+    # Re-sorting by lowest_price reuses cached responses with zero extra scrapes
+    resorted = service.re_sort_result(
+        relaxed,
+        SearchCriteria(
+            commute_constraints=(work,),
+            budget=Budget(max_deposit=50_000),
+            sort_criterion=SortCriterion.lowest_price(),
+        ),
+    )
+    assert inner.calls == [1, 2, 3, 4]
+    assert resorted.live_verification is not None
+    assert [c.location_id for c in resorted.live_verification.verified] == [4, 3, 2]
+    assert [c.location_id for c in resorted.live_verification.unchecked] == [1]
+
+
+def test_search_service_verify_more_candidates_scans_next_batch_of_unchecked() -> None:
+    dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
+    iso = _rect(127.00, 37.49, 127.06, 37.53)
+    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 9)]
+    provider = _StubLiveListingProvider(
+        {
+            1: _live_result("a-1"),
+            2: _live_result("a-2"),
+            3: _live_result("a-3"),
+            4: LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE),  # dropped in batch 2
+            5: _live_result("a-5"),
+            6: LiveListingError("transient timeout"),  # unverified in batch 2
+            7: _live_result("a-7"),
+            8: _live_result("a-8"),
+        }
+    )
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=_SpatialStubHousingRepo(txs),
+        live_listing_provider=provider,
+    )
+    criteria = SearchCriteria(
+        commute_constraints=(
+            CommuteConstraint(
+                label="Work",
+                destination_query="Work",
+                max_travel_minutes=30,
+                priority=Priority.REQUIRED,
+            ),
+        ),
+        budget=Budget(max_deposit=40_000),
+    )
+
+    initial = service.search(criteria)
+    assert provider.calls == [1, 2, 3]
+    assert initial.live_verification is not None
+    assert [c.location_id for c in initial.live_verification.verified] == [1, 2, 3]
+    assert [c.location_id for c in initial.live_verification.unchecked] == [4, 5, 6, 7, 8]
+
+    more = service.verify_more_candidates(initial, criteria)
+    assert provider.calls == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert more.live_verification is not None
+    assert [c.location_id for c in more.live_verification.verified] == [1, 2, 3, 5, 7, 8]
+    assert [c.location_id for c in more.live_verification.unverified] == [6]
+    assert more.live_verification.unchecked == ()
+    assert more.live_verification.scanned_count == 8
+    assert [c.location_id for c in more.candidates] == [1, 2, 3, 5, 7, 8, 6]
+    assert more.outcome is SearchOutcome.TARGET_REACHED
+

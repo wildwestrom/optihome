@@ -41,6 +41,14 @@ from optihome.domain.listings import (
     LiveListingsStatus,
     filter_live_listings,
 )
+from optihome.domain.live_verification import (
+    LIVE_SCAN_CAP,
+    LiveCheckFn,
+    LiveCheckStatus,
+    LiveVerificationResult,
+    classify_verified_outcome,
+    verify_live_listings,
+)
 from optihome.domain.models import (
     MAX_CANDIDATES,
     MIN_CANDIDATES,
@@ -97,6 +105,7 @@ from optihome.domain.wizard import (
 )
 
 __all__ = [
+    "LIVE_SCAN_CAP",
     "MAX_CANDIDATES",
     "MIN_CANDIDATES",
     "NARROWING_TOPICS",
@@ -124,11 +133,14 @@ __all__ = [
     "InspectionAttribute",
     "IsochroneDiagnostics",
     "LLMCallDiagnostics",
+    "LiveCheckFn",
+    "LiveCheckStatus",
     "LiveListing",
     "LiveListingDiagnostics",
     "LiveListingFetchResult",
     "LiveListingsState",
     "LiveListingsStatus",
+    "LiveVerificationResult",
     "NeighborhoodAssessment",
     "NeighborhoodAssessmentState",
     "NeighborhoodAssessmentStatus",
@@ -164,6 +176,7 @@ __all__ = [
     "candidate_key",
     "canonical_json",
     "classify_outcome",
+    "classify_verified_outcome",
     "commute_key",
     "deserialize_search_criteria",
     "filter_live_listings",
@@ -176,4 +189,5 @@ __all__ = [
     "sort_candidates",
     "summarize_geojson",
     "topics_populated_by",
+    "verify_live_listings",
 ]

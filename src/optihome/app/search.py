@@ -19,33 +19,49 @@ from optihome.app._diagnostics import (
     call_geocoder,
     call_housing_query,
     call_isochrone,
+    call_live_listing_provider,
     elapsed_ms,
     emit_diagnostic_trace,
+    emit_trace_event,
 )
 from optihome.app.run_logger import RunLogger
 from optihome.domain import (
+    LIVE_SCAN_CAP,
+    MIN_CANDIDATES,
     Candidate,
+    CandidateKey,
     GeocodeDiagnostics,
     GeoJsonSummary,
     GeoPoint,
     IsochroneDiagnostics,
+    LiveCheckStatus,
+    LiveListingsState,
+    LiveListingsStatus,
+    LiveVerificationResult,
     Priority,
     ResolvedCommuteConstraint,
     RunContext,
     SearchCriteria,
     SearchDiagnostics,
+    SearchOutcome,
     SearchResult,
     SortCriterion,
     SortKind,
     TransactionFunnel,
+    candidate_key,
     classify_outcome,
+    classify_verified_outcome,
+    filter_live_listings,
     sort_candidates,
     summarize_geojson,
+    verify_live_listings,
 )
 from optihome.ports import (
     Geocoder,
     HousingRepository,
     IsochroneProvider,
+    LiveListingError,
+    LiveListingProvider,
     TravelTimeError,
     TravelTimeProvider,
 )
@@ -81,15 +97,97 @@ class SearchService:
         isochrone_provider: IsochroneProvider,
         housing_repo: HousingRepository,
         travel_time_provider: TravelTimeProvider | None = None,
+        live_listing_provider: LiveListingProvider | None = None,
+        live_scan_cap: int = LIVE_SCAN_CAP,
         clock: Callable[[], float] = time.perf_counter,
         run_logger: RunLogger | None = None,
     ) -> None:
+        if live_scan_cap < 0:
+            raise ValueError("live_scan_cap must be non-negative.")
         self._geocoder = geocoder
         self._isochrone_provider = isochrone_provider
         self._housing_repo = housing_repo
         self._travel_time_provider = travel_time_provider
+        self._live_listing_provider = live_listing_provider
+        self._live_scan_cap = live_scan_cap
         self._clock = clock
         self._run_logger = run_logger
+
+    def _run_live_verification(
+        self,
+        candidates: Sequence[Candidate],
+        criteria: SearchCriteria,
+        *,
+        min_candidates: int = MIN_CANDIDATES,
+        scan_cap: int | None = None,
+        run_context: RunContext | None = None,
+    ) -> tuple[LiveVerificationResult, dict[CandidateKey, LiveListingsState]]:
+        """Scan ranked candidates against cached-or-live listings per ``Spec.LiveVerification``."""
+        assert self._live_listing_provider is not None
+        provider = self._live_listing_provider
+        cap = self._live_scan_cap if scan_cap is None else scan_cap
+        listings_by_candidate: dict[CandidateKey, LiveListingsState] = {}
+        start = self._clock()
+
+        def _check_candidate(candidate: Candidate) -> LiveCheckStatus:
+            cand_key = candidate_key(candidate)
+            try:
+                lookup = call_live_listing_provider(
+                    provider,
+                    candidate,
+                    force_refresh=False,
+                    run_context=run_context,
+                    clock=self._clock,
+                )
+            except LiveListingError as exc:
+                error_text = str(exc).strip() or type(exc).__name__
+                listings_by_candidate[cand_key] = LiveListingsState(
+                    status=LiveListingsStatus.FAILED,
+                    error=error_text,
+                )
+                return LiveCheckStatus.LOOKUP_FAILED
+
+            fetch = lookup.result
+            if fetch.status is LiveListingsStatus.UNAVAILABLE:
+                return LiveCheckStatus.NO_LISTINGS
+
+            filtered = filter_live_listings(fetch.listings, criteria=criteria)
+            if not filtered:
+                return LiveCheckStatus.NO_LISTINGS
+
+            listings_by_candidate[cand_key] = LiveListingsState(
+                status=LiveListingsStatus.READY,
+                listings=filtered,
+                total_cached_count=len(fetch.listings),
+                fetched_at=fetch.fetched_at,
+                cache_hit=fetch.cache_hit,
+            )
+            return LiveCheckStatus.LIVE
+
+        verification = verify_live_listings(
+            _check_candidate,
+            candidates,
+            min_candidates=min_candidates,
+            scan_cap=cap,
+        )
+        emit_trace_event(
+            self._run_logger,
+            run_context,
+            event="live_verification_completed",
+            payload={
+                "scanned_count": verification.scanned_count,
+                "verified_count": len(verification.verified),
+                "unverified_count": len(verification.unverified),
+                "unchecked_count": len(verification.unchecked),
+                "dropped_count": (
+                    verification.scanned_count
+                    - len(verification.verified)
+                    - len(verification.unverified)
+                ),
+            },
+            duration_ms=elapsed_ms(start, self._clock),
+        )
+        return verification, listings_by_candidate
 
     def _populate_commute_minutes(
         self,
@@ -188,16 +286,50 @@ class SearchService:
 
         return annotated, used_fallback
 
+    @staticmethod
+    def _apply_live_verification_to_result(
+        result: SearchResult,
+        verification: LiveVerificationResult,
+        fresh_listings: dict[CandidateKey, LiveListingsState],
+        *,
+        commute_minutes_estimated: bool | None = None,
+    ) -> SearchResult:
+        remaining_pool = verification.remaining_pool
+        remaining_keys = {candidate_key(c) for c in remaining_pool}
+        merged_listings = {
+            k: v
+            for k, v in result.live_listings_by_candidate.items()
+            if k in remaining_keys
+        }
+        merged_listings.update(fresh_listings)
+        outcome = classify_verified_outcome(verification)
+        return replace(
+            result,
+            candidates=remaining_pool,
+            outcome=outcome,
+            total_matching_transactions=sum(c.transaction_count for c in remaining_pool),
+            commute_minutes_estimated=(
+                result.commute_minutes_estimated
+                if commute_minutes_estimated is None
+                else commute_minutes_estimated
+            ),
+            live_verification=verification,
+            live_listings_by_candidate=merged_listings,
+        )
+
     def re_sort_result(
         self,
         result: SearchResult,
         criteria: SearchCriteria,
+        *,
+        run_context: RunContext | None = None,
     ) -> SearchResult:
         """Re-order an existing ``SearchResult`` under ``criteria.sort_criterion``.
 
         Computes TravelTime durations (or straight-line fallback when unavailable) if
         required by ``shortestCommute`` without re-geocoding, re-fetching isochrones,
-        or re-querying the housing database.
+        or re-querying the housing database. When live verification is enabled, re-evaluates
+        the newly ranked candidates reusing cached Naver Land responses within TTL.
         """
         if not result.candidates:
             return result
@@ -212,10 +344,60 @@ class SearchService:
             with_durations,
             constraints=criteria.commute_constraints,
         )
-        return replace(
+        if self._live_listing_provider is None:
+            return replace(
+                result,
+                candidates=ordered,
+                commute_minutes_estimated=estimated,
+            )
+
+        verification, fresh_listings = self._run_live_verification(
+            ordered,
+            criteria,
+            run_context=run_context,
+        )
+        return self._apply_live_verification_to_result(
             result,
-            candidates=ordered,
+            verification,
+            fresh_listings,
             commute_minutes_estimated=estimated,
+        )
+
+    def verify_more_candidates(
+        self,
+        result: SearchResult,
+        criteria: SearchCriteria,
+        *,
+        batch_target: int = MIN_CANDIDATES,
+        scan_cap: int | None = None,
+        run_context: RunContext | None = None,
+    ) -> SearchResult:
+        """Verify an additional batch of ``unchecked`` candidates from ``result``."""
+        if (
+            self._live_listing_provider is None
+            or result.live_verification is None
+            or not result.live_verification.unchecked
+        ):
+            return result
+
+        prev = result.live_verification
+        batch, batch_listings = self._run_live_verification(
+            prev.unchecked,
+            criteria,
+            min_candidates=batch_target,
+            scan_cap=scan_cap,
+            run_context=run_context,
+        )
+        combined = LiveVerificationResult(
+            verified=(*prev.verified, *batch.verified),
+            unverified=(*prev.unverified, *batch.unverified),
+            unchecked=batch.unchecked,
+            scanned_count=prev.scanned_count + batch.scanned_count,
+        )
+        return self._apply_live_verification_to_result(
+            result,
+            combined,
+            batch_listings,
         )
 
     def _finalize_search(
@@ -231,9 +413,20 @@ class SearchService:
         isochrones: Sequence[IsochroneDiagnostics],
         filter_funnel: TransactionFunnel,
         candidates: list[Candidate],
+        outcome: SearchOutcome | None = None,
         commute_minutes_estimated: bool = False,
+        live_verification: LiveVerificationResult | None = None,
+        live_listings_by_candidate: dict[CandidateKey, LiveListingsState] | None = None,
     ) -> SearchResult:
-        outcome = classify_outcome(len(candidates))
+        final_outcome = (
+            outcome
+            if outcome is not None
+            else (
+                classify_verified_outcome(live_verification)
+                if live_verification is not None
+                else classify_outcome(len(candidates))
+            )
+        )
         diagnostics = SearchDiagnostics(
             run_id=run_context.run_id if run_context is not None else None,
             step_number=run_context.step_number if run_context is not None else None,
@@ -241,7 +434,7 @@ class SearchService:
             isochrones=tuple(isochrones),
             intersection_summary=intersection_summary,
             filter_funnel=filter_funnel,
-            outcome=outcome,
+            outcome=final_outcome,
             candidate_count=len(candidates),
             duration_ms=elapsed_ms(start, self._clock),
         )
@@ -255,11 +448,17 @@ class SearchService:
             resolved_constraints=tuple(resolved),
             required_intersection_geojson=required_intersection_geojson,
             candidates=candidates,
-            outcome=outcome,
+            outcome=final_outcome,
             total_matching_transactions=sum(c.transaction_count for c in candidates),
             diagnostics=diagnostics,
             preferred_overlap_geojson=preferred_overlap_geojson,
             commute_minutes_estimated=commute_minutes_estimated,
+            live_verification=live_verification,
+            live_listings_by_candidate=(
+                dict(live_listings_by_candidate)
+                if live_listings_by_candidate is not None
+                else {}
+            ),
         )
 
     def search(
@@ -343,6 +542,9 @@ class SearchService:
                 isochrones=isochrone_diags,
                 filter_funnel=TransactionFunnel(),
                 candidates=[],
+                live_verification=(
+                    LiveVerificationResult() if self._live_listing_provider is not None else None
+                ),
             )
 
         preferred_overlap = intersect_required_with_preferred(
@@ -371,6 +573,20 @@ class SearchService:
             with_durations,
             constraints=criteria.commute_constraints,
         )
+        if self._live_listing_provider is not None:
+            live_verification, live_listings_by_candidate = self._run_live_verification(
+                ranked_candidates,
+                criteria,
+                run_context=run_context,
+            )
+            final_candidates = live_verification.remaining_pool
+            outcome = classify_verified_outcome(live_verification)
+        else:
+            live_verification = None
+            live_listings_by_candidate = {}
+            final_candidates = ranked_candidates
+            outcome = classify_outcome(len(ranked_candidates))
+
         return self._finalize_search(
             run_context=run_context,
             start=start,
@@ -381,8 +597,11 @@ class SearchService:
             geocodes=geocode_diags,
             isochrones=isochrone_diags,
             filter_funnel=filter_res.funnel,
-            candidates=ranked_candidates,
+            candidates=final_candidates,
+            outcome=outcome,
             commute_minutes_estimated=estimated,
+            live_verification=live_verification,
+            live_listings_by_candidate=live_listings_by_candidate,
         )
 
     def search_with_context(

@@ -187,9 +187,13 @@ class _CountingLiveListingProvider:
         self,
         *,
         results: Sequence[LiveListingFetchResult | Exception] = (),
+        by_location: Mapping[int, Sequence[LiveListingFetchResult | Exception]] | None = None,
     ) -> None:
         self.calls: list[tuple[int, bool]] = []
         self._results = list(results)
+        self._by_location: dict[int, list[LiveListingFetchResult | Exception]] = {
+            loc_id: list(items) for loc_id, items in (by_location or {}).items()
+        }
 
     def fetch_listings(
         self,
@@ -198,6 +202,13 @@ class _CountingLiveListingProvider:
         force_refresh: bool = False,
     ) -> LiveListingFetchResult:
         self.calls.append((candidate.location_id, force_refresh))
+        if candidate.location_id in self._by_location:
+            queue = self._by_location[candidate.location_id]
+            if queue:
+                outcome = queue.pop(0) if len(queue) > 1 else queue[0]
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
         if self._results:
             outcome = self._results.pop(0) if len(self._results) > 1 else self._results[0]
             if isinstance(outcome, Exception):
@@ -485,7 +496,8 @@ def test_clicking_candidate_pin_displays_user_driven_inspection_card_and_precisi
         at.button[0].click().run(timeout=15)
         assert not at.exception
 
-        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        # Pick an unchecked candidate pin (index 3) so live listings stay IDLE while checking attributes
+        selected = at.session_state["wizard_state"].last_result.candidates[3]
         click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
         click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
         click_payload["last_object_clicked_count"] = 1
@@ -1079,7 +1091,14 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         ),
         fetched_at="2026-12-12T03:25:00+00:00",
     )
-    provider = _CountingLiveListingProvider(results=[initial_result, refreshed_result])
+    provider = _CountingLiveListingProvider(
+        by_location={
+            1: [initial_result, refreshed_result],
+            2: [initial_result],
+            3: [initial_result],
+            4: [initial_result, refreshed_result],
+        }
+    )
     work = CommuteConstraint(
         label="Work",
         destination_query="서울특별시 강남구 테헤란로 152",
@@ -1105,22 +1124,39 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
         at.button[0].click().run(timeout=15)
 
-        selected = at.session_state["wizard_state"].last_result.candidates[0]
-        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
-        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        # First 3 candidates were pre-verified during search; candidate 4 remains unchecked
+        assert provider.calls == [(1, False), (2, False), (3, False)]
+
+        # Clicking verified candidate 1 shows pre-loaded live listings immediately with 0 extra scrapes
+        verified_cand = at.session_state["wizard_state"].last_result.candidates[0]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(verified_cand)
+        click_payload["last_object_clicked"] = {"lat": verified_cand.lat, "lng": verified_cand.lon}
         click_payload["last_object_clicked_count"] = 1
         at.run(timeout=15)
-
-        # Pin selection is instant: provider not called yet, Check live listings button is shown
         assert not at.exception
-        assert provider.calls == []
+        assert provider.calls == [(1, False), (2, False), (3, False)]
+        assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.READY
+        verified_md = "\n".join(md.value for md in at.markdown)
+        assert "29,000만원" in verified_md
+        assert "8/15층" in verified_md
+        assert "60,000만원" not in verified_md
+
+        # Clicking unchecked candidate 4 pin is instant: provider not called yet, Check button shown
+        selected = at.session_state["wizard_state"].last_result.candidates[3]
+        click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
+        click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
+        click_payload["last_object_clicked_count"] = 2
+        at.run(timeout=15)
+
+        assert not at.exception
+        assert provider.calls == [(1, False), (2, False), (3, False)]
         assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.IDLE
         check_btn = next(b for b in at.button if b.label == "실시간 매물 확인")
 
         # Clicking Check live listings calls provider with force_refresh=False and renders matches
         check_btn.click().run(timeout=15)
         assert not at.exception
-        assert provider.calls == [(selected.location_id, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (selected.location_id, False)]
         live_state = at.session_state["wizard_state"].live_listings
         assert live_state.status is LiveListingsStatus.READY
         assert live_state.fetched_at
@@ -1134,10 +1170,10 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         # Closing and reopening the same pin immediately renders cached listings without re-scraping
         next(b for b in at.button if b.label == "닫기").click().run(timeout=15)
         assert not at.exception
-        click_payload["last_object_clicked_count"] = 2
+        click_payload["last_object_clicked_count"] = 3
         at.run(timeout=15)
         assert not at.exception
-        assert provider.calls == [(selected.location_id, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (selected.location_id, False)]
         assert at.session_state["wizard_state"].live_listings.status is LiveListingsStatus.READY
         assert any("29,000만원" in md.value for md in at.markdown)
 
@@ -1145,7 +1181,13 @@ def test_inspection_card_fetches_caches_and_refreshes_live_listings_per_candidat
         refresh_btn = next(b for b in at.button if b.label == "매물 새로고침")
         refresh_btn.click().run(timeout=15)
         assert not at.exception
-        assert provider.calls == [(selected.location_id, False), (selected.location_id, True)]
+        assert provider.calls == [
+            (1, False),
+            (2, False),
+            (3, False),
+            (selected.location_id, False),
+            (selected.location_id, True),
+        ]
         refreshed_state = at.session_state["wizard_state"].live_listings
         assert refreshed_state.fetched_at
         refreshed_md = "\n".join(md.value for md in at.markdown)
@@ -1160,28 +1202,30 @@ def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_match
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _CountingLiveListingProvider(
-        results=[
-            LiveListingError("Naver Land scrape timed out"),
-            LiveListingFetchResult(
-                status=LiveListingsStatus.UNAVAILABLE,
-                fetched_at="2026-12-12T03:30:00+00:00",
-            ),
-            LiveListingFetchResult(
-                status=LiveListingsStatus.READY,
-                listings=(
-                    LiveListing(
-                        article_id="art-expensive",
-                        housing_type=HousingType.APARTMENT,
-                        deal=Deal.JEONSE,
-                        amount_manwon=90_000,
-                        floor_space_m2=84.0,
-                        floor_info="18/20층",
-                        listing_url="https://new.land.naver.com/articles/art-expensive",
-                    ),
+        by_location={
+            4: [
+                LiveListingError("Naver Land scrape timed out"),
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.UNAVAILABLE,
+                    fetched_at="2026-12-12T03:30:00+00:00",
                 ),
-                fetched_at="2026-12-12T03:35:00+00:00",
-            ),
-        ]
+                LiveListingFetchResult(
+                    status=LiveListingsStatus.READY,
+                    listings=(
+                        LiveListing(
+                            article_id="art-expensive",
+                            housing_type=HousingType.APARTMENT,
+                            deal=Deal.JEONSE,
+                            amount_manwon=90_000,
+                            floor_space_m2=84.0,
+                            floor_info="18/20층",
+                            listing_url="https://new.land.naver.com/articles/art-expensive",
+                        ),
+                    ),
+                    fetched_at="2026-12-12T03:35:00+00:00",
+                ),
+            ]
+        }
     )
     work = CommuteConstraint(
         label="Work",
@@ -1208,7 +1252,8 @@ def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_match
         at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit under 4억")
         at.button[0].click().run(timeout=15)
 
-        selected = at.session_state["wizard_state"].last_result.candidates[0]
+        # Candidate 4 is unchecked -> starts IDLE for on-demand FAILED / UNAVAILABLE / 0-match checks
+        selected = at.session_state["wizard_state"].last_result.candidates[3]
         click_payload["last_object_clicked_tooltip"] = candidate_marker_tooltip(selected)
         click_payload["last_object_clicked"] = {"lat": selected.lat, "lng": selected.lon}
         click_payload["last_object_clicked_count"] = 1
@@ -1238,6 +1283,9 @@ def test_inspection_card_live_listings_handles_failed_unavailable_and_zero_match
         assert state.live_listings.listings == ()
         assert any("1" in info.value and "조건" in info.value for info in at.info)
         assert provider.calls == [
+            (1, False),
+            (2, False),
+            (3, False),
             (selected.location_id, False),
             (selected.location_id, True),
             (selected.location_id, True),
@@ -1494,3 +1542,112 @@ def test_streamlit_shell_shortest_commute_shows_straight_line_fallback_when_api_
         assert state.last_result.candidates[0].location_id == 3
         assert any("직선거리" in c.value for c in at.caption)
         assert any("예상 통근(직선거리)" in m.value for m in at.markdown)
+
+
+def test_streamlit_ranked_results_shows_preloaded_live_summaries_unverified_badge_and_verify_more(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_map_candidate_ids: list[list[int]] = []
+    real_render_map = map_ui.render_map
+
+    def _spy_render_map(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        cands = kwargs.get("candidates") or ()
+        seen_map_candidate_ids.append([c.location_id for c in cands])
+        return real_render_map(*args, **kwargs)
+
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("optihome.ui.map.render_map", _spy_render_map)
+
+    work = CommuteConstraint(
+        label="Work",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    loc1_two_listings = LiveListingFetchResult(
+        status=LiveListingsStatus.READY,
+        listings=(
+            LiveListing(
+                article_id="art-1a",
+                housing_type=HousingType.APARTMENT,
+                deal=Deal.JEONSE,
+                amount_manwon=26_000,
+                floor_space_m2=59.5,
+                floor_info="7/15층",
+                listing_url="https://fin.land.naver.com/articles/art-1a",
+            ),
+            LiveListing(
+                article_id="art-1b",
+                housing_type=HousingType.APARTMENT,
+                deal=Deal.JEONSE,
+                amount_manwon=29_000,
+                floor_space_m2=59.5,
+                floor_info="12/15층",
+                listing_url="https://fin.land.naver.com/articles/art-1b",
+            ),
+        ),
+        fetched_at="2026-12-13T08:00:00+00:00",
+    )
+    provider = _CountingLiveListingProvider(
+        by_location={
+            1: [loc1_two_listings],
+            2: [LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)],  # dropped!
+            3: [LiveListingError("Naver temporary 503")],  # unverified badge!
+            # 4 & 5 use default READY -> stops at 3 verified (1, 4, 5)!
+            6: [LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE)],  # dropped on verify-more
+            # 7 uses default READY -> verified on verify-more!
+        }
+    )
+
+    with _make_test_runtime(
+        tmp_path,
+        candidate_count=7,
+        updates=[ConstraintUpdate(commute_constraints=(work,), budget_max_deposit=40_000)],
+        live_listing_provider=provider,
+        cache_name="live_shell_verify_more.sqlite",
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("Work at 테헤란로 152 within 30m, deposit <= 4억")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
+
+        state = at.session_state["wizard_state"]
+        assert state.resolved_outcome is SearchOutcome.TARGET_REACHED
+        lv = state.last_result.live_verification
+        assert lv is not None
+        assert [c.location_id for c in lv.verified] == [1, 4, 5]
+        assert [c.location_id for c in lv.unverified] == [3]
+        assert [c.location_id for c in lv.unchecked] == [6, 7]
+
+        # Ranked list shows verified candidates with pre-loaded summaries & unverified badge (loc 2 dropped)
+        markdown_blob = "\n".join(m.value for m in at.markdown)
+        assert "테스트아파트 1" in markdown_blob
+        assert "테스트아파트 2" not in markdown_blob
+        assert "테스트아파트 3" in markdown_blob
+        assert "실시간 매물 확인됨" in markdown_blob
+        assert "**2건**" in markdown_blob
+        assert "26,000만원" in markdown_blob
+        assert "외 1건" in markdown_blob
+        assert "실시간 매물 미확인" in markdown_blob
+        # Unchecked candidates (6, 7) are NOT yet in the ranked list, but ARE rendered as map pins
+        assert "테스트아파트 7" not in markdown_blob
+        assert seen_map_candidate_ids[-1] == [1, 4, 5, 3, 6, 7]
+
+        # Clicking "Verify more" checks remaining unchecked candidates (drops 6, verifies 7)
+        verify_more_btn = next(b for b in at.button if b.key == "verify_more_live_listings")
+        verify_more_btn.click().run(timeout=15)
+        assert not at.exception
+
+        updated_lv = at.session_state["wizard_state"].last_result.live_verification
+        assert [c.location_id for c in updated_lv.verified] == [1, 4, 5, 7]
+        assert [c.location_id for c in updated_lv.unverified] == [3]
+        assert updated_lv.unchecked == ()
+        updated_md = "\n".join(m.value for m in at.markdown)
+        assert "테스트아파트 7" in updated_md
+        assert not any(b.key == "verify_more_live_listings" for b in at.button)
+        assert seen_map_candidate_ids[-1] == [1, 4, 5, 7, 3]
+

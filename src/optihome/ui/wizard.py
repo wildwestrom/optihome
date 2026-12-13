@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -15,6 +16,9 @@ from optihome.domain import (
     CommuteConstraint,
     Deal,
     HousingType,
+    LiveListing,
+    LiveListingsState,
+    LiveListingsStatus,
     Priority,
     QuestionTopic,
     RelaxationAction,
@@ -90,6 +94,7 @@ class RankedResultsAction:
 
     selected_candidate_key: CandidateKey | None = None
     selected_sort_criterion: SortCriterion | None = None
+    verify_more_clicked: bool = False
 
 
 def format_sort_criterion(
@@ -174,6 +179,42 @@ def _format_candidate_price(candidate: Candidate) -> str:
             f"월 {candidate.latest_monthly_rent_manwon:,}만원"
         )
     return f"{candidate.latest_amount_manwon:,}만원"
+
+
+def _format_live_listing_price(listing: LiveListing) -> str:
+    if listing.deal is Deal.WOLSE:
+        return f"{listing.amount_manwon:,}만원 / 월 {listing.monthly_rent_manwon:,}만원"
+    return f"{listing.amount_manwon:,}만원"
+
+
+def _format_live_verification_summary(
+    *,
+    is_verified: bool,
+    is_unverified: bool,
+    live_state: LiveListingsState | None,
+) -> str:
+    if is_verified:
+        if (
+            live_state is not None
+            and live_state.status is LiveListingsStatus.READY
+            and live_state.listings
+        ):
+            count = len(live_state.listings)
+            sample = live_state.listings[0]
+            parts = [
+                _DEAL_LABELS[sample.deal],
+                _format_live_listing_price(sample),
+            ]
+            if sample.floor_space_m2 is not None and not math.isnan(sample.floor_space_m2):
+                parts.append(f"{sample.floor_space_m2:.1f} m²")
+            if sample.floor_info.strip():
+                parts.append(sample.floor_info.strip())
+            extra = f" 외 {count - 1}건" if count > 1 else ""
+            return f"`실시간 매물 확인됨` · **{count}건** ({' · '.join(parts)}{extra})"
+        return "`실시간 매물 확인됨`"
+    if is_unverified:
+        return "`실시간 매물 미확인` (일시적 조회 오류 — 상세 보기에서 재시도 가능)"
+    return ""
 
 
 def render_wizard_card(state: WizardState) -> WizardAction:
@@ -328,6 +369,7 @@ def render_ranked_results(
     active_sort = sort_criterion if sort_criterion is not None else SortCriterion.default()
     clicked_key: CandidateKey | None = None
     changed_sort: SortCriterion | None = None
+    verify_more_clicked = False
     constraints: Sequence[CommuteConstraint] = (
         commute_constraints
         if commute_constraints is not None
@@ -365,24 +407,40 @@ def render_ranked_results(
 
         total = len(result.candidates)
         is_map_capped = max_map_markers is not None and total > max_map_markers
-        if total > max_display:
-            map_note = (
-                f"지도에는 상위 {max_map_markers:,}곳 표시"
-                if is_map_capped and max_map_markers is not None
-                else f"지도에 전체 {total:,}곳 표시"
-            )
-            st.caption(
-                f"전체 {total:,}곳 중 상위 {max_display}개 후보를 표시합니다 ({map_note})."
-            )
-        elif is_map_capped and max_map_markers is not None:
-            st.caption(
-                f"후보 {total:,}곳을 모두 표시합니다 "
-                f"(지도에는 상위 {max_map_markers:,}곳 표시)."
-            )
-        else:
-            st.caption(f"후보 {total:,}곳을 모두 표시합니다.")
+        map_note = (
+            f"지도에는 상위 {max_map_markers:,}곳 표시"
+            if is_map_capped and max_map_markers is not None
+            else f"지도에 전체 {total:,}곳 표시"
+        )
 
-        for rank, cand in enumerate(result.candidates[:max_display], start=1):
+        lv = result.live_verification
+        if lv is not None:
+            verified_keys = {candidate_key(c) for c in lv.verified}
+            unverified_keys = {candidate_key(c) for c in lv.unverified}
+            display_candidates: list[Candidate] = [*lv.verified, *lv.unverified]
+            summary_parts = [f"실시간 매물 확인 {len(lv.verified):,}곳"]
+            if lv.unverified:
+                summary_parts.append(f"미확인 {len(lv.unverified):,}곳")
+            if lv.unchecked:
+                summary_parts.append(f"미검사 {len(lv.unchecked):,}곳")
+            st.caption(f"{' · '.join(summary_parts)} ({map_note}).")
+        else:
+            verified_keys = set()
+            unverified_keys = set()
+            display_candidates = result.candidates[:max_display]
+            if total > max_display:
+                st.caption(
+                    f"전체 {total:,}곳 중 상위 {max_display}개 후보를 표시합니다 ({map_note})."
+                )
+            elif is_map_capped and max_map_markers is not None:
+                st.caption(
+                    f"후보 {total:,}곳을 모두 표시합니다 "
+                    f"(지도에는 상위 {max_map_markers:,}곳 표시)."
+                )
+            else:
+                st.caption(f"후보 {total:,}곳을 모두 표시합니다.")
+
+        for rank, cand in enumerate(display_candidates, start=1):
             name = cand.building_name or cand.address or f"위치 #{cand.location_id}"
             area = f"{cand.latest_floor_space:.1f} m²" if cand.latest_floor_space else "정보 없음"
             preferred_suffix = (
@@ -397,6 +455,12 @@ def render_ranked_results(
             )
             commute_md = f"  \n{commute_line}" if commute_line else ""
             cand_key = candidate_key(cand)
+            live_line = _format_live_verification_summary(
+                is_verified=cand_key in verified_keys,
+                is_unverified=cand_key in unverified_keys,
+                live_state=result.live_listings_by_candidate.get(cand_key),
+            )
+            live_md = f"  \n{live_line}" if live_line else ""
             is_selected = cand_key == selected_candidate_key
             btn_key = (
                 f"inspect_ranked_{cand.location_id}_"
@@ -409,7 +473,8 @@ def render_ranked_results(
                     f"**{rank}. {name}**  \n"
                     f"{cand.address} · {_HOUSING_LABELS[cand.housing_type]} · "
                     f"{_DEAL_LABELS[cand.deal]}  \n"
-                    f"{_format_candidate_price(cand)} · {area}{preferred_suffix}{commute_md}"
+                    f"{_format_candidate_price(cand)} · {area}"
+                    f"{preferred_suffix}{commute_md}{live_md}"
                 )
             with action_col:
                 if st.button(
@@ -420,7 +485,15 @@ def render_ranked_results(
                 ):
                     clicked_key = cand_key
 
+        if lv is not None and lv.unchecked:
+            verify_more_clicked = st.button(
+                f"추가 후보 실시간 매물 확인 (미검사 {len(lv.unchecked):,}곳)",
+                key="verify_more_live_listings",
+                use_container_width=True,
+            )
+
     return RankedResultsAction(
         selected_candidate_key=clicked_key,
         selected_sort_criterion=changed_sort,
+        verify_more_clicked=verify_more_clicked,
     )
