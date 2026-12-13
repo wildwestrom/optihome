@@ -25,7 +25,6 @@ from optihome.adapters.naver_land.parser import (
 from optihome.domain import (
     Candidate,
     ErrorDiagnostics,
-    HousingType,
     LiveListing,
     LiveListingDiagnostics,
     LiveListingFetchResult,
@@ -107,9 +106,6 @@ class NaverLandListingProvider:
         """Fetch active listings for ``candidate`` alongside structured scrape diagnostics."""
         started = self._clock()
         resolved_complex_id: str | None = None
-
-        if candidate.housing_type is HousingType.DETACHED:
-            return self._unavailable_lookup(started, force_refresh=force_refresh)
 
         try:
             markers = self._discover_nearby_markers(candidate)

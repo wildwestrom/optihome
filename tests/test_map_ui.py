@@ -428,3 +428,28 @@ def test_build_map_focuses_default_viewport_on_selected_candidate_and_respects_c
     )
     assert tuple(overview.location) == pytest.approx((37.55, 126.95))
     assert overview.options["zoom"] == 12
+
+
+def test_candidate_marker_tooltip_covers_supported_housing_types_without_detached() -> None:
+    expected = {
+        HousingType.APARTMENT: "아파트",
+        HousingType.VILLA: "연립·다세대",
+        HousingType.OFFICETEL: "오피스텔",
+    }
+    assert set(expected.keys()) == set(HousingType)
+    for ht, label in expected.items():
+        cand = Candidate(
+            location_id=1,
+            housing_type=ht,
+            deal=Deal.JEONSE,
+            precision=Precision.JIBUN,
+            transaction_count=1,
+            lat=37.5,
+            lon=127.0,
+            address="서울특별시 강남구 역삼동 1",
+            building_name="테스트건물",
+        )
+        tooltip = candidate_marker_tooltip(cand)
+        assert label in tooltip
+        assert "단독" not in tooltip
+        assert "다가구" not in tooltip

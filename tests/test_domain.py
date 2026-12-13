@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+from typing import Any, cast
+
+import pytest
 
 from optihome.domain import (
     MAX_CANDIDATES,
@@ -54,6 +57,46 @@ def _tx(
         building_name="테스트아파트",
         contract_date=contract_date,
     )
+
+
+def test_housing_type_matches_lean_spec_without_detached() -> None:
+    assert tuple(HousingType) == (
+        HousingType.APARTMENT,
+        HousingType.VILLA,
+        HousingType.OFFICETEL,
+    )
+    assert not hasattr(HousingType, "DETACHED")
+    with pytest.raises(ValueError):
+        HousingType("detached")
+
+
+def test_candidate_from_transactions_excludes_detached_records() -> None:
+    detached_tx = _tx(
+        location_id=99,
+        housing_type=cast(Any, "detached"),
+        deal=Deal.SALE,
+        amount_manwon=20_000,
+    )
+    apt_tx = _tx(
+        location_id=1,
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.JEONSE,
+        amount_manwon=30_000,
+    )
+
+    result = Candidate.from_transactions_with_diagnostics(
+        None,
+        None,
+        Budget(),
+        None,
+        [detached_tx, apt_tx],
+    )
+    assert len(result.candidates) == 1
+    assert result.candidates[0].location_id == 1
+    assert result.candidates[0].housing_type is HousingType.APARTMENT
+    assert result.funnel.geocoded_count == 1
+    assert result.funnel.surviving_transaction_count == 1
+    assert result.funnel.candidate_count == 1
 
 
 def test_budget_matches_sale_jeonse_wolse_and_none_caps() -> None:

@@ -47,7 +47,6 @@ _INTERSECTION_COLORS: tuple[str, str] = ("#10b981", "#047857")  # emerald
 _HOUSING_LABELS: dict[HousingType, str] = {
     HousingType.APARTMENT: "아파트",
     HousingType.VILLA: "연립·다세대",
-    HousingType.DETACHED: "단독·다가구",
     HousingType.OFFICETEL: "오피스텔",
 }
 _DEAL_LABELS: dict[Deal, str] = {

@@ -421,3 +421,81 @@ def test_gemini_llm_captures_raw_text_before_schema_validation_error() -> None:
     assert isinstance(relax_info.value.__cause__, GeminiError)
     assert relax_info.value.__cause__.raw_text == bad_relax_raw
     assert isinstance(relax_info.value.__cause__.__cause__, ValidationError)
+
+
+def test_llm_schema_and_prompts_exclude_detached_and_guide_user_politely() -> None:
+    fake_parse = _FakeGeminiClient(text='{"housing_types": ["detached"]}')
+    parse_llm = GeminiLLMClient(client_factory=lambda: fake_parse)
+    with pytest.raises(LLMError):
+        parse_llm.parse_constraints(
+            "강남역 30분 이내 단독주택 찾아요",
+            current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            current_topic=QuestionTopic.HOUSING_TYPE,
+        )
+
+    parse_config = fake_parse.models.calls[0]["config"]
+    json_schema = parse_config.response_schema.model_json_schema()
+    housing_enum = json_schema["$defs"]["HousingType"]["enum"]
+    assert housing_enum == ["apartment", "villa", "officetel"]
+    parse_instruction = str(parse_config.system_instruction)
+    assert "apartment" in parse_instruction
+    assert "villa" in parse_instruction
+    assert "officetel" in parse_instruction
+    assert "단독" in parse_instruction
+
+    fake_prompt = _FakeGeminiClient(
+        text="단독·다가구 주택은 지원하지 않아요. 아파트, 연립·다세대, 오피스텔 중 어떤 형태를 선호하시나요?"
+    )
+    prompt_llm = GeminiLLMClient(client_factory=lambda: fake_prompt)
+    prompt_llm.generate_prompt(
+        topic=QuestionTopic.HOUSING_TYPE,
+        outcome=SearchOutcome.TOO_MANY,
+        criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+        candidate_count=20,
+        last_user_text="단독주택으로 알아보고 있어요",
+    )
+    prompt_instruction = str(fake_prompt.models.calls[0]["config"].system_instruction)
+    assert "단독" in prompt_instruction
+    assert "지원" in prompt_instruction
+    assert "아파트" in prompt_instruction
+    assert "오피스텔" in prompt_instruction
+
+
+def test_classifier_prompts_omit_detached_housing_type() -> None:
+    fake_client = _FakeTypeSafeClient(
+        choices_map={
+            "next_topic": "housing_type",
+            "relaxation_action": "broaden_housing_types",
+            "relaxation_mode": "propose",
+        }
+    )
+    classifier = JevClassifier(client_factory=lambda: fake_client)
+    criteria = SearchCriteria(
+        commute_constraints=(),
+        budget=Budget(),
+        housing_types=(HousingType.APARTMENT,),
+    )
+
+    classifier.choose_next_topic(
+        available_topics=[QuestionTopic.HOUSING_TYPE, QuestionTopic.BUDGET],
+        criteria=criteria,
+        candidate_count=50,
+    )
+    topic_desc = fake_client.calls[0]["questions"]["next_topic"].criteria["housing_type"]
+    assert "단독" not in topic_desc
+    assert "다가구" not in topic_desc
+    assert "아파트" in topic_desc
+    assert "오피스텔" in topic_desc
+
+    classifier.choose_relaxation(
+        available_actions=[RelaxationAction.BROADEN_HOUSING_TYPES],
+        criteria=criteria,
+        candidate_count=1,
+    )
+    relax_desc = fake_client.calls[1]["questions"]["relaxation_action"].criteria[
+        "broaden_housing_types"
+    ]
+    assert "단독" not in relax_desc
+    assert "다가구" not in relax_desc
+    assert "아파트" in relax_desc
+    assert "오피스텔" in relax_desc

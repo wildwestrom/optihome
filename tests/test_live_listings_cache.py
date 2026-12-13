@@ -348,9 +348,9 @@ def test_errors_are_not_cached_and_preserve_existing_cache_on_failed_refresh(
 def test_empty_ready_and_unavailable_results_are_cached_cleanly(tmp_path: Path) -> None:
     cache = SqliteApiCache(tmp_path / "api_cache.sqlite")
     empty_bldg = _make_candidate(location_id=301, building_name="공실 아파트")
-    detached_bldg = _make_candidate(
+    unmatched_bldg = _make_candidate(
         location_id=302,
-        housing_type=HousingType.DETACHED,
+        housing_type=HousingType.VILLA,
         building_name=None,
     )
 
@@ -374,12 +374,12 @@ def test_empty_ready_and_unavailable_results_are_cached_cleanly(tmp_path: Path) 
     assert empty_second.result.cache_hit is True
     assert empty_second.result.fetched_at == empty_first.result.fetched_at
 
-    unavail_first = provider.fetch_listings_with_diagnostics(detached_bldg)
+    unavail_first = provider.fetch_listings_with_diagnostics(unmatched_bldg)
     assert unavail_first.result.status is LiveListingsStatus.UNAVAILABLE
     assert unavail_first.result.listings == ()
     assert unavail_first.result.cache_hit is False
 
-    unavail_second = provider.fetch_listings_with_diagnostics(detached_bldg)
+    unavail_second = provider.fetch_listings_with_diagnostics(unmatched_bldg)
     assert unavail_second.result.status is LiveListingsStatus.UNAVAILABLE
     assert unavail_second.result.cache_hit is True
     assert len(inner.calls) == 2

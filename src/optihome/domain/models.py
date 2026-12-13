@@ -20,12 +20,18 @@ MAX_CANDIDATES: int = 10
 
 
 class HousingType(StrEnum):
-    """The category of residential building in the housing dataset."""
+    """The category of residential building in the housing dataset.
+
+    Detached and multi-family single-building houses are excluded because Naver Land's
+    complex-based live listing lookup does not support them.
+    """
 
     APARTMENT = "apartment"
     VILLA = "villa"
-    DETACHED = "detached"
     OFFICETEL = "officetel"
+
+
+_SUPPORTED_HOUSING_TYPES: frozenset[HousingType] = frozenset(HousingType)
 
 
 class Deal(StrEnum):
@@ -235,6 +241,8 @@ class Candidate:
 
         groups: dict[tuple[int, HousingType, Deal], list[Transaction]] = {}
         for tx in transactions:
+            if tx.housing_type not in _SUPPORTED_HOUSING_TYPES:
+                continue
             geocoded_count += 1
             housing_ok = allowed_housing is None or tx.housing_type in allowed_housing
             deal_ok = allowed_deals is None or tx.deal in allowed_deals

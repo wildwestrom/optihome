@@ -77,6 +77,15 @@ def _build_sample_db(path: Path) -> Path:
                 "lon": 129.16,
                 "precision": "jibun",
             },
+            {
+                "id": 8,
+                "sigungu": "서울특별시 강남구 역삼동",
+                "jibun": "108",
+                "road": "테헤란로 8",
+                "lat": 37.505,
+                "lon": 127.035,
+                "precision": "road_dong",
+            },
         ]
     )
     transactions = pd.DataFrame(
@@ -119,7 +128,7 @@ def _build_sample_db(path: Path) -> Path:
             },
             {
                 "location_id": 3,
-                "housing_type": "detached",
+                "housing_type": "villa",
                 "deal": "sale",
                 "amount_manwon": 90_000,
                 "monthly_rent_manwon": 0,
@@ -177,6 +186,18 @@ def _build_sample_db(path: Path) -> Path:
                 "build_year": 2019,
                 "contract_date": "2026-10-15",
             },
+            {
+                "location_id": 8,
+                "housing_type": "detached",
+                "deal": "sale",
+                "amount_manwon": 85_000,
+                "monthly_rent_manwon": 0,
+                "area_m2": 120.0,
+                "floor": None,
+                "building_name": "역삼단독주택",
+                "build_year": 2000,
+                "contract_date": "2026-10-16",
+            },
         ]
     )
     write_db(str(path), locations, transactions)
@@ -203,8 +224,15 @@ def test_housing_db_repository_queries_polygon_and_preserves_all_precisions(tmp_
 
     txs = repo.query_transactions_in_area(GANGNAM_BOX)
 
-    # 6 transactions inside Gangnam box (loc 1 has 2 txs, locs 2..5 have 1 each; loc 6 is none, loc 7 is Busan)
+    # 6 supported transactions inside Gangnam box
+    # (loc 1 has 2 txs, locs 2..5 have 1 each; loc 6 is none, loc 7 is Busan, loc 8 is detached)
     assert len(txs) == 6
+    assert all(tx.building_name != "역삼단독주택" for tx in txs)
+    assert {tx.housing_type for tx in txs} <= {
+        HousingType.APARTMENT,
+        HousingType.VILLA,
+        HousingType.OFFICETEL,
+    }
     precisions = {tx.precision for tx in txs}
     assert precisions == {
         Precision.JIBUN,
@@ -237,3 +265,14 @@ def test_housing_db_repository_respects_none_vs_empty_filters(tmp_path: Path) ->
     )
     assert len(apts) == 2
     assert all(tx.housing_type is HousingType.APARTMENT and tx.deal is Deal.JEONSE for tx in apts)
+
+
+def test_housing_db_repository_excludes_detached_records_with_diagnostics(tmp_path: Path) -> None:
+    db_path = _build_sample_db(tmp_path / "sample.sqlite")
+    repo = HousingDBRepository(db_path=db_path)
+
+    query_res = repo.query_transactions_with_diagnostics(GANGNAM_BOX)
+    assert len(query_res.transactions) == 6
+    assert query_res.raw_record_count == 6
+    assert query_res.excluded_precision_none == 0
+    assert all(tx.building_name != "역삼단독주택" for tx in query_res.transactions)

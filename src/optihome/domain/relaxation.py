@@ -140,13 +140,13 @@ def applicable_relaxation_actions(
     if (
         RelaxationAction.BROADEN_HOUSING_TYPES not in locked_actions
         and criteria.housing_types is not None
-        and len(criteria.housing_types) < len(HousingType)
+        and len(set(criteria.housing_types)) < len(HousingType)
     ):
         actions.append(RelaxationAction.BROADEN_HOUSING_TYPES)
     if (
         RelaxationAction.BROADEN_DEALS not in locked_actions
         and criteria.deals is not None
-        and len(criteria.deals) < len(Deal)
+        and len(set(criteria.deals)) < len(Deal)
     ):
         actions.append(RelaxationAction.BROADEN_DEALS)
     if (
@@ -218,7 +218,7 @@ def apply_relaxation_action(
         case RelaxationAction.BROADEN_HOUSING_TYPES:
             return (
                 replace(criteria, housing_types=None),
-                "전체 건물 유형 포함으로 주택 유형 확대",
+                "아파트·연립·다세대·오피스텔 전체 포함으로 주택 유형 확대",
             )
 
         case RelaxationAction.BROADEN_DEALS:

@@ -167,3 +167,40 @@ def test_revert_relaxation_actions_restores_only_requested_dimensions() -> None:
         ),
     )
     assert fully_reverted == original
+
+
+def test_broaden_housing_types_only_considers_apartment_villa_and_officetel() -> None:
+    base = _sample_criteria()
+
+    all_supported = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(),
+        housing_types=(
+            HousingType.APARTMENT,
+            HousingType.VILLA,
+            HousingType.OFFICETEL,
+        ),
+    )
+    assert RelaxationAction.BROADEN_HOUSING_TYPES not in applicable_relaxation_actions(all_supported)
+
+    two_supported = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(),
+        housing_types=(HousingType.APARTMENT, HousingType.VILLA),
+    )
+    assert RelaxationAction.BROADEN_HOUSING_TYPES in applicable_relaxation_actions(two_supported)
+
+    duplicated_single = SearchCriteria(
+        commute_constraints=base.commute_constraints,
+        budget=Budget(),
+        housing_types=(HousingType.APARTMENT, HousingType.APARTMENT, HousingType.APARTMENT),
+    )
+    assert RelaxationAction.BROADEN_HOUSING_TYPES in applicable_relaxation_actions(duplicated_single)
+
+    relaxed, desc = apply_relaxation_action(two_supported, RelaxationAction.BROADEN_HOUSING_TYPES)
+    assert relaxed.housing_types is None
+    assert "아파트" in desc
+    assert "연립·다세대" in desc
+    assert "오피스텔" in desc
+    assert "단독" not in desc
+    assert "다가구" not in desc

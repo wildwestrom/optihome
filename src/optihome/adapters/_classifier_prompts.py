@@ -33,7 +33,7 @@ TOPIC_DESCRIPTIONS: dict[QuestionTopic, str] = {
     QuestionTopic.BUDGET: "최대 예산 상한 (매매가, 보증금 또는 월세).",
     QuestionTopic.DEAL: "선호하는 거래 유형 (매매, 전세 또는 월세).",
     QuestionTopic.HOUSING_TYPE: (
-        "선호하는 주거 형태 (아파트, 연립·다세대, 단독·다가구 또는 오피스텔)."
+        "선호하는 주거 형태 (아파트, 연립·다세대 또는 오피스텔)."
     ),
     QuestionTopic.FLOOR_SPACE: "최소 전용면적 (제곱미터(m²) 또는 평).",
     QuestionTopic.EXTRA_COMMUTE: (
@@ -49,7 +49,7 @@ RELAXATION_ACTION_DESCRIPTIONS: dict[RelaxationAction, str] = {
         "현재 거래 유형의 최대 예산 상한을 높입니다."
     ),
     RelaxationAction.BROADEN_HOUSING_TYPES: (
-        "현재 주거 형태 필터 외의 다른 주거 형태를 추가로 포함합니다."
+        "현재 주거 형태 필터 외의 다른 주거 형태(아파트, 연립·다세대, 오피스텔)를 추가로 포함합니다."
     ),
     RelaxationAction.BROADEN_DEALS: (
         "현재 거래 유형 필터 외의 다른 거래 유형(매매, 전세, 월세)을 추가로 포함합니다."

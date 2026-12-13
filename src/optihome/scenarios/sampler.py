@@ -245,7 +245,7 @@ def _sample_housing_types(
         return included, excluded
 
     if archetype is ScenarioArchetype.BROAD:
-        count = rng.choice((2, 3, 4))
+        count = rng.choice((2, 3))
     else:
         count = rng.choices((1, 2, 3), weights=(0.55, 0.35, 0.10), k=1)[0]
     picked = tuple(sorted(rng.sample(_ALL_HOUSING_SORTED, k=count), key=lambda h: h.value))

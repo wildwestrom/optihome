@@ -177,6 +177,26 @@ def test_inspection_formats_wolse_price_and_distinguishes_required_and_preferred
     assert fits["Parents"].satisfied is False
 
 
+def test_inspection_housing_type_labels_cover_supported_types_without_detached() -> None:
+    criteria = SearchCriteria(commute_constraints=(), budget=Budget())
+    expected = {
+        HousingType.APARTMENT: "아파트",
+        HousingType.VILLA: "연립·다세대",
+        HousingType.OFFICETEL: "오피스텔",
+    }
+    assert set(expected.keys()) == set(HousingType)
+    for ht, label in expected.items():
+        inspection = build_candidate_inspection(
+            _sample_candidate(housing_type=ht),
+            criteria=criteria,
+            answered_topics=frozenset({QuestionTopic.HOUSING_TYPE}),
+        )
+        by_key = {attr.key: attr for attr in inspection.attributes}
+        assert by_key["housing_type"].value == label
+        assert "단독" not in by_key["housing_type"].value
+        assert "다가구" not in by_key["housing_type"].value
+
+
 def test_precision_caveat_flags_approximate_precisions_and_stays_silent_for_exact() -> None:
     assert precision_caveat(Precision.JIBUN) is None
     assert precision_caveat(Precision.ROAD_ADDR) is None

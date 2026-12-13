@@ -484,24 +484,29 @@ class _FakeFinTransport:
         self.closed = True
 
 
-def test_provider_implements_diagnostic_protocol_and_returns_unavailable_for_detached() -> None:
+def test_provider_implements_diagnostic_protocol_and_returns_unavailable_when_unmatched() -> None:
     from optihome.adapters.naver_land import NaverLandListingProvider
     from optihome.domain import LiveListingsStatus
     from optihome.ports import DiagnosticLiveListingProvider
 
-    transport = _FakeFinTransport([])
-    provider = NaverLandListingProvider(transport=transport)
+    empty_bounded = {
+        "isSuccess": True,
+        "detailCode": "success",
+        "result": {"totalCount": 0, "hasNextPage": False, "lastInfo": [], "seed": "", "list": []},
+    }
+    transport = _FakeFinTransport([(200, empty_bounded)])
+    provider = NaverLandListingProvider(transport=transport, page_delay_s=0.0)
 
     assert isinstance(provider, DiagnosticLiveListingProvider)
-    detached = _make_candidate(housing_type=HousingType.DETACHED, building_name=None)
-    assert provider.get_cached_listings(detached) is None
+    unmatched = _make_candidate(housing_type=HousingType.VILLA, building_name=None)
+    assert provider.get_cached_listings(unmatched) is None
 
-    lookup = provider.fetch_listings_with_diagnostics(detached)
+    lookup = provider.fetch_listings_with_diagnostics(unmatched)
     assert lookup.result.status is LiveListingsStatus.UNAVAILABLE
     assert lookup.result.listings == ()
     assert lookup.diagnostics.outcome is LiveListingsStatus.UNAVAILABLE
     assert lookup.diagnostics.cache_hit is False
-    assert transport.calls == []
+    assert len(transport.calls) == 1
 
 
 def test_provider_fetches_apartment_complex_with_cursor_pagination() -> None:

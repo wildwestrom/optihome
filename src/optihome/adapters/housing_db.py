@@ -13,6 +13,9 @@ from housing import Precision as DataPrecision
 from optihome.domain import Deal, HousingType, Precision, Transaction
 from optihome.ports import HousingQueryResult
 
+_SUPPORTED_HOUSING_TYPE_VALUES: tuple[str, ...] = tuple(ht.value for ht in HousingType)
+_SUPPORTED_HOUSING_TYPE_SET: frozenset[str] = frozenset(_SUPPORTED_HOUSING_TYPE_VALUES)
+
 
 def _stable_location_id(sigungu: str, jibun: str, road: str) -> int:
     """Compute a deterministic positive integer ID from the natural location key."""
@@ -24,6 +27,8 @@ def _stable_location_id(sigungu: str, jibun: str, road: str) -> int:
 
 
 def _to_domain_transaction(info: HousingInfo) -> Transaction | None:
+    if info.housing_type.value not in _SUPPORTED_HOUSING_TYPE_SET:
+        return None
     if info.location.precision == DataPrecision.NONE:
         return None
     loc = info.location
@@ -58,13 +63,25 @@ class HousingDBRepository:
         housing_types: Sequence[HousingType] | None = None,
         deals: Sequence[Deal] | None = None,
     ) -> HousingQueryResult:
-        """Return geocoded transactions inside a polygon with raw and ``data_layer`` ``none`` counts."""
-        ht_arg = None if housing_types is None else [ht.value for ht in housing_types]
+        """Return geocoded transactions inside a polygon with raw and ``data_layer`` ``none`` counts.
+
+        Unsupported housing types (such as legacy ``detached`` MOLIT rows) are excluded at the
+        query boundary before entering the domain model.
+        """
+        ht_arg = (
+            list(_SUPPORTED_HOUSING_TYPE_VALUES)
+            if housing_types is None
+            else [ht.value for ht in housing_types]
+        )
         deal_arg = None if deals is None else [d.value for d in deals]
         rows = self._db.get_prices(area_geojson, housing_types=ht_arg, deals=deal_arg)
         out: list[Transaction] = []
+        raw_record_count = 0
         excluded_precision_none = 0
         for row in rows:
+            if row.housing_type.value not in _SUPPORTED_HOUSING_TYPE_SET:
+                continue
+            raw_record_count += 1
             tx = _to_domain_transaction(row)
             if tx is None:
                 excluded_precision_none += 1
@@ -72,7 +89,7 @@ class HousingDBRepository:
                 out.append(tx)
         return HousingQueryResult(
             transactions=out,
-            raw_record_count=len(rows),
+            raw_record_count=raw_record_count,
             excluded_precision_none=excluded_precision_none,
         )
 

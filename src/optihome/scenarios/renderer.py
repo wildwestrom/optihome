@@ -19,14 +19,12 @@ from optihome.scenarios.models import PromptStyle, Workplace, WorkplaceSource
 _HOUSING_TERMS: dict[HousingType, tuple[str, ...]] = {
     HousingType.APARTMENT: ("아파트", "아파트 위주", "아팟"),
     HousingType.VILLA: ("빌라", "연립/다세대", "다세대 빌라"),
-    HousingType.DETACHED: ("단독주택", "단독/다가구", "다가구주택"),
     HousingType.OFFICETEL: ("오피스텔", "오피"),
 }
 
 _HOUSING_CANONICAL: dict[HousingType, str] = {
     HousingType.APARTMENT: "아파트",
     HousingType.VILLA: "빌라",
-    HousingType.DETACHED: "단독/다가구",
     HousingType.OFFICETEL: "오피스텔",
 }
 

@@ -314,6 +314,8 @@ def test_prompt_invariants_no_unicode_sqm_and_quirk_alignment() -> None:
     for s in scenarios:
         assert s.prompt.strip()
         assert "㎡" not in s.prompt
+        assert "단독" not in s.prompt
+        assert "다가구" not in s.prompt
         seen_quirks.update(s.metadata.quirks)
 
         unit = s.scoring_hints.floor_space_unit
