@@ -15,6 +15,7 @@ from shapely.geometry import Point, shape
 from streamlit.testing.v1 import AppTest
 
 from optihome.adapters import SqliteApiCache, SqliteSessionStore
+from optihome.app.live_scan import LiveScanStatus
 from optihome.app.runtime import OptiHomeRuntime
 from optihome.app.session import (
     SCHEMA_VERSION,
@@ -925,6 +926,13 @@ def test_streamlit_refresh_restores_conversation_criteria_results_and_inspection
         at.text_area[0].input("강남 테헤란로 30분 전세 아파트 5억 59m²")
         at.button[0].click().run(timeout=15)
         assert not at.exception
+        deadline = time.monotonic() + 3.0
+        while (
+            at.session_state["wizard_state"].live_scan_status is LiveScanStatus.RUNNING
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+            at.run(timeout=15)
 
         target = at.session_state["wizard_state"].last_result.candidates[1]
         btn_key = (
@@ -939,8 +947,8 @@ def test_streamlit_refresh_restores_conversation_criteria_results_and_inspection
         saved_state = at.session_state["wizard_state"]
         assert saved_state.live_listings.status is LiveListingsStatus.READY
         assert assessor1.calls == [target.location_id]
-        # Top 3 candidates were pre-verified during the initial search without extra clicks
-        assert listings1.calls == [(1, False), (2, False), (3, False)]
+        # All 5 candidates (<= target 10) were live-verified during the initial search without extra clicks
+        assert listings1.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
 
     # Simulate a full browser refresh with a brand-new AppTest and brand-new runtime instance
     assessor2 = _CountingAssessor()

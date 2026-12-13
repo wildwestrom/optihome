@@ -46,7 +46,9 @@ from optihome.domain.live_verification import (
     LiveCheckFn,
     LiveCheckStatus,
     LiveVerificationResult,
+    apply_on_demand_live_check,
     classify_verified_outcome,
+    select_display_candidates,
     verify_live_listings,
 )
 from optihome.domain.models import (
@@ -171,6 +173,7 @@ __all__ = [
     "TurnDiagnostics",
     "active_commute_constraints",
     "applicable_relaxation_actions",
+    "apply_on_demand_live_check",
     "apply_relaxation_action",
     "build_candidate_inspection",
     "candidate_key",
@@ -185,6 +188,7 @@ __all__ = [
     "precision_caveat",
     "resolve_outcome",
     "revert_relaxation_actions",
+    "select_display_candidates",
     "serialize_domain",
     "sort_candidates",
     "summarize_geojson",

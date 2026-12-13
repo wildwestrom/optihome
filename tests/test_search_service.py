@@ -548,16 +548,23 @@ def test_search_service_verifies_live_listings_drops_empty_keeps_unverified_and_
 ):
     dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
     iso = _rect(127.00, 37.49, 127.06, 37.53)
-    # 15 candidates in ranked order 1..15 (equal preferred & tx_count=1 -> preserve input order)
-    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 16)]
+    # 16 candidates in ranked order 1..16 (equal preferred & tx_count=1 -> preserve input order)
+    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 17)]
     responses: dict[int, LiveListingFetchResult | Exception] = {
         1: LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE),  # dropped
         2: _live_result("a-2", amount_manwon=29_000),  # verified #1
         3: _live_result("a-3-over", amount_manwon=90_000),  # filtered out -> noListings -> dropped
         4: LiveListingError("Naver timeout"),  # unverified (lookupFailed)
         5: _live_result("a-5", amount_manwon=27_000),  # verified #2
-        6: _live_result("a-6", amount_manwon=25_000),  # verified #3 -> stops!
-        7: _live_result("a-7", amount_manwon=20_000),  # must NOT be scanned
+        6: _live_result("a-6", amount_manwon=25_000),  # verified #3
+        7: _live_result("a-7", amount_manwon=25_000),  # verified #4
+        8: _live_result("a-8", amount_manwon=25_000),  # verified #5
+        9: _live_result("a-9", amount_manwon=25_000),  # verified #6
+        10: _live_result("a-10", amount_manwon=25_000),  # verified #7
+        11: _live_result("a-11", amount_manwon=25_000),  # verified #8
+        12: _live_result("a-12", amount_manwon=25_000),  # verified #9
+        13: _live_result("a-13", amount_manwon=25_000),  # verified #10 -> stops!
+        14: _live_result("a-14", amount_manwon=20_000),  # must NOT be scanned
     }
     provider = _StubLiveListingProvider(responses)
     service = SearchService(
@@ -582,14 +589,40 @@ def test_search_service_verifies_live_listings_drops_empty_keeps_unverified_and_
         )
     )
 
-    assert provider.calls == [1, 2, 3, 4, 5, 6]
+    assert provider.calls == list(range(1, 14))
     assert res.live_verification is not None
-    assert [c.location_id for c in res.live_verification.verified] == [2, 5, 6]
+    assert [c.location_id for c in res.live_verification.verified] == [
+        2,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+    ]
     assert [c.location_id for c in res.live_verification.unverified] == [4]
-    assert [c.location_id for c in res.live_verification.unchecked] == list(range(7, 16))
-    assert res.live_verification.scanned_count == 6
-    # Remaining pool = 3 verified + 1 unverified + 9 unchecked = 13 > 10 -> TOO_MANY
-    assert [c.location_id for c in res.candidates] == [2, 5, 6, 4, *range(7, 16)]
+    assert [c.location_id for c in res.live_verification.unchecked] == [14, 15, 16]
+    assert res.live_verification.scanned_count == 13
+    # Remaining pool = 10 verified + 1 unverified + 3 unchecked = 14 > 10 -> TOO_MANY
+    assert [c.location_id for c in res.candidates] == [
+        2,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        4,
+        14,
+        15,
+        16,
+    ]
     assert res.outcome is SearchOutcome.TOO_MANY
 
     # Pre-loaded live listings stored for verified candidates and FAILED state for unverified
@@ -604,15 +637,15 @@ def test_search_service_verifies_live_listings_drops_empty_keeps_unverified_and_
 def test_search_service_live_verification_shortfall_returns_too_few_at_scan_cap() -> None:
     dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
     iso = _rect(127.00, 37.49, 127.06, 37.53)
-    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 16)]
+    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 56)]
     responses: dict[int, LiveListingFetchResult | Exception] = {
         1: _live_result("a-1"),
         2: LiveListingError("HTTP 429"),
         3: LiveListingError("HTTP 429"),
         4: LiveListingError("HTTP 429"),
         5: _live_result("a-5"),
-        # 6..10 default to UNAVAILABLE (noListings)
-        11: _live_result("a-11"),  # beyond scan cap 10
+        # 6..50 default to UNAVAILABLE (noListings)
+        51: _live_result("a-51"),  # beyond scan cap 50
     }
     provider = _StubLiveListingProvider(responses)
     service = SearchService(
@@ -640,7 +673,7 @@ def test_search_service_live_verification_shortfall_returns_too_few_at_scan_cap(
     assert res.live_verification is not None
     assert [c.location_id for c in res.live_verification.verified] == [1, 5]
     assert [c.location_id for c in res.live_verification.unverified] == [2, 3, 4]
-    assert [c.location_id for c in res.live_verification.unchecked] == [11, 12, 13, 14, 15]
+    assert [c.location_id for c in res.live_verification.unchecked] == [51, 52, 53, 54, 55]
     # Even though 2 + 3 + 5 = 10 candidates remain, verified < 3 -> TOO_FEW
     assert len(res.candidates) == 10
     assert res.outcome is SearchOutcome.TOO_FEW
@@ -700,8 +733,8 @@ def test_search_service_reuses_sqlite_cache_on_relaxation_and_resort_without_ban
     relaxed = service.search(relaxed_criteria)
     assert inner.calls == [1, 2, 3, 4]  # zero extra network lookups!
     assert relaxed.live_verification is not None
-    assert [c.location_id for c in relaxed.live_verification.verified] == [1, 2, 3]
-    assert [c.location_id for c in relaxed.live_verification.unchecked] == [4]
+    assert [c.location_id for c in relaxed.live_verification.verified] == [1, 2, 3, 4]
+    assert relaxed.live_verification.unchecked == ()
 
     # Re-sorting by lowest_price reuses cached responses with zero extra scrapes
     resorted = service.re_sort_result(
@@ -714,26 +747,27 @@ def test_search_service_reuses_sqlite_cache_on_relaxation_and_resort_without_ban
     )
     assert inner.calls == [1, 2, 3, 4]
     assert resorted.live_verification is not None
-    assert [c.location_id for c in resorted.live_verification.verified] == [4, 3, 2]
-    assert [c.location_id for c in resorted.live_verification.unchecked] == [1]
+    assert [c.location_id for c in resorted.live_verification.verified] == [4, 3, 2, 1]
+    assert resorted.live_verification.unchecked == ()
 
 
 def test_search_service_verify_more_candidates_scans_next_batch_of_unchecked() -> None:
     dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03)
     iso = _rect(127.00, 37.49, 127.06, 37.53)
-    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 9)]
-    provider = _StubLiveListingProvider(
+    txs = [_sample_tx(i, lon=127.02, lat=37.50, amount=30_000) for i in range(1, 16)]
+    responses: dict[int, LiveListingFetchResult | Exception] = {
+        i: _live_result(f"a-{i}") for i in range(1, 11)
+    }
+    responses.update(
         {
-            1: _live_result("a-1"),
-            2: _live_result("a-2"),
-            3: _live_result("a-3"),
-            4: LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE),  # dropped in batch 2
-            5: _live_result("a-5"),
-            6: LiveListingError("transient timeout"),  # unverified in batch 2
-            7: _live_result("a-7"),
-            8: _live_result("a-8"),
+            11: LiveListingFetchResult(status=LiveListingsStatus.UNAVAILABLE),  # dropped in batch 2
+            12: _live_result("a-12"),
+            13: LiveListingError("transient timeout"),  # unverified in batch 2
+            14: _live_result("a-14"),
+            15: _live_result("a-15"),
         }
     )
+    provider = _StubLiveListingProvider(responses)
     service = SearchService(
         geocoder=_StubGeocoder({"Work": dest}),
         isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
@@ -753,18 +787,17 @@ def test_search_service_verify_more_candidates_scans_next_batch_of_unchecked() -
     )
 
     initial = service.search(criteria)
-    assert provider.calls == [1, 2, 3]
+    assert provider.calls == list(range(1, 11))
     assert initial.live_verification is not None
-    assert [c.location_id for c in initial.live_verification.verified] == [1, 2, 3]
-    assert [c.location_id for c in initial.live_verification.unchecked] == [4, 5, 6, 7, 8]
+    assert [c.location_id for c in initial.live_verification.verified] == list(range(1, 11))
+    assert [c.location_id for c in initial.live_verification.unchecked] == [11, 12, 13, 14, 15]
 
     more = service.verify_more_candidates(initial, criteria)
-    assert provider.calls == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert provider.calls == list(range(1, 16))
     assert more.live_verification is not None
-    assert [c.location_id for c in more.live_verification.verified] == [1, 2, 3, 5, 7, 8]
-    assert [c.location_id for c in more.live_verification.unverified] == [6]
+    assert [c.location_id for c in more.live_verification.verified] == [*range(1, 11), 12, 14, 15]
+    assert [c.location_id for c in more.live_verification.unverified] == [13]
     assert more.live_verification.unchecked == ()
-    assert more.live_verification.scanned_count == 8
-    assert [c.location_id for c in more.candidates] == [1, 2, 3, 5, 7, 8, 6]
-    assert more.outcome is SearchOutcome.TARGET_REACHED
+    assert more.live_verification.scanned_count == 15
+    assert more.outcome is SearchOutcome.TOO_MANY
 

@@ -14,6 +14,7 @@ from optihome.adapters import (
     NaverLandListingProvider,
     SqliteApiCache,
 )
+from optihome.app.live_scan import LiveScanStatus
 from optihome.app.run_logger import InMemoryRunLogSink
 from optihome.app.runtime import OptiHomeRuntime
 from optihome.domain import (
@@ -402,6 +403,17 @@ def test_runtime_rejects_cached_live_listing_provider_with_foreign_cache(
         )
 
 
+def _drain_live_scan(runtime: OptiHomeRuntime, state: Any, *, max_polls: int = 150) -> Any:
+    for _ in range(max_polls):
+        if state.live_scan_status is not LiveScanStatus.RUNNING:
+            return state
+        state = runtime.poll_live_scan(state)
+        if state.live_scan_status is LiveScanStatus.RUNNING:
+            threading.Event().wait(0.01)
+    assert state.live_scan_status is not LiveScanStatus.RUNNING
+    return state
+
+
 def test_runtime_live_listings_fetch_filter_cache_peek_and_single_candidate_refresh(
     tmp_path: Path,
 ) -> None:
@@ -478,20 +490,20 @@ def test_runtime_live_listings_fetch_filter_cache_peek_and_single_candidate_refr
         state = runtime.handle_reply(
             runtime.initial_state(), "Work within 30m, jeonse <= 5억, >= 60m2"
         )
+        state = _drain_live_scan(runtime, state)
         assert state.last_result is not None
         assert state.last_result.live_verification is not None
-        # Search pre-verified 1, 2, dropped 3 (UNAVAILABLE), verified 4 (stops at 3!), left 5 unchecked
-        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
+        # Background live scan checked all 5 (<= target 10): verified 1, 2, 4; dropped 3 & 5 (UNAVAILABLE)
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
         assert [c.location_id for c in state.last_result.live_verification.verified] == [1, 2, 4]
-        assert [c.location_id for c in state.last_result.live_verification.unchecked] == [5]
+        assert state.last_result.live_verification.unchecked == ()
 
         k1 = candidate_key(state.last_result.candidates[0])
         k2 = candidate_key(state.last_result.candidates[1])
-        k5 = candidate_key(state.last_result.candidates[3])
 
         # Selecting verified candidate 1 immediately exposes pre-loaded live listings (0 extra scrapes)
         state = runtime.select_candidate(state, k1)
-        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
         assert state.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in state.live_listings.listings] == ["a1"]
         assert state.live_listings.total_cached_count == 4
@@ -501,30 +513,13 @@ def test_runtime_live_listings_fetch_filter_cache_peek_and_single_candidate_refr
         cleared = runtime.select_candidate(state, None)
         assert cleared.live_listings == LiveListingsState()
         reselected = runtime.select_candidate(cleared, k1)
-        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
         assert reselected.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in reselected.live_listings.listings] == ["a1"]
         assert reselected.live_listings.total_cached_count == 4
 
-        # Selecting unchecked candidate 5 leaves live_listings IDLE until explicitly fetched
-        s5_cold = runtime.select_candidate(reselected, k5)
-        assert s5_cold.live_listings == LiveListingsState()
-        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
-
-        s5 = runtime.fetch_live_listings(s5_cold)
-        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
-        assert s5.live_listings.status is LiveListingsStatus.UNAVAILABLE
-        assert s5.live_listings.total_cached_count == 0
-        assert s5.live_listings.listings == ()
-
-        # Re-selecting candidate 5 auto-populates cached UNAVAILABLE without scraping
-        s5_re = runtime.select_candidate(runtime.select_candidate(s5, None), k5)
-        assert provider.calls == [(1, False), (2, False), (3, False), (4, False), (5, False)]
-        assert s5_re.live_listings.status is LiveListingsStatus.UNAVAILABLE
-
         # Single-candidate force_refresh=True busts ONLY candidate 1
-        s1_again = runtime.select_candidate(s5_re, k1)
-        s1_refreshed = runtime.fetch_live_listings(s1_again, force_refresh=True)
+        s1_refreshed = runtime.fetch_live_listings(reselected, force_refresh=True)
         assert provider.calls == [
             (1, False),
             (2, False),
@@ -604,8 +599,9 @@ def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scrap
         live_listing_provider=provider,
     ) as runtime:
         s1 = runtime.handle_reply(runtime.initial_state(), "Work within 30m, <= 5억, >= 60m2")
+        s1 = _drain_live_scan(runtime, s1)
         assert s1.last_result is not None
-        assert provider.calls == [(1, False), (2, False), (3, False)]
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
         k1 = candidate_key(s1.last_result.candidates[0])
         s1 = runtime.select_candidate(s1, k1)
         assert [item.article_id for item in s1.live_listings.listings] == ["a_mid"]
@@ -613,7 +609,8 @@ def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scrap
 
         # Turn 2 changes criteria: candidate 1 remains selected and cached listings re-filter with 0 scrapes
         s2 = runtime.handle_reply(s1, "Raise budget to 8억 and >= 40m2")
-        assert provider.calls == [(1, False), (2, False), (3, False)]
+        s2 = _drain_live_scan(runtime, s2)
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
         assert s2.selected_candidate_key == k1
         assert s2.live_listings.status is LiveListingsStatus.READY
         assert [item.article_id for item in s2.live_listings.listings] == [
@@ -626,7 +623,8 @@ def test_runtime_refilters_cached_live_listings_on_criteria_change_without_scrap
 
         # Turn 3 excludes candidate 1 from search results -> clears selection and live_listings
         s3 = runtime.handle_reply(s2, "Actually max 3억")
-        assert provider.calls == [(1, False), (2, False), (3, False)]
+        s3 = _drain_live_scan(runtime, s3)
+        assert provider.calls == [(1, False), (2, False), (3, False), (4, False)]
         assert s3.selected_candidate_key is None
         assert s3.live_listings == LiveListingsState()
 
@@ -740,6 +738,7 @@ def test_runtime_refilters_cached_live_listings_when_relaxation_updates_criteria
         state = runtime.handle_reply(runtime.initial_state(), "Work within 10m, <= 4.8억")
         assert state.relaxation_status is RelaxationStatus.RUNNING
         assert started.wait(timeout=3.0)
+        state = _drain_live_scan(runtime, state)
         assert state.last_result is not None
         assert provider.calls == [(1, False)]
         k1 = candidate_key(state.last_result.candidates[0])
@@ -831,8 +830,9 @@ def test_runtime_live_listings_errors_and_run_logger_jsonl_trace_events(
             runtime.fetch_live_listings(s0)
 
         s1 = runtime.handle_reply(s0, "Work within 30m, <= 5억")
+        # Cancel background live scan so candidates 4..6 remain cold for explicit on-demand trace tests
+        runtime._wizard_controller.cancel_live_scan(s1)
         assert s1.last_result is not None
-        # Candidates 1..3 verified during search; 4..6 remain unchecked for on-demand inspection tests
         k4 = candidate_key(s1.last_result.candidates[3])
         k5 = candidate_key(s1.last_result.candidates[4])
         k6 = candidate_key(s1.last_result.candidates[5])
@@ -1003,12 +1003,14 @@ def test_runtime_live_shortfall_triggers_relaxation_reuses_cache_and_verify_more
     ) as runtime:
         s0 = runtime.initial_state(run_id="run-shortfall-relax")
         s1 = runtime.handle_reply(s0, "Work within 30m, jeonse <= 4.5억")
+        # Background live scan discovers only 1 verified candidate -> transitions to TOO_FEW and starts relaxation
+        s1 = _drain_live_scan(runtime, s1)
         assert s1.resolved_outcome is SearchOutcome.TOO_FEW
         assert s1.relaxation_status is RelaxationStatus.RUNNING
         assert s1.last_result is not None
         assert s1.last_result.live_verification is not None
         assert [c.location_id for c in s1.last_result.live_verification.verified] == [1]
-        assert len(provider.calls) == 6  # scanned all 6 trying to reach 3 verified
+        assert len(provider.calls) == 6  # scanned all 6 trying to reach target
 
         settled = s1
         for _ in range(100):
@@ -1024,17 +1026,7 @@ def test_runtime_live_shortfall_triggers_relaxation_reuses_cache_and_verify_more
         assert settled.last_result is not None
         assert settled.last_result.outcome is SearchOutcome.TARGET_REACHED
         assert settled.last_result.live_verification is not None
-        assert [c.location_id for c in settled.last_result.live_verification.verified] == [1, 2, 3]
-        assert [c.location_id for c in settled.last_result.live_verification.unchecked] == [4, 5, 6]
-
-        # Accept relaxed criteria and verify more unchecked candidates
-        accepted = runtime.handle_reply(settled, "수락")
-        assert accepted.resolved_outcome is SearchOutcome.TARGET_REACHED
-        more = runtime.verify_more_candidates(accepted)
-        assert len(provider.calls) == 6  # still 0 extra scrapes (all served from SQLite cache)
-        assert more.last_result is not None
-        assert more.last_result.live_verification is not None
-        assert [c.location_id for c in more.last_result.live_verification.verified] == [
+        assert [c.location_id for c in settled.last_result.live_verification.verified] == [
             1,
             2,
             3,
@@ -1042,10 +1034,11 @@ def test_runtime_live_shortfall_triggers_relaxation_reuses_cache_and_verify_more
             5,
             6,
         ]
-        assert more.last_result.live_verification.unchecked == ()
+        assert settled.last_result.live_verification.unchecked == ()
 
-    assert any(
-        r["event"] == "live_verification_more" for r in sink.records(run_id="run-shortfall-relax")
-    )
+        # Accept relaxed criteria -> TARGET_REACHED with all 6 verified and 0 extra scrapes
+        accepted = runtime.handle_reply(settled, "수락")
+        assert accepted.resolved_outcome is SearchOutcome.TARGET_REACHED
+        assert len(provider.calls) == 6
 
 

@@ -9,6 +9,7 @@ from typing import Any
 
 import streamlit as st
 
+from optihome.app.live_scan import LiveScanStatus
 from optihome.app.runtime import OptiHomeRuntime
 from optihome.app.wizard import WizardState
 from optihome.domain import (
@@ -169,6 +170,13 @@ def _select_candidate_and_rerun(
         selected_key,
         source=source,
     )
+    should_fetch, force_refresh = runtime.needs_on_demand_live_fetch(next_state)
+    if should_fetch:
+        with st.spinner("실시간 매물을 확인하고 있어요..."):
+            next_state = runtime.fetch_live_listings(
+                next_state,
+                force_refresh=force_refresh,
+            )
     _commit_wizard_state(runtime, session_id, next_state)
     st.rerun()
 
@@ -283,6 +291,30 @@ def _background_relaxation_poller() -> None:
         st.rerun()
 
 
+def _poll_live_scan_into_state(
+    runtime: OptiHomeRuntime,
+    session_id: str,
+    state: WizardState,
+) -> WizardState:
+    if state.live_scan_status is not LiveScanStatus.RUNNING:
+        return state
+    polled = runtime.poll_live_scan(state)
+    if polled is not state:
+        _commit_wizard_state(runtime, session_id, polled)
+    return polled
+
+
+@st.fragment(run_every=0.5)
+def _background_live_scan_poller() -> None:
+    runtime = _get_active_runtime()
+    session_id, state = _get_active_session(runtime)
+    if state.live_scan_status is not LiveScanStatus.RUNNING:
+        return
+    polled = _poll_live_scan_into_state(runtime, session_id, state)
+    if polled is not state:
+        st.rerun()
+
+
 def run() -> None:
     """Render the OptiHome Streamlit workspace with adaptive guided wizard and persistent map."""
     st.set_page_config(page_title="OptiHome", layout="wide")
@@ -290,6 +322,8 @@ def run() -> None:
 
     runtime = _get_active_runtime()
     session_id, state = _get_active_session(runtime)
+    if state.live_scan_status is LiveScanStatus.RUNNING:
+        state = _poll_live_scan_into_state(runtime, session_id, state)
     if state.relaxation_status is RelaxationStatus.RUNNING:
         state = _poll_relaxation_into_state(runtime, session_id, state)
 
@@ -307,6 +341,8 @@ def run() -> None:
                 _commit_wizard_state(runtime, session_id, next_state)
             st.rerun()
 
+        if state.live_scan_status is LiveScanStatus.RUNNING:
+            _background_live_scan_poller()
         if state.relaxation_status is RelaxationStatus.RUNNING:
             _background_relaxation_poller()
 
@@ -323,16 +359,13 @@ def run() -> None:
                 _commit_wizard_state(runtime, session_id, next_state)
             st.rerun()
 
-        if (
-            state.resolved_outcome is SearchOutcome.TARGET_REACHED
-            and state.last_result is not None
-            and state.last_result.candidates
-        ):
+        if state.last_result is not None and state.last_result.candidates:
             results_action = render_ranked_results(
                 state.last_result,
                 sort_criterion=state.criteria.sort_criterion,
                 commute_constraints=state.criteria.commute_constraints,
                 selected_candidate_key=state.selected_candidate_key,
+                live_scan_in_progress=state.live_scan_status is LiveScanStatus.RUNNING,
             )
             if results_action.selected_sort_criterion is not None:
                 with st.spinner("정렬 기준을 적용하고 있어요..."):
@@ -340,11 +373,6 @@ def run() -> None:
                         state,
                         results_action.selected_sort_criterion,
                     )
-                    _commit_wizard_state(runtime, session_id, next_state)
-                st.rerun()
-            elif results_action.verify_more_clicked:
-                with st.spinner("추가 후보의 실시간 매물을 확인하고 있어요..."):
-                    next_state = runtime.verify_more_candidates(state)
                     _commit_wizard_state(runtime, session_id, next_state)
                 st.rerun()
             elif results_action.selected_candidate_key is not None:

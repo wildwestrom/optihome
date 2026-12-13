@@ -12,9 +12,10 @@ from optihome.app._diagnostics import (
     call_llm_parse_relaxation_reply,
     run_search_with_context,
 )
+from optihome.app.live_scan import BackgroundLiveScanRunner, LiveScanStatus
 from optihome.app.relaxation import BackgroundRelaxationRunner, SearchRunner
 from optihome.app.run_logger import RunLogger
-from optihome.app.search import DestinationNotFoundError
+from optihome.app.search import DestinationNotFoundError, SearchService
 from optihome.domain import (
     NARROWING_TOPICS,
     AssessmentDiagnostics,
@@ -25,6 +26,7 @@ from optihome.domain import (
     ClassifierCallDiagnostics,
     ConstraintUpdate,
     ErrorDiagnostics,
+    LiveCheckStatus,
     LiveListingDiagnostics,
     LiveListingsState,
     LLMCallDiagnostics,
@@ -83,6 +85,9 @@ class WizardState:
     relaxation_job_id: int | None = None
     pending_relaxation: RelaxationAttempt | None = None
     relaxation_error: str | None = None
+    live_scan_status: LiveScanStatus = LiveScanStatus.IDLE
+    live_scan_job_id: int | None = None
+    live_scan_revision: int = -1
     selected_candidate_key: CandidateKey | None = None
     neighborhood_assessment: NeighborhoodAssessmentState = field(
         default_factory=NeighborhoodAssessmentState
@@ -180,12 +185,14 @@ class WizardController:
         llm: LLMClient,
         classifier: Classifier,
         relaxation_runner: BackgroundRelaxationRunner | None = None,
+        live_scan_runner: BackgroundLiveScanRunner | None = None,
         run_logger: RunLogger | None = None,
     ) -> None:
         self._search_service = search_service
         self._llm = llm
         self._classifier = classifier
         self._run_logger = run_logger
+        self._live_scan_runner = live_scan_runner
         self._relaxation_runner = relaxation_runner or BackgroundRelaxationRunner(
             search_service=search_service,
             classifier=classifier,
@@ -211,6 +218,51 @@ class WizardController:
     def cancel_relaxation(self, state: WizardState) -> None:
         """Cancel any in-flight background relaxation associated with ``state``."""
         self._relaxation_runner.cancel(state.relaxation_job_id)
+
+    def cancel_live_scan(self, state: WizardState) -> None:
+        """Cancel any in-flight background live-listing scan associated with ``state``."""
+        if self._live_scan_runner is not None:
+            self._live_scan_runner.cancel(state.live_scan_job_id)
+
+    def _run_search(
+        self,
+        criteria: SearchCriteria,
+        *,
+        run_context: RunContext,
+    ) -> SearchResult:
+        if self._live_scan_runner is not None and isinstance(self._search_service, SearchService):
+            return self._search_service.search_with_context(
+                criteria,
+                run_live_verification=False,
+                run_context=run_context,
+            )
+        return run_search_with_context(
+            self._search_service,
+            criteria,
+            run_context=run_context,
+        )
+
+    def _start_background_live_scan(
+        self,
+        *,
+        result: SearchResult | None,
+        criteria: SearchCriteria,
+        run_context: RunContext,
+    ) -> tuple[LiveScanStatus, int | None, int]:
+        if self._live_scan_runner is None:
+            return LiveScanStatus.IDLE, None, -1
+        if result is None or result.live_verification is None or not result.candidates:
+            return LiveScanStatus.COMPLETED, None, 0
+        if result.live_verification.scanned_count > 0:
+            return LiveScanStatus.COMPLETED, None, 0
+        job_id = self._live_scan_runner.start(
+            result.candidates,
+            criteria,
+            run_context=run_context,
+        )
+        if job_id is None:
+            return LiveScanStatus.COMPLETED, None, 0
+        return LiveScanStatus.RUNNING, job_id, -1
 
     @staticmethod
     def selected_candidate(state: WizardState) -> Candidate | None:
@@ -291,7 +343,20 @@ class WizardController:
         self,
         result: SearchResult,
         criteria: SearchCriteria,
+        *,
+        run_live_verification: bool | None = None,
     ) -> SearchResult:
+        if isinstance(self._search_service, SearchService):
+            run_sync = (
+                self._live_scan_runner is None
+                if run_live_verification is None
+                else run_live_verification
+            )
+            return self._search_service.re_sort_result(
+                result,
+                criteria,
+                run_live_verification=run_sync,
+            )
         re_sort_fn = getattr(self._search_service, "re_sort_result", None)
         if callable(re_sort_fn):
             re_sorted: SearchResult = re_sort_fn(result, criteria)
@@ -311,6 +376,8 @@ class WizardController:
         """Update the active ``SortCriterion`` and immediately re-order existing results."""
         if criterion == state.criteria.sort_criterion:
             return state
+        self.cancel_live_scan(state)
+        run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
         next_criteria = replace(state.criteria, sort_criterion=criterion)
         next_result = (
             self._re_sort_result(state.last_result, next_criteria)
@@ -324,7 +391,11 @@ class WizardController:
                 next_pending,
                 original_criteria=replace(next_pending.original_criteria, sort_criterion=criterion),
                 relaxed_criteria=next_pending_relaxed,
-                result=self._re_sort_result(next_pending.result, next_pending_relaxed),
+                result=self._re_sort_result(
+                    next_pending.result,
+                    next_pending_relaxed,
+                    run_live_verification=True,
+                ),
             )
         next_resolved = state.resolved_outcome
         if next_result is not None and next_result.live_verification is not None:
@@ -333,6 +404,11 @@ class WizardController:
                 next_result.outcome,
                 has_unanswered_topics=bool(unanswered),
             )
+        scan_status, scan_job_id, scan_revision = self._start_background_live_scan(
+            result=next_result,
+            criteria=next_criteria,
+            run_context=run_context,
+        )
         reconciled = _reconcile_inspection_state(
             state,
             next_criteria=next_criteria,
@@ -344,6 +420,9 @@ class WizardController:
             last_result=next_result,
             resolved_outcome=next_resolved,
             pending_relaxation=next_pending,
+            live_scan_status=scan_status,
+            live_scan_job_id=scan_job_id,
+            live_scan_revision=scan_revision,
             selected_candidate_key=reconciled.selected_candidate_key,
             neighborhood_assessment=reconciled.neighborhood_assessment,
             assessment_diagnostics=reconciled.assessment_diagnostics,
@@ -364,6 +443,7 @@ class WizardController:
             return self.set_sort_criterion(state, new_criteria.sort_criterion)
 
         self._relaxation_runner.cancel(state.relaxation_job_id)
+        self.cancel_live_scan(state)
         run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
 
         answered = set(state.answered_topics) | _topics_from_criteria(new_criteria)
@@ -384,8 +464,7 @@ class WizardController:
             )
 
         try:
-            result = run_search_with_context(
-                self._search_service,
+            result = self._run_search(
                 new_criteria,
                 run_context=run_context,
             )
@@ -450,6 +529,11 @@ class WizardController:
             relax_status = RelaxationStatus.IDLE
             relax_job_id = None
 
+        scan_status, scan_job_id, scan_revision = self._start_background_live_scan(
+            result=result,
+            criteria=new_criteria,
+            run_context=run_context,
+        )
         reconciled = _reconcile_inspection_state(
             state,
             next_criteria=new_criteria,
@@ -471,6 +555,9 @@ class WizardController:
             relaxation_job_id=relax_job_id,
             pending_relaxation=None,
             relaxation_error=None,
+            live_scan_status=scan_status,
+            live_scan_job_id=scan_job_id,
+            live_scan_revision=scan_revision,
             selected_candidate_key=reconciled.selected_candidate_key,
             neighborhood_assessment=reconciled.neighborhood_assessment,
             live_listings=reconciled.live_listings,
@@ -481,6 +568,115 @@ class WizardController:
             ),
             assessment_diagnostics=reconciled.assessment_diagnostics,
             live_listings_diagnostics=reconciled.live_listings_diagnostics,
+        )
+
+    def poll_live_scan(self, state: WizardState) -> WizardState:
+        """Poll an in-flight background live-listing scan and fold progressive updates into state."""
+        if (
+            self._live_scan_runner is None
+            or state.live_scan_status is not LiveScanStatus.RUNNING
+            or state.live_scan_job_id is None
+            or state.last_result is None
+        ):
+            return state
+
+        snap = self._live_scan_runner.poll(
+            state.live_scan_job_id,
+            since_revision=state.live_scan_revision,
+        )
+        if snap is None:
+            return state
+
+        next_result = SearchService.apply_live_scan_snapshot(state.last_result, snap)
+        unanswered = [topic for topic in NARROWING_TOPICS if topic not in state.answered_topics]
+        next_resolved = resolve_outcome(
+            next_result.outcome,
+            has_unanswered_topics=bool(unanswered),
+        )
+        next_scan_status = (
+            LiveScanStatus.COMPLETED if snap.is_complete else LiveScanStatus.RUNNING
+        )
+        next_scan_job_id = None if snap.is_complete else state.live_scan_job_id
+
+        next_relax_status = state.relaxation_status
+        next_relax_job_id = state.relaxation_job_id
+        next_topic = state.current_topic
+        if (
+            snap.is_complete
+            and next_resolved is SearchOutcome.TOO_FEW
+            and state.relaxation_status is RelaxationStatus.IDLE
+            and state.pending_relaxation is None
+        ):
+            next_topic = None
+            run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
+            next_relax_status, next_relax_job_id = self._start_background_relaxation(
+                criteria=state.criteria,
+                result=next_result,
+                locked_actions=state.locked_relaxations,
+                last_user_text=state.last_user_text,
+                run_context=run_context,
+            )
+
+        reconciled = _reconcile_inspection_state(
+            state,
+            next_criteria=state.criteria,
+            next_result=next_result,
+        )
+        return replace(
+            state,
+            current_topic=next_topic,
+            last_result=next_result,
+            resolved_outcome=next_resolved,
+            relaxation_status=next_relax_status,
+            relaxation_job_id=next_relax_job_id,
+            live_scan_status=next_scan_status,
+            live_scan_job_id=next_scan_job_id,
+            live_scan_revision=snap.revision,
+            selected_candidate_key=reconciled.selected_candidate_key,
+            neighborhood_assessment=reconciled.neighborhood_assessment,
+            assessment_diagnostics=reconciled.assessment_diagnostics,
+            live_listings=reconciled.live_listings,
+            live_listings_diagnostics=reconciled.live_listings_diagnostics,
+        )
+
+    def apply_on_demand_live_check(
+        self,
+        state: WizardState,
+        candidate: Candidate,
+        status: LiveCheckStatus,
+        listing_state: LiveListingsState | None = None,
+    ) -> WizardState:
+        """Fold an on-demand live-listing lookup for ``candidate`` into ``state.last_result``."""
+        if state.last_result is None:
+            return state
+        if (
+            self._live_scan_runner is not None
+            and state.live_scan_status is LiveScanStatus.RUNNING
+            and state.live_scan_job_id is not None
+        ):
+            self._live_scan_runner.record_on_demand_check(
+                state.live_scan_job_id,
+                candidate,
+                status,
+                listing_state,
+            )
+        scan_complete = state.live_scan_status is not LiveScanStatus.RUNNING
+        next_result = SearchService.apply_on_demand_live_check(
+            state.last_result,
+            candidate,
+            status,
+            listing_state,
+            scan_complete=scan_complete,
+        )
+        unanswered = [topic for topic in NARROWING_TOPICS if topic not in state.answered_topics]
+        next_resolved = resolve_outcome(
+            next_result.outcome,
+            has_unanswered_topics=bool(unanswered),
+        )
+        return replace(
+            state,
+            last_result=next_result,
+            resolved_outcome=next_resolved,
         )
 
     def verify_more_candidates(self, state: WizardState) -> WizardState:
@@ -579,15 +775,26 @@ class WizardController:
 
         attempt = job_result.attempt
         if attempt.additional_candidates > 0:
+            self.cancel_live_scan(state)
             next_criteria = (
                 attempt.relaxed_criteria
                 if attempt.mode is RelaxationMode.AUTO_APPLY
                 else attempt.original_criteria
             )
             next_result: SearchResult | None = attempt.result
+            next_scan_status = (
+                LiveScanStatus.COMPLETED
+                if self._live_scan_runner is not None
+                else state.live_scan_status
+            )
+            next_scan_job_id: int | None = None
+            next_scan_revision = 0 if self._live_scan_runner is not None else state.live_scan_revision
         else:
             next_criteria = state.criteria
             next_result = state.last_result
+            next_scan_status = state.live_scan_status
+            next_scan_job_id = state.live_scan_job_id
+            next_scan_revision = state.live_scan_revision
         reconciled = _reconcile_inspection_state(
             state,
             next_criteria=next_criteria,
@@ -651,6 +858,9 @@ class WizardController:
             pending_relaxation=attempt,
             relaxation_error=None,
             relaxation_error_diagnostics=None,
+            live_scan_status=next_scan_status,
+            live_scan_job_id=next_scan_job_id,
+            live_scan_revision=next_scan_revision,
             relaxation_diagnostics=RelaxationDiagnostics(
                 run_id=poll_ctx.run_id,
                 step_number=poll_ctx.step_number,
@@ -691,6 +901,7 @@ class WizardController:
             return self._handle_relaxation_reply(state, cleaned)
 
         self._relaxation_runner.cancel(state.relaxation_job_id)
+        self.cancel_live_scan(state)
         run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
 
         parse_res = call_llm_parse_constraints(
@@ -722,6 +933,11 @@ class WizardController:
                     re_sorted.outcome,
                     has_unanswered_topics=bool(unanswered),
                 )
+            scan_status, scan_job_id, scan_revision = self._start_background_live_scan(
+                result=re_sorted,
+                criteria=new_criteria,
+                run_context=run_context,
+            )
             prompt_res = call_llm_generate_prompt(
                 self._llm,
                 topic=state.current_topic,
@@ -749,6 +965,9 @@ class WizardController:
                 last_user_text=cleaned,
                 error_message=None,
                 locked_relaxations=state.locked_relaxations,
+                live_scan_status=scan_status,
+                live_scan_job_id=scan_job_id,
+                live_scan_revision=scan_revision,
                 selected_candidate_key=reconciled.selected_candidate_key,
                 neighborhood_assessment=reconciled.neighborhood_assessment,
                 live_listings=reconciled.live_listings,
@@ -800,8 +1019,7 @@ class WizardController:
             )
 
         try:
-            result = run_search_with_context(
-                self._search_service,
+            result = self._run_search(
                 new_criteria,
                 run_context=run_context,
             )
@@ -865,6 +1083,7 @@ class WizardController:
 
     def _handle_relaxation_reply(self, state: WizardState, cleaned: str) -> WizardState:
         self._relaxation_runner.cancel(state.relaxation_job_id)
+        self.cancel_live_scan(state)
         run_context = RunContext(run_id=state.run_id, step_number=state.step_number)
 
         feedback_res = call_llm_parse_relaxation_reply(
@@ -932,8 +1151,7 @@ class WizardController:
             result = attempt.result
         else:
             try:
-                result = run_search_with_context(
-                    self._search_service,
+                result = self._run_search(
                     new_criteria,
                     run_context=run_context,
                 )
@@ -1025,6 +1243,11 @@ class WizardController:
             run_context=run_context,
         )
 
+        scan_status, scan_job_id, scan_revision = self._start_background_live_scan(
+            result=result,
+            criteria=new_criteria,
+            run_context=run_context,
+        )
         reconciled = _reconcile_inspection_state(
             state,
             next_criteria=new_criteria,
@@ -1046,6 +1269,9 @@ class WizardController:
             relaxation_job_id=relax_job_id,
             pending_relaxation=None,
             relaxation_error=None,
+            live_scan_status=scan_status,
+            live_scan_job_id=scan_job_id,
+            live_scan_revision=scan_revision,
             selected_candidate_key=reconciled.selected_candidate_key,
             neighborhood_assessment=reconciled.neighborhood_assessment,
             live_listings=reconciled.live_listings,

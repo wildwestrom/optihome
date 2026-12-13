@@ -20,9 +20,11 @@ from optihome.domain import (
     LiveVerificationResult,
     Precision,
     SearchOutcome,
+    apply_on_demand_live_check,
     canonical_json,
     classify_outcome,
     classify_verified_outcome,
+    select_display_candidates,
     serialize_domain,
     verify_live_listings,
 )
@@ -50,7 +52,7 @@ def _cand(location_id: int) -> Candidate:
 
 
 def test_live_verification_constants_and_status_values() -> None:
-    assert LIVE_SCAN_CAP == 10
+    assert LIVE_SCAN_CAP == 50
     assert MIN_CANDIDATES == 3
     assert MAX_CANDIDATES == 10
     assert LiveCheckStatus.LIVE.value == "live"
@@ -58,8 +60,8 @@ def test_live_verification_constants_and_status_values() -> None:
     assert LiveCheckStatus.LOOKUP_FAILED.value == "lookup_failed"
 
 
-def test_verify_live_listings_stops_at_min_candidates_and_preserves_order() -> None:
-    candidates = [_cand(i) for i in range(1, 16)]
+def test_verify_live_listings_stops_at_target_verified_and_preserves_order() -> None:
+    candidates = [_cand(i) for i in range(1, 20)]
     status_by_id = {
         1: LiveCheckStatus.NO_LISTINGS,
         2: LiveCheckStatus.LIVE,
@@ -67,7 +69,14 @@ def test_verify_live_listings_stops_at_min_candidates_and_preserves_order() -> N
         4: LiveCheckStatus.LIVE,
         5: LiveCheckStatus.NO_LISTINGS,
         6: LiveCheckStatus.LIVE,
-        7: LiveCheckStatus.LIVE,  # must NOT be scanned because 3 live already found
+        7: LiveCheckStatus.LIVE,
+        8: LiveCheckStatus.LIVE,
+        9: LiveCheckStatus.LIVE,
+        10: LiveCheckStatus.LIVE,
+        11: LiveCheckStatus.LIVE,
+        12: LiveCheckStatus.LIVE,
+        13: LiveCheckStatus.LIVE,
+        14: LiveCheckStatus.LIVE,  # must NOT be scanned because 10 live already found
     }
     checked_ids: list[int] = []
 
@@ -77,34 +86,44 @@ def test_verify_live_listings_stops_at_min_candidates_and_preserves_order() -> N
 
     result = verify_live_listings(check, candidates)
 
-    assert checked_ids == [1, 2, 3, 4, 5, 6]
-    assert [c.location_id for c in result.verified] == [2, 4, 6]
+    assert checked_ids == list(range(1, 14))
+    assert [c.location_id for c in result.verified] == [2, 4, 6, 7, 8, 9, 10, 11, 12, 13]
     assert [c.location_id for c in result.unverified] == [3]
-    assert [c.location_id for c in result.unchecked] == list(range(7, 16))
-    assert result.scanned_count == 6
+    assert [c.location_id for c in result.unchecked] == list(range(14, 20))
+    assert result.scanned_count == 13
     assert result.scanned_count <= LIVE_SCAN_CAP
-    assert len(result.verified) == MIN_CANDIDATES
+    assert len(result.verified) == MAX_CANDIDATES
     assert result.scanned_count + len(result.unchecked) == len(candidates)
-    assert [c.location_id for c in result.remaining_pool] == [2, 4, 6, 3, *range(7, 16)]
-    # Remaining pool = 3 + 1 + 9 = 13 > MAX_CANDIDATES (10) -> TOO_MANY
+    assert [c.location_id for c in result.remaining_pool] == [
+        2,
+        4,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        3,
+        *range(14, 20),
+    ]
+    # Remaining pool = 10 + 1 + 6 = 17 > MAX_CANDIDATES (10) -> TOO_MANY
     assert classify_verified_outcome(result) is SearchOutcome.TOO_MANY
 
 
 def test_verify_live_listings_never_exceeds_scan_cap_and_counts_lookup_failed_toward_cap() -> None:
-    candidates = [_cand(i) for i in range(1, 21)]
-    # First 10: 2 LIVE, 5 LOOKUP_FAILED, 3 NO_LISTINGS -> hits cap 10 with only 2 verified
-    status_by_id = {
+    candidates = [_cand(i) for i in range(1, 61)]
+    # Only 2 LIVE in the first 50; rest LOOKUP_FAILED or NO_LISTINGS -> hits cap 50
+    status_by_id: dict[int, LiveCheckStatus] = {
         1: LiveCheckStatus.LIVE,
-        2: LiveCheckStatus.LOOKUP_FAILED,
-        3: LiveCheckStatus.NO_LISTINGS,
-        4: LiveCheckStatus.LOOKUP_FAILED,
-        5: LiveCheckStatus.LOOKUP_FAILED,
         6: LiveCheckStatus.LIVE,
-        7: LiveCheckStatus.NO_LISTINGS,
-        8: LiveCheckStatus.LOOKUP_FAILED,
-        9: LiveCheckStatus.NO_LISTINGS,
-        10: LiveCheckStatus.LOOKUP_FAILED,
     }
+    for i in range(1, 51):
+        if i not in status_by_id:
+            status_by_id[i] = (
+                LiveCheckStatus.LOOKUP_FAILED if i % 2 == 0 else LiveCheckStatus.NO_LISTINGS
+            )
     checked_ids: list[int] = []
 
     def check(cand: Candidate) -> LiveCheckStatus:
@@ -113,24 +132,23 @@ def test_verify_live_listings_never_exceeds_scan_cap_and_counts_lookup_failed_to
 
     result = verify_live_listings(check, candidates)
 
-    assert checked_ids == list(range(1, 11))
+    assert checked_ids == list(range(1, 51))
     assert result.scanned_count == LIVE_SCAN_CAP
     assert [c.location_id for c in result.verified] == [1, 6]
-    assert [c.location_id for c in result.unverified] == [2, 4, 5, 8, 10]
-    assert [c.location_id for c in result.unchecked] == list(range(11, 21))
-    # Even though remaining pool is 2 + 5 + 10 = 17, verified < 3 -> TOO_FEW
-    assert classify_verified_outcome(result) is SearchOutcome.TOO_FEW
+    assert [c.location_id for c in result.unchecked] == list(range(51, 61))
+    # Completed scan with verified < 3 -> TOO_FEW even though unchecked remain
+    assert classify_verified_outcome(result, scan_complete=True) is SearchOutcome.TOO_FEW
 
 
-def test_verify_live_listings_all_lookup_failed_never_counts_toward_min_candidates() -> None:
-    candidates = [_cand(i) for i in range(1, 13)]
+def test_verify_live_listings_all_lookup_failed_never_counts_toward_target_verified() -> None:
+    candidates = [_cand(i) for i in range(1, 55)]
     result = verify_live_listings(lambda _: LiveCheckStatus.LOOKUP_FAILED, candidates)
 
     assert result.verified == ()
-    assert [c.location_id for c in result.unverified] == list(range(1, 11))
-    assert [c.location_id for c in result.unchecked] == [11, 12]
-    assert result.scanned_count == 10
-    assert classify_verified_outcome(result) is SearchOutcome.TOO_FEW
+    assert [c.location_id for c in result.unverified] == list(range(1, 51))
+    assert [c.location_id for c in result.unchecked] == [51, 52, 53, 54]
+    assert result.scanned_count == 50
+    assert classify_verified_outcome(result, scan_complete=True) is SearchOutcome.TOO_FEW
 
 
 def test_verify_live_listings_exhaustion_with_shortfall_and_zero_bounds() -> None:
@@ -140,7 +158,7 @@ def test_verify_live_listings_exhaustion_with_shortfall_and_zero_bounds() -> Non
     assert shortfall.unverified == ()
     assert shortfall.unchecked == ()
     assert shortfall.scanned_count == 2
-    assert classify_verified_outcome(shortfall) is SearchOutcome.TOO_FEW
+    assert classify_verified_outcome(shortfall, scan_complete=True) is SearchOutcome.TOO_FEW
 
     # scan_cap == 0 stops immediately without calling check
     called = False
@@ -155,46 +173,79 @@ def test_verify_live_listings_exhaustion_with_shortfall_and_zero_bounds() -> Non
     assert zero_cap.scanned_count == 0
     assert [c.location_id for c in zero_cap.unchecked] == [1, 2]
 
-    zero_min = verify_live_listings(forbidden, candidates, min_candidates=0)
+    zero_target = verify_live_listings(forbidden, candidates, target_verified=0)
     assert not called
-    assert zero_min.scanned_count == 0
-    assert [c.location_id for c in zero_min.unchecked] == [1, 2]
+    assert zero_target.scanned_count == 0
+    assert [c.location_id for c in zero_target.unchecked] == [1, 2]
 
-    with pytest.raises(ValueError, match="min_candidates"):
-        verify_live_listings(forbidden, candidates, min_candidates=-1)
+    with pytest.raises(ValueError, match="target_verified"):
+        verify_live_listings(forbidden, candidates, target_verified=-1)
     with pytest.raises(ValueError, match="scan_cap"):
         verify_live_listings(forbidden, candidates, scan_cap=-1)
     with pytest.raises(ValueError, match="scanned_count"):
         LiveVerificationResult(scanned_count=-1)
 
 
-def test_classify_verified_outcome_bands_and_serialization() -> None:
-    # 3 verified, 0 unverified, 2 unchecked -> remaining 5 in [3, 10] -> TARGET_REACHED
+def test_select_display_candidates_streaming_and_completed_backfill() -> None:
+    res = LiveVerificationResult(
+        verified=(_cand(1), _cand(2), _cand(3)),
+        unverified=(_cand(4), _cand(5), _cand(6)),
+        unchecked=(_cand(7), _cand(8)),
+        scanned_count=6,
+    )
+    # While scanning: only confirmed verified candidates are returned
+    streaming = select_display_candidates(res, display_limit=5, scan_complete=False)
+    assert [c.location_id for c in streaming] == [1, 2, 3]
+
+    # When complete with < display_limit verified: backfill with unverified up to display_limit
+    completed = select_display_candidates(res, display_limit=5, scan_complete=True)
+    assert [c.location_id for c in completed] == [1, 2, 3, 4, 5]
+
+    # When complete with >= display_limit verified: no unverified backfill
+    enough = select_display_candidates(res, display_limit=2, scan_complete=True)
+    assert [c.location_id for c in enough] == [1, 2]
+
+
+def test_classify_verified_outcome_defers_too_few_while_scanning() -> None:
+    # Mid-scan snapshot: 1 verified, 0 unverified, 15 unchecked -> remaining 16 >= 3 -> TOO_MANY
+    mid_scan_many = LiveVerificationResult(
+        verified=(_cand(1),),
+        unverified=(),
+        unchecked=tuple(_cand(i) for i in range(2, 17)),
+        scanned_count=1,
+    )
+    assert classify_verified_outcome(mid_scan_many, scan_complete=False) is SearchOutcome.TOO_MANY
+    assert classify_verified_outcome(mid_scan_many, scan_complete=True) is SearchOutcome.TOO_FEW
+
+    # Mid-scan snapshot: 1 verified, 4 unchecked -> remaining 5 in [3, 10] -> TARGET_REACHED
+    mid_scan_target = LiveVerificationResult(
+        verified=(_cand(1),),
+        unverified=(),
+        unchecked=tuple(_cand(i) for i in range(2, 6)),
+        scanned_count=1,
+    )
+    assert (
+        classify_verified_outcome(mid_scan_target, scan_complete=False)
+        is SearchOutcome.TARGET_REACHED
+    )
+
+    # Mid-scan snapshot where total pool is already < 3 -> immediately TOO_FEW
+    mid_scan_sparse = LiveVerificationResult(
+        verified=(_cand(1),),
+        unverified=(),
+        unchecked=(_cand(2),),
+        scanned_count=1,
+    )
+    assert classify_verified_outcome(mid_scan_sparse, scan_complete=False) is SearchOutcome.TOO_FEW
+
+    # Completed scan with >= 3 verified uses remaining pool
     target_res = LiveVerificationResult(
         verified=(_cand(1), _cand(2), _cand(3)),
         unverified=(),
         unchecked=(_cand(4), _cand(5)),
         scanned_count=4,
     )
-    assert classify_verified_outcome(target_res) is SearchOutcome.TARGET_REACHED
-
-    # 3 verified, 1 unverified, 7 unchecked -> remaining 11 > 10 -> TOO_MANY
-    many_res = LiveVerificationResult(
-        verified=(_cand(1), _cand(2), _cand(3)),
-        unverified=(_cand(4),),
-        unchecked=tuple(_cand(i) for i in range(5, 12)),
-        scanned_count=5,
-    )
-    assert classify_verified_outcome(many_res) is SearchOutcome.TOO_MANY
-
-    # 2 verified, 2 unverified, 20 unchecked -> verified < 3 -> TOO_FEW
-    few_res = LiveVerificationResult(
-        verified=(_cand(1), _cand(2)),
-        unverified=(_cand(3), _cand(4)),
-        unchecked=tuple(_cand(i) for i in range(5, 25)),
-        scanned_count=10,
-    )
-    assert classify_verified_outcome(few_res) is SearchOutcome.TOO_FEW
+    assert classify_verified_outcome(target_res, scan_complete=True) is SearchOutcome.TARGET_REACHED
 
     # Canonical serialization support
     assert serialize_domain(LiveCheckStatus.LOOKUP_FAILED) == "lookup_failed"
@@ -203,6 +254,45 @@ def test_classify_verified_outcome_bands_and_serialization() -> None:
     assert [c["location_id"] for c in serialized["verified"]] == [1, 2, 3]
     assert [c["location_id"] for c in serialized["unchecked"]] == [4, 5]
     assert canonical_json(target_res)
+
+
+def test_apply_on_demand_live_check_transitions() -> None:
+    base = LiveVerificationResult(
+        verified=(_cand(1),),
+        unverified=(_cand(2),),
+        unchecked=(_cand(3), _cand(4)),
+        scanned_count=2,
+    )
+
+    # Promote unverified -> verified (scanned_count unchanged)
+    promoted = apply_on_demand_live_check(base, _cand(2), LiveCheckStatus.LIVE)
+    assert [c.location_id for c in promoted.verified] == [1, 2]
+    assert promoted.unverified == ()
+    assert [c.location_id for c in promoted.unchecked] == [3, 4]
+    assert promoted.scanned_count == 2
+
+    # Promote unchecked -> verified
+    promoted_unchecked = apply_on_demand_live_check(base, _cand(3), LiveCheckStatus.LIVE)
+    assert [c.location_id for c in promoted_unchecked.verified] == [1, 3]
+    assert [c.location_id for c in promoted_unchecked.unchecked] == [4]
+    assert promoted_unchecked.scanned_count == 2
+
+    # Drop candidate on NO_LISTINGS from any tier
+    dropped_unverified = apply_on_demand_live_check(base, _cand(2), LiveCheckStatus.NO_LISTINGS)
+    assert [c.location_id for c in dropped_unverified.verified] == [1]
+    assert dropped_unverified.unverified == ()
+    assert [c.location_id for c in dropped_unverified.unchecked] == [3, 4]
+    assert dropped_unverified.scanned_count == 2
+
+    dropped_verified = apply_on_demand_live_check(base, _cand(1), LiveCheckStatus.NO_LISTINGS)
+    assert dropped_verified.verified == ()
+    assert dropped_verified.scanned_count == 2
+
+    # Move unchecked -> unverified on LOOKUP_FAILED
+    failed_unchecked = apply_on_demand_live_check(base, _cand(3), LiveCheckStatus.LOOKUP_FAILED)
+    assert [c.location_id for c in failed_unchecked.unverified] == [2, 3]
+    assert [c.location_id for c in failed_unchecked.unchecked] == [4]
+    assert failed_unchecked.scanned_count == 2
 
 
 def _lean_status(status: LiveCheckStatus) -> str:
@@ -221,8 +311,12 @@ def _lean_outcome(outcome: SearchOutcome) -> str:
     }[outcome]
 
 
+def _lean_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
 def test_lean_spec_live_verification_oracle_exact_match() -> None:
-    """Differential oracle test: Python ``verify_live_listings`` & ``classify_verified_outcome`` match ``Spec.LiveVerification``."""
+    """Differential oracle test: Python live verification rules match ``Spec.LiveVerification``."""
     if shutil.which("lake") is None or not (SPEC_DIR / "lakefile.toml").exists():
         pytest.skip("Lean toolchain (lake) unavailable")
 
@@ -230,20 +324,21 @@ def test_lean_spec_live_verification_oracle_exact_match() -> None:
     lean_lines: list[str] = ["import Spec.LiveVerification", ""]
     expected_outputs: list[str] = []
 
-    cases: list[tuple[int, int, int, int]] = [
-        # (n_candidates, minC, maxC, scanCap)
-        (0, 3, 10, 10),
-        (2, 3, 10, 10),
-        (5, 3, 10, 10),
-        (12, 3, 10, 10),
-        (16, 3, 10, 10),
-        (16, 3, 8, 6),
-        (8, 0, 5, 10),
-        (8, 3, 5, 0),
-        (14, 4, 10, 10),
+    cases: list[tuple[int, int, int, int, bool]] = [
+        # (n_candidates, minC, maxC, scanCap, scanComplete)
+        (0, 3, 10, 50, True),
+        (2, 3, 10, 50, False),
+        (5, 3, 10, 50, True),
+        (12, 3, 10, 50, False),
+        (16, 3, 10, 50, True),
+        (16, 3, 8, 6, True),
+        (16, 3, 8, 6, False),
+        (8, 0, 5, 10, True),
+        (8, 3, 5, 0, False),
+        (14, 4, 10, 12, True),
     ]
 
-    for case_idx, (n_cands, min_c, max_c, scan_cap) in enumerate(cases):
+    for case_idx, (n_cands, min_c, max_c, scan_cap, scan_complete) in enumerate(cases):
         candidates = [_cand(i) for i in range(1, n_cands + 1)]
         status_map: dict[int, LiveCheckStatus] = {
             c.location_id: rng.choice(list(LiveCheckStatus)) for c in candidates
@@ -258,24 +353,30 @@ def test_lean_spec_live_verification_oracle_exact_match() -> None:
         py_res = verify_live_listings(
             check_fn,
             candidates,
-            min_candidates=min_c,
+            target_verified=max_c,
             scan_cap=scan_cap,
+        )
+        py_display = select_display_candidates(
+            py_res,
+            display_limit=max_c,
+            scan_complete=scan_complete,
         )
         py_outcome = classify_verified_outcome(
             py_res,
             min_candidates=min_c,
             max_candidates=max_c,
+            scan_complete=scan_complete,
         )
 
-        # Verify all Lean theorems directly on Python outputs as well
+        # Verify Lean invariants directly on Python outputs as well
         assert py_res.scanned_count <= scan_cap
-        assert len(py_res.verified) <= min_c
+        assert len(py_res.verified) <= max_c
+        assert len(py_display) <= max_c
         assert all(status_map[c.location_id] is LiveCheckStatus.LIVE for c in py_res.verified)
         assert all(
             status_map[c.location_id] is LiveCheckStatus.LOOKUP_FAILED for c in py_res.unverified
         )
-        if len(py_res.verified) < min_c:
-            assert py_res.scanned_count == scan_cap or py_res.unchecked == ()
+        if scan_complete and len(py_res.verified) < min_c:
             assert py_outcome is SearchOutcome.TOO_FEW
         else:
             remaining = len(py_res.verified) + len(py_res.unverified) + len(py_res.unchecked)
@@ -303,21 +404,23 @@ def test_lean_spec_live_verification_oracle_exact_match() -> None:
         )
         lean_lines.append(
             f"def res_{case_idx} : LiveVerificationResult := "
-            f"verifyLiveListings check_{case_idx} {min_c} {scan_cap} cands_{case_idx}"
+            f"verifyLiveListings check_{case_idx} {max_c} {scan_cap} cands_{case_idx}"
         )
         lean_lines.append(
             f"#eval (res_{case_idx}.verified.map Candidate.locationId, "
             f"res_{case_idx}.unverified.map Candidate.locationId, "
             f"res_{case_idx}.unchecked.map Candidate.locationId, "
             f"res_{case_idx}.scannedCount, "
-            f"classifyVerifiedOutcome {min_c} {max_c} res_{case_idx})"
+            f"(selectDisplayCandidates {max_c} {_lean_bool(scan_complete)} res_{case_idx}).map Candidate.locationId, "
+            f"classifyVerifiedOutcome {min_c} {max_c} {_lean_bool(scan_complete)} res_{case_idx})"
         )
 
         v_str = "[" + ", ".join(str(c.location_id) for c in py_res.verified) + "]"
         u_str = "[" + ", ".join(str(c.location_id) for c in py_res.unverified) + "]"
         k_str = "[" + ", ".join(str(c.location_id) for c in py_res.unchecked) + "]"
+        d_str = "[" + ", ".join(str(c.location_id) for c in py_display) + "]"
         expected_outputs.append(
-            f"({v_str}, {u_str}, {k_str}, {py_res.scanned_count}, {_lean_outcome(py_outcome)})"
+            f"({v_str}, {u_str}, {k_str}, {py_res.scanned_count}, {d_str}, {_lean_outcome(py_outcome)})"
         )
 
     script = "\n".join(lean_lines) + "\n"

@@ -3,11 +3,11 @@ import Spec.Commute
 
 /-- The result band of a candidate search, which drives whether the assistant relaxes constraints, presents results, or asks a narrowing question. -/
 inductive SearchOutcome where
-  /-- Fewer than the minimum candidate count; triggers constraint relaxation. -/
+  /-- Fewer than the minimum candidate count (3); presents any available candidates immediately alongside constraint relaxation. -/
   | tooFew
-  /-- Within the target candidate range; ready to present ranked candidates. -/
+  /-- Within the target candidate range (3 to 10); presents ranked candidates without prompting for narrowing or relaxation. -/
   | targetReached
-  /-- More than the maximum candidate count; triggers adaptive questioning (or presents the top `maxCandidates` once no unanswered topics remain). -/
+  /-- More than the maximum candidate count (10); presents the top 10 candidates immediately while offering an optional narrowing question, falling back to the target-reached outcome once no unanswered topics remain. -/
   | tooMany
   deriving BEq, DecidableEq, Repr
 

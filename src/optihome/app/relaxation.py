@@ -92,9 +92,15 @@ class _RelaxationJob:
         return self._future.result()
 
 
+def _has_completed_live_verification(result: SearchResult) -> bool:
+    lv = result.live_verification
+    return lv is not None and (lv.scanned_count > 0 or not lv.unchecked)
+
+
 def _effective_candidate_count(result: SearchResult) -> int:
-    """Return verified count when live verification caused ``TOO_FEW``, else pool length."""
-    if result.outcome is SearchOutcome.TOO_FEW and result.live_verification is not None:
+    """Return verified count when completed live verification caused ``TOO_FEW``, else pool length."""
+    if result.outcome is SearchOutcome.TOO_FEW and _has_completed_live_verification(result):
+        assert result.live_verification is not None
         return len(result.live_verification.verified)
     return len(result.candidates)
 
@@ -105,7 +111,8 @@ def _compute_additional_candidates(
 ) -> int:
     """Compute non-negative improvement across remaining pool and live-verified counts."""
     pool_delta = len(updated.candidates) - len(original.candidates)
-    if original.live_verification is not None and updated.live_verification is not None:
+    if _has_completed_live_verification(original) and updated.live_verification is not None:
+        assert original.live_verification is not None
         verified_delta = len(updated.live_verification.verified) - len(
             original.live_verification.verified
         )

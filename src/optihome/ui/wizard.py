@@ -32,6 +32,7 @@ from optihome.domain import (
     SortKind,
     TransportMode,
     candidate_key,
+    select_display_candidates,
 )
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS
 
@@ -133,7 +134,6 @@ class RankedResultsAction:
 
     selected_candidate_key: CandidateKey | None = None
     selected_sort_criterion: SortCriterion | None = None
-    verify_more_clicked: bool = False
 
 
 def format_sort_criterion(
@@ -688,8 +688,9 @@ def render_ranked_results(
     max_display: int = MAX_CANDIDATES,
     max_map_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
     selected_candidate_key: CandidateKey | None = None,
+    live_scan_in_progress: bool = False,
 ) -> RankedResultsAction:
-    """Render ranked candidate listings and manual sort selector once results are ready.
+    """Render ranked candidate listings and manual sort selector.
 
     Returns a ``RankedResultsAction`` carrying either an Inspect button click or a
     newly selected ``SortCriterion`` from the manual sort selector.
@@ -697,7 +698,6 @@ def render_ranked_results(
     active_sort = sort_criterion if sort_criterion is not None else SortCriterion.default()
     clicked_key: CandidateKey | None = None
     changed_sort: SortCriterion | None = None
-    verify_more_clicked = False
     constraints: Sequence[CommuteConstraint] = (
         commute_constraints
         if commute_constraints is not None
@@ -745,13 +745,25 @@ def render_ranked_results(
         if lv is not None:
             verified_keys = {candidate_key(c) for c in lv.verified}
             unverified_keys = {candidate_key(c) for c in lv.unverified}
-            display_candidates: list[Candidate] = [*lv.verified, *lv.unverified]
-            summary_parts = [f"실시간 매물 확인 {len(lv.verified):,}곳"]
-            if lv.unverified:
-                summary_parts.append(f"미확인 {len(lv.unverified):,}곳")
-            if lv.unchecked:
-                summary_parts.append(f"미검사 {len(lv.unchecked):,}곳")
-            st.caption(f"{' · '.join(summary_parts)} ({map_note}).")
+            display_candidates: list[Candidate] = select_display_candidates(
+                lv,
+                display_limit=max_display,
+                scan_complete=not live_scan_in_progress,
+            )
+            if live_scan_in_progress:
+                st.caption(
+                    f"실시간 매물 확인 중… {len(lv.verified):,}/{max_display}곳 확인됨 "
+                    f"(스캔 {lv.scanned_count:,}곳 · {map_note})."
+                )
+                if not display_candidates:
+                    st.info("상위 후보 단지의 실시간 매물을 확인하고 있어요...")
+            else:
+                summary_parts = [f"실시간 매물 확인 {len(lv.verified):,}곳"]
+                if lv.unverified:
+                    summary_parts.append(f"미확인 {len(lv.unverified):,}곳")
+                if lv.unchecked:
+                    summary_parts.append(f"미검사 {len(lv.unchecked):,}곳")
+                st.caption(f"{' · '.join(summary_parts)} ({map_note}).")
         else:
             verified_keys = set()
             unverified_keys = set()
@@ -813,15 +825,7 @@ def render_ranked_results(
                 ):
                     clicked_key = cand_key
 
-        if lv is not None and lv.unchecked:
-            verify_more_clicked = st.button(
-                f"추가 후보 실시간 매물 확인 (미검사 {len(lv.unchecked):,}곳)",
-                key="verify_more_live_listings",
-                use_container_width=True,
-            )
-
     return RankedResultsAction(
         selected_candidate_key=clicked_key,
         selected_sort_criterion=changed_sort,
-        verify_more_clicked=verify_more_clicked,
     )

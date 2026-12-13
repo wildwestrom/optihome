@@ -39,6 +39,7 @@ from optihome.app._diagnostics import (
     call_live_listing_provider,
     elapsed_ms,
 )
+from optihome.app.live_scan import BackgroundLiveScanRunner, LiveScanStatus
 from optihome.app.relaxation import BackgroundRelaxationRunner
 from optihome.app.run_logger import RunLogger, RunLogSink
 from optihome.app.search import SearchService
@@ -58,6 +59,7 @@ from optihome.domain import (
     CandidateSelectionSource,
     ClassifierCallDiagnostics,
     ErrorDiagnostics,
+    LiveCheckStatus,
     LiveListingDiagnostics,
     LiveListingFetchResult,
     LiveListingsState,
@@ -326,11 +328,21 @@ class OptiHomeRuntime:
             clock=self._clock,
             run_logger=self._run_logger,
         )
+        self._live_scan_runner: BackgroundLiveScanRunner | None = (
+            BackgroundLiveScanRunner(
+                provider=search_live_provider,
+                clock=self._clock,
+                run_logger=self._run_logger,
+            )
+            if search_live_provider is not None
+            else None
+        )
         self._wizard_controller = WizardController(
             search_service=self._search_service,
             llm=self._llm,
             classifier=self._classifier,
             relaxation_runner=self._relaxation_runner,
+            live_scan_runner=self._live_scan_runner,
             run_logger=self._run_logger,
         )
 
@@ -494,10 +506,15 @@ class OptiHomeRuntime:
         """Cancel any active relaxation on ``state`` and start a fresh session with a new ``run_id``."""
         if state is not None:
             self._ensure_run_started(state)
+
+            def _cancel_active_jobs() -> None:
+                self._wizard_controller.cancel_relaxation(state)
+                self._wizard_controller.cancel_live_scan(state)
+
             self._call_logged(
                 state,
                 "reset_session",
-                lambda: self._wizard_controller.cancel_relaxation(state),
+                _cancel_active_jobs,
             )
         new_id = generate_run_id()
         while state is not None and new_id == state.run_id:
@@ -734,6 +751,37 @@ class OptiHomeRuntime:
                 handled=True,
                 duration_ms=relax_duration,
             )
+        if polled is not state:
+            polled = self._sync_cached_live_listings(polled)
+        return polled
+
+    @staticmethod
+    def needs_on_demand_live_fetch(state: WizardState) -> tuple[bool, bool]:
+        """Return ``(should_fetch, force_refresh)`` for the currently selected candidate."""
+        if (
+            state.selected_candidate_key is None
+            or state.last_result is None
+            or state.last_result.live_verification is None
+        ):
+            return False, False
+        verified_keys = {
+            candidate_key(c) for c in state.last_result.live_verification.verified
+        }
+        if state.selected_candidate_key in verified_keys:
+            return False, False
+        force_refresh = state.live_listings.status is LiveListingsStatus.FAILED
+        return True, force_refresh
+
+    def poll_live_scan(self, state: WizardState) -> WizardState:
+        """Poll any in-flight background live-listing scan for ``state``."""
+        if state.live_scan_status is not LiveScanStatus.RUNNING or state.live_scan_job_id is None:
+            return state
+        self._ensure_run_started(state)
+        polled = self._call_logged(
+            state,
+            "poll_live_scan",
+            lambda: self._wizard_controller.poll_live_scan(state),
+        )
         if polled is not state:
             polled = self._sync_cached_live_listings(polled)
         return polled
@@ -1189,18 +1237,18 @@ class OptiHomeRuntime:
                 status=LiveListingsStatus.FAILED,
                 error=str(exc).strip() or type(exc).__name__,
             )
-            updated_result = (
-                self._with_updated_result_live_listings(
+            next_state = (
+                self._wizard_controller.apply_on_demand_live_check(
                     state,
-                    candidate_key(candidate),
+                    candidate,
+                    LiveCheckStatus.LOOKUP_FAILED,
                     failed_live_state,
                 )
                 if candidate is not None
-                else state.last_result
+                else state
             )
             return replace(
-                state,
-                last_result=updated_result,
+                next_state,
                 live_listings=failed_live_state,
                 live_listings_diagnostics=live_diag,
                 error_diagnostics=error_diag,
@@ -1230,30 +1278,40 @@ class OptiHomeRuntime:
             event="live_listings",
             diagnostics=enriched_diag,
         )
-        updated_result = self._with_updated_result_live_listings(
+        check_status = (
+            LiveCheckStatus.LIVE
+            if next_live_listings.status is LiveListingsStatus.READY
+            and len(next_live_listings.listings) > 0
+            else LiveCheckStatus.NO_LISTINGS
+        )
+        next_state = self._wizard_controller.apply_on_demand_live_check(
             state,
-            candidate_key(candidate),
+            candidate,
+            check_status,
             next_live_listings,
         )
         return replace(
-            state,
-            last_result=updated_result,
+            next_state,
             live_listings=next_live_listings,
             live_listings_diagnostics=enriched_diag,
             error_diagnostics=None,
         )
 
     def shutdown(self, *, wait: bool = True) -> None:
-        """Cancel active relaxation jobs, close browser/scraper resources, and close the run logger."""
+        """Cancel active background jobs, close browser/scraper resources, and close the run logger."""
         try:
             self._relaxation_runner.shutdown(wait=wait)
         finally:
             try:
-                close_provider = getattr(self._live_listing_provider, "close", None)
-                if callable(close_provider):
-                    close_provider()
+                if self._live_scan_runner is not None:
+                    self._live_scan_runner.shutdown(wait=wait)
             finally:
-                self._run_logger.close()
+                try:
+                    close_provider = getattr(self._live_listing_provider, "close", None)
+                    if callable(close_provider):
+                        close_provider()
+                finally:
+                    self._run_logger.close()
 
     def __enter__(self) -> Self:
         return self
