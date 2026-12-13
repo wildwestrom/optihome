@@ -1,7 +1,7 @@
 import Spec.Lemma
 import Spec.Outcome
 
-/-- A kind of constraint loosening used when a search yields too few candidates. -/
+/-- A kind of constraint loosening used when a search yields too few candidates. `RelaxationAction` intentionally never proposes enabling `includeShortTerm`, so searches with too few results do not lure users into short-term rentals. -/
 inductive RelaxationAction where
   /-- Increase the allowed commute travel time for a required commute constraint. -/
   | expandCommute

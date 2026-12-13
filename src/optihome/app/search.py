@@ -598,6 +598,7 @@ class SearchService:
             budget=criteria.budget,
             min_floor_space=criteria.min_floor_space,
             transactions=query_res.transactions,
+            include_short_term=criteria.include_short_term,
             raw_record_count=query_res.raw_record_count,
             excluded_precision_none=query_res.excluded_precision_none,
         )

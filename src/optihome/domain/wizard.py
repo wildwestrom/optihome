@@ -65,6 +65,7 @@ class ConstraintUpdate:
     clear_min_floor_space: bool = False
     sort_criterion: SortCriterion | None = None
     clear_sort_criterion: bool = False
+    include_short_term: bool | None = None
 
 
 def _normalize_key(text: str) -> str:
@@ -218,6 +219,11 @@ def merge_criteria(current: SearchCriteria, update: ConstraintUpdate) -> SearchC
             current.min_floor_space, update.min_floor_space, update.clear_min_floor_space
         ),
         sort_criterion=next_sort,
+        include_short_term=(
+            update.include_short_term
+            if update.include_short_term is not None
+            else current.include_short_term
+        ),
     )
 
 

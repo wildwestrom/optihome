@@ -138,6 +138,13 @@ class _ConstraintUpdateSchema(BaseModel):
     clear_min_floor_space: bool = False
     sort_criterion: _SortCriterionSchema | None = None
     clear_sort_criterion: bool = False
+    include_short_term: bool | None = Field(
+        default=None,
+        description=(
+            "사용자가 명시적으로 단기임대(단기 월세)를 원하거나 포함해 달라고 요청한 경우에만 true, "
+            "단기임대를 제외해 달라고 명시한 경우 false로 설정하세요. 일반 월세 검색에서는 null로 둡니다."
+        ),
+    )
 
 
 class _RelaxationFeedbackSchema(BaseModel):
@@ -288,6 +295,7 @@ def _schema_to_domain_with_diagnostics(
         clear_min_floor_space=parsed.clear_min_floor_space,
         sort_criterion=sort_criterion,
         clear_sort_criterion=parsed.clear_sort_criterion,
+        include_short_term=parsed.include_short_term,
     )
     return update, tuple(dropped)
 

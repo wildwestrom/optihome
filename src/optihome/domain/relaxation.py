@@ -281,4 +281,5 @@ def revert_relaxation_actions(
             else relaxed.min_floor_space
         ),
         sort_criterion=relaxed.sort_criterion,
+        include_short_term=relaxed.include_short_term,
     )

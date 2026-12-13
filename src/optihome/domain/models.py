@@ -47,6 +47,55 @@ class Deal(StrEnum):
     WOLSE = "wolse"
 
 
+class LeaseTerm(StrEnum):
+    """Whether a lease is a standard long-term lease or a short-term rental (단기임대).
+
+    Mirrors ``Spec.Housing.LeaseTerm``. Kept separate from ``Deal`` because a short-term
+    rental is still financially a ``wolse`` (deposit + monthly rent) deal.
+    """
+
+    STANDARD = "standard"
+    SHORT_TERM = "short_term"
+
+
+_MIN_STANDARD_LEASE_MONTHS: int = 11
+_SHORT_TERM_DEPOSIT_RENT_MULTIPLIER: int = 3
+
+
+def classify_lease_term(
+    deal: Deal,
+    amount_manwon: int,
+    monthly_rent_manwon: int,
+    lease_months: int | None = None,
+    *,
+    has_short_term_keyword: bool = False,
+) -> LeaseTerm:
+    """Classify a deal's lease term mirroring ``Spec.Budget.classifyLeaseTerm``.
+
+    - ``SALE`` and ``JEONSE`` are always ``LeaseTerm.STANDARD``.
+    - For ``WOLSE``, when ``lease_months`` is recorded (MOLIT ``계약기간`` ``end - start``),
+      values ``< 11`` classify as ``SHORT_TERM`` and ``>= 11`` classify as ``STANDARD``
+      (11-month ``YYYYMM`` spans cover 1-year leases starting on the 1st of a month).
+    - When ``lease_months`` is ``None`` (live listings or MOLIT rows missing ``계약기간``),
+      falls back to ``has_short_term_keyword`` or
+      ``monthly_rent_manwon > 0 and amount_manwon <= 3 * monthly_rent_manwon``.
+    """
+    if deal is not Deal.WOLSE:
+        return LeaseTerm.STANDARD
+    if lease_months is not None:
+        return (
+            LeaseTerm.SHORT_TERM
+            if lease_months < _MIN_STANDARD_LEASE_MONTHS
+            else LeaseTerm.STANDARD
+        )
+    if has_short_term_keyword or (
+        monthly_rent_manwon > 0
+        and amount_manwon <= _SHORT_TERM_DEPOSIT_RENT_MULTIPLIER * monthly_rent_manwon
+    ):
+        return LeaseTerm.SHORT_TERM
+    return LeaseTerm.STANDARD
+
+
 class Precision(StrEnum):
     """How accurately a housing location was geocoded; un-geocoded records are excluded."""
 
@@ -169,6 +218,7 @@ class Transaction:
     road: str = ""
     building_name: str | None = None
     contract_date: str = ""
+    lease_months: int | None = None
 
     @property
     def display_address(self) -> str:
@@ -272,6 +322,7 @@ class Candidate:
         min_floor_space: float | None,
         transactions: Iterable[Transaction],
         *,
+        include_short_term: bool = False,
         raw_record_count: int | None = None,
         excluded_precision_none: int = 0,
     ) -> TransactionFilterResult:
@@ -280,6 +331,8 @@ class Candidate:
         Follows ``Spec.Candidate.fromTransactions``:
         - ``housing_types is None`` allows all; an empty sequence ``[]`` matches none.
         - ``deals is None`` allows all; an empty sequence ``[]`` matches none.
+        - Short-term ``wolse`` transactions (``LeaseTerm.SHORT_TERM``) are excluded unless
+          ``include_short_term`` is ``True``.
         - ``budget.matches(tx)`` must hold.
         - When ``min_floor_space`` is set, missing/NaN ``floor_space`` is strictly excluded.
         - All geocoded ``Precision`` levels are included and preserved.
@@ -304,7 +357,17 @@ class Candidate:
                 continue
             geocoded_count += 1
             housing_ok = allowed_housing is None or tx.housing_type in allowed_housing
-            deal_ok = allowed_deals is None or tx.deal in allowed_deals
+            lease_term_ok = (
+                include_short_term
+                or classify_lease_term(
+                    tx.deal,
+                    tx.amount_manwon,
+                    tx.monthly_rent_manwon,
+                    tx.lease_months,
+                )
+                is LeaseTerm.STANDARD
+            )
+            deal_ok = (allowed_deals is None or tx.deal in allowed_deals) and lease_term_ok
             budget_ok = budget.matches(tx)
             floor_ok = matches_min_floor_space(min_floor_space, tx.floor_space)
 
@@ -390,6 +453,8 @@ class Candidate:
         budget: Budget,
         min_floor_space: float | None,
         transactions: Iterable[Transaction],
+        *,
+        include_short_term: bool = False,
     ) -> list[Candidate]:
         """Filter transactions then group surviving ones by (location_id, housing_type, deal)."""
         return cls.from_transactions_with_diagnostics(
@@ -398,6 +463,7 @@ class Candidate:
             budget=budget,
             min_floor_space=min_floor_space,
             transactions=transactions,
+            include_short_term=include_short_term,
         ).candidates
 
 
@@ -464,6 +530,7 @@ class SearchCriteria:
     deals: tuple[Deal, ...] | None = None
     min_floor_space: float | None = None
     sort_criterion: SortCriterion = field(default_factory=SortCriterion.default)
+    include_short_term: bool = False
 
     @property
     def has_required_commute(self) -> bool:

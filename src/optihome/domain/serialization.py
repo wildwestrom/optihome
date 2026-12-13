@@ -122,6 +122,7 @@ def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
         "deals": _sorted_unique_enum_values(criteria.deals),
         "min_floor_space_m2": _optional_finite_float(criteria.min_floor_space),
         "sort_criterion": _serialize_sort_criterion(criteria.sort_criterion),
+        "include_short_term": bool(criteria.include_short_term),
     }
 
 
@@ -631,4 +632,5 @@ def deserialize_search_criteria(data: Mapping[str, Any]) -> SearchCriteria:
         deals=deals,
         min_floor_space=min_floor_space,
         sort_criterion=sort_criterion,
+        include_short_term=bool(data.get("include_short_term", False)),
     )

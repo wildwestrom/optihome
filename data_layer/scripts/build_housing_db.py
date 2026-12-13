@@ -16,7 +16,7 @@ import sys
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from housing import DB_DIR, Deal, HousingType, write_db  # noqa: E402
+from housing import DB_DIR, Deal, HousingType, write_db
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 KEYS = ["시군구", "번지", "도로명"]
@@ -37,6 +37,18 @@ def to_int(s):
     return pd.to_numeric(s.str.replace(",", "", regex=False), errors="coerce").astype("Int64")
 
 
+def parse_lease_months(s: pd.Series) -> pd.Series:
+    """Parse MOLIT ``계약기간`` (``YYYYMM~YYYYMM``) into non-negative month spans (``end - start``)."""
+    parts = s.str.strip().str.extract(r"^(\d{4})(\d{2})~(\d{4})(\d{2})$")
+    sy = pd.to_numeric(parts[0], errors="coerce")
+    sm = pd.to_numeric(parts[1], errors="coerce")
+    ey = pd.to_numeric(parts[2], errors="coerce")
+    em = pd.to_numeric(parts[3], errors="coerce")
+    valid = sm.between(1, 12) & em.between(1, 12)
+    diff = (ey - sy) * 12 + (em - sm)
+    return diff.where(valid & (diff >= 0)).astype("Int64")
+
+
 def load_file(path):
     """One raw CSV as transaction rows, still keyed by the raw 시군구/번지/도로명 strings."""
     _, thing, kind = os.path.basename(path)[:-4].split("_")
@@ -45,11 +57,17 @@ def load_file(path):
         df = df[df["해제사유발생일"] == "-"]
         deal = pd.Series(Deal.SALE, index=df.index)
         amount, rent = df["거래금액(만원)"], pd.Series("0", index=df.index)
+        lease_months = pd.Series(pd.NA, index=df.index, dtype="Int64")
     else:
         deal = df["전월세구분"].map(LEASE_DEAL)
         if deal.isna().any():
             sys.exit(f"{path}: unknown 전월세구분 {sorted(set(df['전월세구분'][deal.isna()]))}")
         amount, rent = df["보증금(만원)"], df["월세금(만원)"]
+        lease_months = (
+            parse_lease_months(df["계약기간"])
+            if "계약기간" in df
+            else pd.Series(pd.NA, index=df.index, dtype="Int64")
+        )
     area_col = next(c for c in ("전용면적(㎡)", "연면적(㎡)", "계약면적(㎡)") if c in df)
     name_col = next((c for c in ("단지명", "건물명") if c in df), None)
     out = pd.DataFrame({
@@ -64,6 +82,7 @@ def load_file(path):
         "build_year": to_int(df["건축년도"]),
         "contract_date": df["계약년월"].str[:4] + "-" + df["계약년월"].str[4:6] + "-"
                          + df["계약일"].str.zfill(2),
+        "lease_months": lease_months,
     })
     if out.amount_manwon.isna().any() or out.monthly_rent_manwon.isna().any():
         sys.exit(f"{path}: unparseable amount")

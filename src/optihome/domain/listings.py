@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -10,9 +11,46 @@ from enum import StrEnum
 from optihome.domain.models import (
     Deal,
     HousingType,
+    LeaseTerm,
     SearchCriteria,
+    classify_lease_term,
     matches_min_floor_space,
 )
+
+_HIGH_DEPOSIT_TEXT_GUARD_MULTIPLIER: int = 10
+_IGNORED_SHORT_TERM_PHRASES: tuple[str, ...] = ("단기도가능", "단기가능", "단기불가")
+_EXPLICIT_SHORT_TERM_PHRASES: tuple[str, ...] = (
+    "단기임대",
+    "단기매물",
+    "단기호실",
+    "단기계약",
+    "깔세",
+)
+_SHORT_TERM_MONTHS_RE = re.compile(r"단기(?:[1-9]|10)개월")
+
+
+def _has_short_term_keyword(listing: LiveListing) -> bool:
+    """Detect explicit short-term-only phrasing in a live listing's ``feature`` text.
+
+    Guarded against real Naver Land false positives:
+    - Ignores ``융무보증금`` (does not match ``무보증``; 0-deposit is handled by ratio).
+    - Ignores optional/negated phrases (``단기가능``, ``단기도가능``, ``단기불가``).
+    - Ignores high-deposit standard leases (``deposit >= 10 * monthly_rent``).
+    """
+    if listing.deal is not Deal.WOLSE or not listing.feature:
+        return False
+    if (
+        listing.monthly_rent_manwon > 0
+        and listing.amount_manwon
+        >= _HIGH_DEPOSIT_TEXT_GUARD_MULTIPLIER * listing.monthly_rent_manwon
+    ):
+        return False
+    compact = re.sub(r"\s+", "", listing.feature)
+    for ignored in _IGNORED_SHORT_TERM_PHRASES:
+        compact = compact.replace(ignored, "")
+    if any(phrase in compact for phrase in _EXPLICIT_SHORT_TERM_PHRASES):
+        return True
+    return _SHORT_TERM_MONTHS_RE.search(compact) is not None
 
 
 class LiveListingsStatus(StrEnum):
@@ -117,6 +155,18 @@ def filter_live_listings(
     matched: list[LiveListing] = []
     for listing in listings:
         if allowed_deals is not None and listing.deal not in allowed_deals:
+            continue
+        if (
+            not criteria.include_short_term
+            and classify_lease_term(
+                listing.deal,
+                listing.amount_manwon,
+                listing.monthly_rent_manwon,
+                None,
+                has_short_term_keyword=_has_short_term_keyword(listing),
+            )
+            is LeaseTerm.SHORT_TERM
+        ):
             continue
         if not criteria.budget.matches_amounts(
             deal=listing.deal,

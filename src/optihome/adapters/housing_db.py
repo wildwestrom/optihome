@@ -47,6 +47,7 @@ def _to_domain_transaction(info: HousingInfo) -> Transaction | None:
         road=loc.road,
         building_name=info.building_name,
         contract_date=info.contract_date,
+        lease_months=int(info.lease_months) if info.lease_months is not None else None,
     )
 
 

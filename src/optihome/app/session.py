@@ -232,6 +232,7 @@ def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
             criteria.min_floor_space, "criteria.min_floor_space"
         ),
         "sort_criterion": _serialize_sort_criterion(criteria.sort_criterion),
+        "include_short_term": bool(criteria.include_short_term),
     }
 
 
@@ -277,6 +278,12 @@ def _deserialize_search_criteria(raw: Any, field_name: str) -> SearchCriteria:
     sort_criterion = _deserialize_sort_criterion(
         obj.get("sort_criterion"), f"{field_name}.sort_criterion"
     )
+    raw_include_short_term = obj.get("include_short_term", False)
+    if not isinstance(raw_include_short_term, bool):
+        raise SessionSerializationError(
+            f"Expected bool for '{field_name}.include_short_term', "
+            f"got {type(raw_include_short_term).__name__}."
+        )
     return SearchCriteria(
         commute_constraints=commutes,
         budget=budget,
@@ -284,6 +291,7 @@ def _deserialize_search_criteria(raw: Any, field_name: str) -> SearchCriteria:
         deals=deals,
         min_floor_space=min_floor_space,
         sort_criterion=sort_criterion,
+        include_short_term=raw_include_short_term,
     )
 
 

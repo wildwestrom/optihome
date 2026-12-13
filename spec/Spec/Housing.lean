@@ -20,6 +20,14 @@ inductive Deal where
   | wolse
   deriving BEq, DecidableEq, Repr
 
+/-- Whether a housing listing is a normal long-term lease or a short-term rental. We kept `Deal` as `sale | jeonse | wolse` rather than adding a fourth `Deal.shortTerm` variant because a short-term rental is still financially a deposit-plus-monthly-rent (`wolse`) deal and should not complicate `sale` or `jeonse` handling or deal-type grouping. -/
+inductive LeaseTerm where
+  /-- A normal long-term lease or non-short-term transaction. -/
+  | standard
+  /-- A short-term rental (단기임대). -/
+  | shortTerm
+  deriving BEq, DecidableEq, Repr
+
 /-- How accurately a housing location was geocoded; un-geocoded records (`none`) are excluded before entering the core model. -/
 inductive Precision where
   /-- Matched to an exact lot-number (jibun) address. -/

@@ -75,6 +75,7 @@ class HousingInfo:
     building_name: str | None
     build_year: int | None
     contract_date: str        # YYYY-MM-DD
+    lease_months: int | None = None  # contract-period span in months (end - start), when recorded
 
 
 class Closest(NamedTuple):
@@ -82,12 +83,15 @@ class Closest(NamedTuple):
     transactions: list[HousingInfo]  # every matching transaction at the nearest point
 
 
-_SELECT = """
+_SELECT_TEMPLATE = """
 SELECT l.sigungu, l.jibun, l.road, l.lat, l.lon, l.precision,
        t.housing_type, t.deal, t.amount_manwon, t.monthly_rent_manwon,
-       t.area_m2, t.floor, t.building_name, t.build_year, t.contract_date
+       t.area_m2, t.floor, t.building_name, t.build_year, t.contract_date,
+       {lease_months_expr}
 FROM transactions t JOIN locations l ON l.id = t.location_id
 """
+_SELECT = _SELECT_TEMPLATE.format(lease_months_expr="t.lease_months")
+_SELECT_LEGACY = _SELECT_TEMPLATE.format(lease_months_expr="NULL")
 _IN_BOX = "r.min_lat <= ? AND r.max_lat >= ? AND r.min_lon <= ? AND r.max_lon >= ?"
 
 
@@ -178,13 +182,15 @@ CREATE TABLE transactions (
     floor INTEGER,
     building_name TEXT,
     build_year INTEGER,
-    contract_date TEXT NOT NULL
+    contract_date TEXT NOT NULL,
+    lease_months INTEGER
 );
 """
 _INDEXES = "CREATE INDEX transactions_location ON transactions(location_id, housing_type, deal);"
 _LOCATION_COLS = ["id", "sigungu", "jibun", "road", "lat", "lon", "precision"]
 _TRANSACTION_COLS = ["location_id", "housing_type", "deal", "amount_manwon", "monthly_rent_manwon",
-                     "area_m2", "floor", "building_name", "build_year", "contract_date"]
+                     "area_m2", "floor", "building_name", "build_year", "contract_date",
+                     "lease_months"]
 
 
 def _check_vocab(df, col: str, enum: type[StrEnum]) -> None:
@@ -204,6 +210,8 @@ def write_db(path: str, locations, transactions) -> None:
     Extra columns are ignored; a missing column raises KeyError, an unknown
     housing_type/deal/precision raises ValueError.
     """
+    if "lease_months" not in transactions.columns:
+        transactions = transactions.assign(lease_months=None)
     locations, transactions = locations[_LOCATION_COLS], transactions[_TRANSACTION_COLS]
     _check_vocab(locations, "precision", Precision)
     _check_vocab(transactions, "housing_type", HousingType)
@@ -238,6 +246,9 @@ class HousingDB:
         elif not os.path.exists(path):
             raise FileNotFoundError(path)
         self.path = path
+        with contextlib.closing(self._connect()) as con:
+            cols = {row[1] for row in con.execute("PRAGMA table_info(transactions)").fetchall()}
+        self._select_sql = _SELECT if "lease_months" in cols else _SELECT_LEGACY
 
     def _connect(self) -> sqlite3.Connection:
         # One read-only connection per query keeps the object safe to share across threads.
@@ -263,7 +274,7 @@ class HousingDB:
             con.execute("CREATE TEMP TABLE area_ids (id INTEGER PRIMARY KEY)")
             con.executemany("INSERT INTO area_ids VALUES (?)", ((int(i),) for i in inside))
             rows = con.execute(
-                _SELECT + " WHERE t.location_id IN (SELECT id FROM area_ids)"
+                self._select_sql + " WHERE t.location_id IN (SELECT id FROM area_ids)"
                 + "".join(f" AND {w}" for w in where) + " ORDER BY t.contract_date DESC, t.id",
                 params).fetchall()
         return [_row(r) for r in rows]
@@ -299,7 +310,7 @@ class HousingDB:
                 nearest = ids[(lats == lats[dist.argmin()]) & (lons == lons[dist.argmin()])]
                 q = ",".join("?" * len(nearest))
                 rows = con.execute(
-                    _SELECT + f" WHERE t.location_id IN ({q})" + "".join(f" AND {w}" for w in where)
+                    self._select_sql + f" WHERE t.location_id IN ({q})" + "".join(f" AND {w}" for w in where)
                     + " ORDER BY t.contract_date DESC, t.id",
                     [*map(int, nearest), *params]).fetchall()
                 return Closest(float(best), [_row(r) for r in rows])

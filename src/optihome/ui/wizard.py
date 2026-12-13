@@ -667,6 +667,7 @@ def render_active_constraints(
                 housing_types=tuple(selected_housing) if selected_housing else None,
                 min_floor_space=min_floor_val if min_floor_val > 0 else None,
                 sort_criterion=selected_sort,
+                include_short_term=criteria.include_short_term,
             )
 
         if locked_relaxations:
