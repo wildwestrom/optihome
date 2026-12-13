@@ -6,3 +6,5 @@ import Spec.Candidate
 import Spec.Commute
 import Spec.Outcome
 import Spec.Relaxation
+import Spec.Sorting
+import Spec.LiveVerification

@@ -30,6 +30,8 @@ structure Transaction where
   locationId : Nat
   /-- Geocoding accuracy of the transaction's location; functionally determined by `locationId`. -/
   precision : Precision
+  /-- Contract date represented as a monotonically increasing number for ordering transaction recency. -/
+  contractDate : Nat
   deriving BEq, DecidableEq, Repr
 
 /-- Checks whether a transaction is affordable under a budget; `none` caps impose no limit for that component. -/

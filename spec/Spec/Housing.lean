@@ -1,13 +1,11 @@
 import Spec.Lemma
 
-/-- The category of residential building in the housing dataset. -/
+/-- The category of residential building in the housing dataset. Detached and multi-family single-building houses were removed because Naver Land's complex-based live listing lookup does not support them. -/
 inductive HousingType where
   /-- An apartment unit in a multi-story apartment complex. -/
   | apartment
   /-- A low-rise multi-family house (row house or multi-household building). -/
   | villa
-  /-- A detached or multi-family single-building house. -/
-  | detached
   /-- A studio or residential officetel unit. -/
   | officetel
   deriving BEq, DecidableEq, Repr

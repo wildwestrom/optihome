@@ -14,6 +14,14 @@ structure Candidate where
   precision : Precision
   /-- Number of matching affordable transactions grouped into this candidate (at least 1). -/
   transactionCount : Nat
+  /-- Representative sale price or lease deposit in manwon from the most recent surviving transaction. -/
+  latestAmountManwon : Nat
+  /-- Representative monthly rent in manwon from the most recent surviving transaction. -/
+  latestMonthlyRentManwon : Nat
+  /-- Representative exclusive floor space from the most recent surviving transaction, when recorded. -/
+  latestFloorSpace : Option FloorSpace
+  /-- Contract date of the most recent surviving transaction used for representative fields. -/
+  latestContractDate : Nat
   deriving BEq, DecidableEq, Repr
 
 private def matchesOptionalList [BEq α] (allowed : Option (List α)) (x : α) : Bool :=
@@ -35,10 +43,20 @@ private def insertTransaction (tx : Transaction) : List Candidate → List Candi
      , housingType := tx.housingType
      , deal := tx.deal
      , precision := tx.precision
-     , transactionCount := 1 }]
+     , transactionCount := 1
+     , latestAmountManwon := tx.amountManwon
+     , latestMonthlyRentManwon := tx.monthlyRentManwon
+     , latestFloorSpace := tx.floorSpace
+     , latestContractDate := tx.contractDate }]
   | c :: cs =>
     if c.locationId == tx.locationId && c.housingType == tx.housingType && c.deal == tx.deal then
-      { c with transactionCount := c.transactionCount + 1 } :: cs
+      let isNewer := tx.contractDate ≥ c.latestContractDate
+      { c with
+        transactionCount := c.transactionCount + 1
+      , latestAmountManwon := if isNewer then tx.amountManwon else c.latestAmountManwon
+      , latestMonthlyRentManwon := if isNewer then tx.monthlyRentManwon else c.latestMonthlyRentManwon
+      , latestFloorSpace := if isNewer then tx.floorSpace else c.latestFloorSpace
+      , latestContractDate := if isNewer then tx.contractDate else c.latestContractDate } :: cs
     else
       c :: insertTransaction tx cs
 
