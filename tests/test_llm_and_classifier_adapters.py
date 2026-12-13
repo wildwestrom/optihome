@@ -6,7 +6,10 @@ import json
 from types import SimpleNamespace
 from typing import Any, Self
 
+import anthropic
 import pytest
+from _llm_wire_helpers import constraint_update_payload, relaxation_feedback_payload
+from google.genai import _transformers as genai_transformers
 from pydantic import ValidationError
 
 from optihome.adapters.gemini_llm import GeminiLLMClient
@@ -51,8 +54,8 @@ class _FakeGeminiClient:
 
 
 def test_gemini_parse_constraints_extracts_multi_field_json() -> None:
-    payload = {
-        "commute_constraints": [
+    payload = constraint_update_payload(
+        commute_constraints=[
             {
                 "label": "Work",
                 "destination_query": "서울특별시 강남구 테헤란로 152",
@@ -61,19 +64,11 @@ def test_gemini_parse_constraints_extracts_multi_field_json() -> None:
                 "transport_mode": "public_transport",
             }
         ],
-        "budget_max_sale": None,
-        "budget_max_deposit": 50000,
-        "budget_max_monthly_rent": None,
-        "housing_types": ["apartment"],
-        "deals": ["jeonse"],
-        "min_floor_space": 59.5,
-        "clear_budget_sale": False,
-        "clear_budget_deposit": False,
-        "clear_budget_monthly_rent": False,
-        "clear_housing_types": False,
-        "clear_deals": False,
-        "clear_min_floor_space": False,
-    }
+        budget_max_deposit=50000,
+        housing_types=["apartment"],
+        deals=["jeonse"],
+        min_floor_space=59.5,
+    )
     fake_client = _FakeGeminiClient(text=json.dumps(payload))
     llm = GeminiLLMClient(client_factory=lambda: fake_client)
 
@@ -101,8 +96,8 @@ def test_gemini_parse_constraints_extracts_multi_field_json() -> None:
 
 
 def test_gemini_parse_constraints_extracts_replace_commute_targets_cleanly() -> None:
-    payload = {
-        "commute_constraints": [
+    payload = constraint_update_payload(
+        commute_constraints=[
             {
                 "label": "직장",
                 "destination_query": "판교역",
@@ -111,8 +106,8 @@ def test_gemini_parse_constraints_extracts_replace_commute_targets_cleanly() -> 
                 "transport_mode": "public_transport",
             }
         ],
-        "replace_commute_targets": [" 직장 ", "", "직장", "강남역"],
-    }
+        replace_commute_targets=[" 직장 ", "", "직장", "강남역"],
+    )
     fake_client = _FakeGeminiClient(text=json.dumps(payload))
     llm = GeminiLLMClient(client_factory=lambda: fake_client)
 
@@ -346,27 +341,12 @@ def test_jev_classifier_chooses_relaxation_action_and_mode_without_fallback() ->
 
 
 def test_gemini_parse_relaxation_reply_and_prompt_with_relaxation() -> None:
-    payload = {
-        "accept_relaxed": False,
-        "revert_actions": ["increase_budget"],
-        "lock_actions": ["increase_budget"],
-        "willing_actions": ["expand_commute"],
-        "constraint_update": {
-            "commute_constraints": [],
-            "budget_max_sale": None,
-            "budget_max_deposit": None,
-            "budget_max_monthly_rent": None,
-            "housing_types": None,
-            "deals": None,
-            "min_floor_space": None,
-            "clear_budget_sale": False,
-            "clear_budget_deposit": False,
-            "clear_budget_monthly_rent": False,
-            "clear_housing_types": False,
-            "clear_deals": False,
-            "clear_min_floor_space": False,
-        },
-    }
+    payload = relaxation_feedback_payload(
+        accept_relaxed=False,
+        revert_actions=["increase_budget"],
+        lock_actions=["increase_budget"],
+        willing_actions=["expand_commute"],
+    )
     fake_client = _FakeGeminiClient(text=json.dumps(payload))
     llm = GeminiLLMClient(client_factory=lambda: fake_client)
     criteria = SearchCriteria(commute_constraints=(), budget=Budget(max_deposit=30_000))
@@ -531,13 +511,12 @@ def test_classifier_prompts_omit_detached_housing_type() -> None:
 
 
 def test_llm_parse_constraints_extracts_sort_criterion_and_drops_invalid_dest_label() -> None:
-    payload = {
-        "commute_constraints": [],
-        "sort_criterion": {
+    payload = constraint_update_payload(
+        sort_criterion={
             "kind": "shortest_commute",
             "destination_label": "  배우자 직장  ",
         },
-    }
+    )
     fake_client = _FakeGeminiClient(text=json.dumps(payload))
     llm = GeminiLLMClient(client_factory=lambda: fake_client)
 
@@ -550,13 +529,12 @@ def test_llm_parse_constraints_extracts_sort_criterion_and_drops_invalid_dest_la
     assert res.diagnostics.dropped_fields == ()
 
     # Non-shortest_commute with stray destination_label normalizes label to None and logs drop
-    payload_bad = {
-        "commute_constraints": [],
-        "sort_criterion": {
+    payload_bad = constraint_update_payload(
+        sort_criterion={
             "kind": "lowest_price",
             "destination_label": "직장",
         },
-    }
+    )
     fake_client_bad = _FakeGeminiClient(text=json.dumps(payload_bad))
     llm_bad = GeminiLLMClient(client_factory=lambda: fake_client_bad)
     res_bad = llm_bad.parse_constraints_with_diagnostics(
@@ -567,3 +545,49 @@ def test_llm_parse_constraints_extracts_sort_criterion_and_drops_invalid_dest_la
     assert res_bad.value.sort_criterion == SortCriterion.lowest_price()
     assert len(res_bad.diagnostics.dropped_fields) == 1
     assert res_bad.diagnostics.dropped_fields[0].field == "sort_criterion.destination_label"
+
+
+def test_llm_wire_schemas_require_all_fields_on_gemini_and_anthropic() -> None:
+    from optihome.adapters.llm_client import (
+        _CommuteSchema,
+        _ConstraintUpdateSchema,
+        _RelaxationFeedbackSchema,
+        _SortCriterionSchema,
+    )
+    from optihome.adapters.neighborhood_assessor import _NeighborhoodAssessmentSchema
+
+    for schema_cls in (
+        _CommuteSchema,
+        _SortCriterionSchema,
+        _ConstraintUpdateSchema,
+        _RelaxationFeedbackSchema,
+        _NeighborhoodAssessmentSchema,
+    ):
+        expected_fields = set(schema_cls.model_fields.keys())
+        gemini_schema = genai_transformers.t_schema(None, schema_cls)
+        anthropic_schema = anthropic.transform_schema(schema_cls)
+        assert set(gemini_schema.required or ()) == expected_fields
+        assert set(anthropic_schema.get("required") or ()) == expected_fields
+
+
+def test_gemini_parse_constraints_rejects_partial_json_missing_required_fields() -> None:
+    # Exact truncated/partial JSON observed when Gemini omitted optional fields.
+    partial_raw = json.dumps(
+        {
+            "budget_max_deposit": 15000,
+            "budget_max_monthly_rent": 40,
+            "clear_budget_deposit": False,
+            "clear_budget_monthly_rent": False,
+            "clear_housing_types": False,
+            "clear_min_floor_space": False,
+            "clear_sort_criterion": False,
+            "include_partial_unit": None,
+        }
+    )
+    llm = GeminiLLMClient(client_factory=lambda: _FakeGeminiClient(text=partial_raw))
+    with pytest.raises(LLMError):
+        llm.parse_constraints(
+            "직장 서울 동대문구 보문로 14 (자전거 25분 이내) / 반전세 희망, 보증금 최대 1억 5천만원 / 월세 40만원까지 / 유형: 오피스텔 / 전용 84m2 이상",
+            current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+            current_topic=QuestionTopic.COMMUTE,
+        )

@@ -42,11 +42,9 @@ class _NeighborhoodAssessmentSchema(BaseModel):
         )
     )
     highlights: list[str] = Field(
-        default_factory=list,
         description="사용자의 조건 기준으로 본 주변 환경의 간결한 장점 또는 강점 2~4가지 (자연스러운 한국어).",
     )
     concerns: list[str] = Field(
-        default_factory=list,
         description="간결한 트레이드오프, 유의사항 또는 잠재적 단점 1~3가지 (자연스러운 한국어).",
     )
 

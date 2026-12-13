@@ -349,6 +349,8 @@ def test_fallback_backend_raises_when_all_backends_fail() -> None:
 
 
 def test_structured_llm_client_falls_back_to_claude_with_diagnostics() -> None:
+    from _llm_wire_helpers import constraint_update_payload
+
     from optihome.adapters import (
         DEFAULT_GEMINI_MODEL,
         AnthropicLLMClient,
@@ -358,21 +360,11 @@ def test_structured_llm_client_falls_back_to_claude_with_diagnostics() -> None:
     from optihome.adapters._gemini import GeminiClient
     from optihome.domain import Budget, Deal, HousingType, QuestionTopic, SearchCriteria
 
-    payload = {
-        "commute_constraints": [],
-        "budget_max_sale": None,
-        "budget_max_deposit": 45000,
-        "budget_max_monthly_rent": None,
-        "housing_types": ["apartment"],
-        "deals": ["jeonse"],
-        "min_floor_space": None,
-        "clear_budget_sale": False,
-        "clear_budget_deposit": False,
-        "clear_budget_monthly_rent": False,
-        "clear_housing_types": False,
-        "clear_deals": False,
-        "clear_min_floor_space": False,
-    }
+    payload = constraint_update_payload(
+        budget_max_deposit=45000,
+        housing_types=["apartment"],
+        deals=["jeonse"],
+    )
     gemini_raw = _ScriptedGeminiClient([RuntimeError("Gemini 429 rate limit")])
     claude_raw = _FakeAnthropicClient(text=json.dumps(payload))
     backend = FallbackGenerativeBackend(

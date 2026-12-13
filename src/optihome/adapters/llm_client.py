@@ -42,6 +42,9 @@ _PARSE_SYSTEM_INSTRUCTION = """당신은 사용자의 자유 입력 답변에서
   - 전세 보증금 또는 월세 보증금 -> budget_max_deposit.
   - 월세 금액 -> budget_max_monthly_rent.
 - 전용면적은 반드시 제곱미터(m²) 단위여야 합니다. 사용자가 평(평수)으로 입력하면 3.3058을 곱하세요.
+- 거래 유형(deals):
+  - 지원하는 값은 "sale"(매매), "jeonse"(전세), "wolse"(월세·반전세) 3가지뿐입니다.
+  - 반전세(보증금 + 월세)는 "wolse"로 추출하세요.
 - 주거 형태(housing_types):
   - 지원하는 값은 "apartment"(아파트), "villa"(연립·다세대/빌라), "officetel"(오피스텔) 3가지뿐입니다.
   - 단독주택·다가구주택은 지원하지 않으므로 절대 추출하지 마세요. 사용자가 단독·다가구만 요청한 경우 housing_types는 null로 두고, 다른 지원 유형과 함께 요청한 경우 지원되는 유형만 추출하세요.
@@ -94,20 +97,24 @@ _RELAXATION_PARSE_SYSTEM_INSTRUCTION = """당신은 OptiHome의 매물 부족 �
 """
 
 
+# All fields on LLM wire schemas are intentionally required (no Python defaults) so
+# provider structured-output grammars (Gemini ``response_schema``, Anthropic
+# ``json_schema``) cannot skip keys and Pydantic rejects truncated/partial JSON.
+
+
 class _CommuteSchema(BaseModel):
     label: str = Field(description="짧은 라벨 (예: 직장, 배우자 직장, 학교, 헬스장 등).")
     destination_query: str = Field(
         description="한국 내 지오코딩 가능한 주소 또는 장소명 (예: 서울특별시 강남구 테헤란로 152)."
     )
-    max_travel_minutes: int = Field(default=30, ge=1, le=180)
-    priority: Priority = Priority.REQUIRED
-    transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT
+    max_travel_minutes: int = Field(ge=1, le=180)
+    priority: Priority
+    transport_mode: TransportMode
 
 
 class _SortCriterionSchema(BaseModel):
-    kind: SortKind = SortKind.DEFAULT
+    kind: SortKind
     destination_label: str | None = Field(
-        default=None,
         description=(
             "kind가 'shortest_commute'일 때 특정 목적지 하나를 기준으로 정렬하도록 요청한 경우에만 "
             "해당 목적지의 기존 label을 기재합니다. 그 외에는 null로 둡니다."
@@ -116,37 +123,34 @@ class _SortCriterionSchema(BaseModel):
 
 
 class _ConstraintUpdateSchema(BaseModel):
-    commute_constraints: list[_CommuteSchema] = Field(default_factory=list)
+    commute_constraints: list[_CommuteSchema]
     replace_commute_targets: list[str] = Field(
-        default_factory=list,
         description=(
             "새 목적지 추가가 아니라 기존 통근 목적지의 주소를 명시적으로 대체할 때만, "
             "대체될 기존 목적지의 label 또는 destination_query 목록을 기재합니다."
         ),
     )
-    budget_max_sale: int | None = None
-    budget_max_deposit: int | None = None
-    budget_max_monthly_rent: int | None = None
-    housing_types: list[HousingType] | None = None
-    deals: list[Deal] | None = None
-    min_floor_space: float | None = None
-    clear_budget_sale: bool = False
-    clear_budget_deposit: bool = False
-    clear_budget_monthly_rent: bool = False
-    clear_housing_types: bool = False
-    clear_deals: bool = False
-    clear_min_floor_space: bool = False
-    sort_criterion: _SortCriterionSchema | None = None
-    clear_sort_criterion: bool = False
+    budget_max_sale: int | None
+    budget_max_deposit: int | None
+    budget_max_monthly_rent: int | None
+    housing_types: list[HousingType] | None
+    deals: list[Deal] | None
+    min_floor_space: float | None
+    clear_budget_sale: bool
+    clear_budget_deposit: bool
+    clear_budget_monthly_rent: bool
+    clear_housing_types: bool
+    clear_deals: bool
+    clear_min_floor_space: bool
+    sort_criterion: _SortCriterionSchema | None
+    clear_sort_criterion: bool
     include_short_term: bool | None = Field(
-        default=None,
         description=(
             "사용자가 명시적으로 단기임대(단기 월세)를 원하거나 포함해 달라고 요청한 경우에만 true, "
             "단기임대를 제외해 달라고 명시한 경우 false로 설정하세요. 일반 월세 검색에서는 null로 둡니다."
         ),
     )
     include_partial_unit: bool | None = Field(
-        default=None,
         description=(
             "사용자가 명시적으로 세대분리형·부분임대·쉐어하우스(분리세대 원룸 등)를 원하거나 포함해 달라고 "
             "요청한 경우에만 true, 제외해 달라고 명시한 경우 false로 설정하세요. 일반 임대 검색에서는 null로 둡니다."
@@ -155,11 +159,11 @@ class _ConstraintUpdateSchema(BaseModel):
 
 
 class _RelaxationFeedbackSchema(BaseModel):
-    accept_relaxed: bool = False
-    revert_actions: list[RelaxationAction] = Field(default_factory=list)
-    lock_actions: list[RelaxationAction] = Field(default_factory=list)
-    willing_actions: list[RelaxationAction] = Field(default_factory=list)
-    constraint_update: _ConstraintUpdateSchema = Field(default_factory=_ConstraintUpdateSchema)
+    accept_relaxed: bool
+    revert_actions: list[RelaxationAction]
+    lock_actions: list[RelaxationAction]
+    willing_actions: list[RelaxationAction]
+    constraint_update: _ConstraintUpdateSchema
 
 
 _NumT = TypeVar("_NumT", int, float)

@@ -13,6 +13,7 @@ from typing import Any, Self
 
 import pandas as pd
 import pytest
+from _llm_wire_helpers import constraint_update_payload, relaxation_feedback_payload
 from housing import write_db
 
 from optihome.adapters import (
@@ -135,8 +136,8 @@ def test_llm_call_trace_records_payload_raw_parsed_dropped_and_errors() -> None:
     logger = RunLogger(sink=sink)
 
     parse_json_with_dropped = json.dumps(
-        {
-            "commute_constraints": [
+        constraint_update_payload(
+            commute_constraints=[
                 {
                     "label": "Blank",
                     "destination_query": "   ",
@@ -145,8 +146,8 @@ def test_llm_call_trace_records_payload_raw_parsed_dropped_and_errors() -> None:
                     "transport_mode": "public_transport",
                 }
             ],
-            "budget_max_deposit": -500,
-        }
+            budget_max_deposit=-500,
+        )
     )
     responses = iter(
         [
@@ -848,8 +849,8 @@ def test_headless_full_search_turns_emit_complete_pipeline_trace_into_in_memory_
         [
             # Turn 1 parse -> TOO_MANY (EXTRA_COMMUTE remains unanswered; includes dropped non_positive_bound)
             json.dumps(
-                {
-                    "commute_constraints": [
+                constraint_update_payload(
+                    commute_constraints=[
                         {
                             "label": "Work",
                             "destination_query": "Teheran",
@@ -858,19 +859,19 @@ def test_headless_full_search_turns_emit_complete_pipeline_trace_into_in_memory_
                             "transport_mode": "public_transport",
                         },
                     ],
-                    "budget_max_deposit": 50_000,
-                    "budget_max_sale": -1,
-                    "housing_types": ["apartment"],
-                    "deals": ["jeonse"],
-                    "min_floor_space": 50.0,
-                }
+                    budget_max_deposit=50_000,
+                    budget_max_sale=-1,
+                    housing_types=["apartment"],
+                    deals=["jeonse"],
+                    min_floor_space=50.0,
+                )
             ),
             # Turn 1 prompt
             "Do you have any additional commute destinations like a gym or school?",
             # Turn 2 parse -> tighten Work to 10m + add preferred Gym -> TOO_FEW
             json.dumps(
-                {
-                    "commute_constraints": [
+                constraint_update_payload(
+                    commute_constraints=[
                         {
                             "label": "Work",
                             "destination_query": "Teheran",
@@ -886,31 +887,32 @@ def test_headless_full_search_turns_emit_complete_pipeline_trace_into_in_memory_
                             "transport_mode": "walking",
                         },
                     ]
-                }
+                )
             ),
             # Turn 2 sparse prompt
             "Only 1 home matched within 10m; checking options.",
             # Poll relaxation summary prompt
             "Expanding commute to 25m surfaced 3 more homes (4 total).",
             # Turn 3 accept relaxation
-            json.dumps({"accept_relaxed": True}),
+            json.dumps(relaxation_feedback_payload(accept_relaxed=True)),
             # Turn 3 final prompt
             "Here are your 4 matching homes!",
             # Turn 4 invalid JSON -> LLMError in submit_reply
             "{broken-json",
             # Turn 5 unknown destination replacing Work -> DestinationNotFoundError
             json.dumps(
-                {
-                    "commute_constraints": [
+                constraint_update_payload(
+                    commute_constraints=[
                         {
                             "label": "Work",
                             "destination_query": "UnknownNowhere",
                             "max_travel_minutes": 20,
                             "priority": "required",
+                            "transport_mode": "public_transport",
                         }
                     ],
-                    "replace_commute_targets": ["Work"],
-                }
+                    replace_commute_targets=["Work"],
+                )
             ),
         ]
     )

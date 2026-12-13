@@ -12,6 +12,7 @@ from typing import Any, Self
 
 import pandas as pd
 import pytest
+from _llm_wire_helpers import constraint_update_payload, relaxation_feedback_payload
 from housing import write_db
 
 from optihome.adapters import (
@@ -594,8 +595,8 @@ def test_isochrone_and_neighborhood_cache_seams_expose_hit_miss_and_metrics(
 def test_gemini_llm_diagnostics_record_raw_output_prompt_payload_and_dropped_fields() -> None:
     from optihome.adapters._gemini import GeminiError
 
-    raw_payload = {
-        "commute_constraints": [
+    raw_payload = constraint_update_payload(
+        commute_constraints=[
             {
                 "label": "BlankPlace",
                 "destination_query": "   ",
@@ -611,19 +612,13 @@ def test_gemini_llm_diagnostics_record_raw_output_prompt_payload_and_dropped_fie
                 "transport_mode": "public_transport",
             },
         ],
-        "budget_max_sale": 0,
-        "budget_max_deposit": -100,
-        "budget_max_monthly_rent": 0,
-        "housing_types": [],
-        "deals": [],
-        "min_floor_space": -5.0,
-        "clear_budget_sale": False,
-        "clear_budget_deposit": False,
-        "clear_budget_monthly_rent": False,
-        "clear_housing_types": False,
-        "clear_deals": False,
-        "clear_min_floor_space": False,
-    }
+        budget_max_sale=0,
+        budget_max_deposit=-100,
+        budget_max_monthly_rent=0,
+        housing_types=[],
+        deals=[],
+        min_floor_space=-5.0,
+    )
     raw_text = json.dumps(raw_payload)
     fake_client = SimpleNamespace(
         models=SimpleNamespace(generate_content=lambda **_kw: SimpleNamespace(text=raw_text))
@@ -678,16 +673,10 @@ def test_gemini_llm_diagnostics_record_raw_output_prompt_payload_and_dropped_fie
 
     # Relaxation parsing prefixes nested dropped fields and captures raw_text
     relax_raw = json.dumps(
-        {
-            "accept_relaxed": False,
-            "revert_actions": [],
-            "lock_actions": [],
-            "willing_actions": ["expand_commute"],
-            "constraint_update": {
-                "commute_constraints": [],
-                "budget_max_deposit": -1,
-            },
-        }
+        relaxation_feedback_payload(
+            willing_actions=["expand_commute"],
+            constraint_update={"budget_max_deposit": -1},
+        )
     )
     relax_llm = GeminiLLMClient(
         client_factory=lambda: SimpleNamespace(
@@ -887,8 +876,8 @@ def test_runtime_correlates_turn_diagnostics_and_background_relaxation_thread(
     llm_responses = iter(
         [
             json.dumps(
-                {
-                    "commute_constraints": [
+                constraint_update_payload(
+                    commute_constraints=[
                         {
                             "label": "Work",
                             "destination_query": "서울특별시 강남구 테헤란로 152",
@@ -897,8 +886,8 @@ def test_runtime_correlates_turn_diagnostics_and_background_relaxation_thread(
                             "transport_mode": "public_transport",
                         }
                     ],
-                    "budget_max_deposit": -50,  # silently dropped!
-                }
+                    budget_max_deposit=-50,  # silently dropped!
+                )
             ),
             "Results are sparse; looking into options.",
             "Expanded commute to 25 minutes found more homes.",

@@ -13,6 +13,7 @@ from typing import Any, Self
 
 import pandas as pd
 import pytest
+from _llm_wire_helpers import constraint_update_payload, relaxation_feedback_payload
 from housing import write_db
 
 from optihome.adapters import (
@@ -1111,42 +1112,44 @@ def test_end_to_end_headless_multiturn_relaxation_and_inspection_jsonl_trace(
         [
             # Turn 1 parse -> TOO_MANY
             json.dumps(
-                {
-                    "commute_constraints": [
+                constraint_update_payload(
+                    commute_constraints=[
                         {
                             "label": "Work",
                             "destination_query": "Teheran",
                             "max_travel_minutes": 30,
                             "priority": "required",
+                            "transport_mode": "public_transport",
                         }
                     ],
-                    "budget_max_deposit": 50_000,
-                    "housing_types": ["apartment"],
-                    "deals": ["jeonse"],
-                    "min_floor_space": 50.0,
-                }
+                    budget_max_deposit=50_000,
+                    housing_types=["apartment"],
+                    deals=["jeonse"],
+                    min_floor_space=50.0,
+                )
             ),
             # Turn 1 prompt
             "Do you have any additional commute destinations?",
             # Turn 2 parse -> 10m -> TOO_FEW
             json.dumps(
-                {
-                    "commute_constraints": [
+                constraint_update_payload(
+                    commute_constraints=[
                         {
                             "label": "Work",
                             "destination_query": "Teheran",
                             "max_travel_minutes": 10,
                             "priority": "required",
+                            "transport_mode": "public_transport",
                         }
                     ]
-                }
+                )
             ),
             # Turn 2 sparse prompt
             "Only 1 home found; exploring options in the background.",
             # Poll relaxation summary prompt
             "Relaxing commute to 25m surfaced 3 more homes (4 total).",
             # Turn 3 accept relaxation
-            json.dumps({"accept_relaxed": True}),
+            json.dumps(relaxation_feedback_payload(accept_relaxed=True)),
             # Turn 3 target reached prompt
             "Great, here are your 4 matching homes!",
         ]
