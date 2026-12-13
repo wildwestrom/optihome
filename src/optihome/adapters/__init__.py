@@ -27,6 +27,7 @@ from optihome.adapters.fastino_classifier import (
 from optihome.adapters.gemini_llm import GeminiLLMClient
 from optihome.adapters.gemini_neighborhood import GeminiNeighborhoodAssessor
 from optihome.adapters.geometry import (
+    annotate_preferred_matches,
     geojson_centroid,
     intersect_isochrones,
     intersect_required_with_preferred,
@@ -52,11 +53,13 @@ from optihome.adapters.sqlite_cache import (
     CachedIsochroneProvider,
     CachedLiveListingProvider,
     CachedNeighborhoodAssessor,
+    CachedTravelTimeProvider,
     SqliteApiCache,
     normalize_isochrone_key,
     normalize_live_listings_key,
     normalize_neighborhood_key,
     normalize_query,
+    normalize_travel_time_key,
 )
 from optihome.adapters.sqlite_session_store import (
     DEFAULT_SESSION_DB_PATH,
@@ -66,6 +69,11 @@ from optihome.adapters.sqlite_session_store import (
 )
 from optihome.adapters.traveltime_geocoder import TravelTimeGeocoder
 from optihome.adapters.traveltime_isochrone import TravelTimeIsochroneProvider
+from optihome.adapters.traveltime_time_filter import (
+    TravelTimeTimeFilterProvider,
+    estimate_straight_line_travel_minutes,
+    haversine_km,
+)
 
 __all__ = [
     "DEFAULT_ANTHROPIC_MODEL",
@@ -87,6 +95,7 @@ __all__ = [
     "CachedIsochroneProvider",
     "CachedLiveListingProvider",
     "CachedNeighborhoodAssessor",
+    "CachedTravelTimeProvider",
     "FallbackGenerativeBackend",
     "FallbackGeocoder",
     "FastinoGlideClassifier",
@@ -112,13 +121,18 @@ __all__ = [
     "SystemOneClassifier",
     "TravelTimeGeocoder",
     "TravelTimeIsochroneProvider",
+    "TravelTimeTimeFilterProvider",
+    "annotate_preferred_matches",
+    "estimate_straight_line_travel_minutes",
     "geojson_centroid",
+    "haversine_km",
     "intersect_isochrones",
     "intersect_required_with_preferred",
     "normalize_isochrone_key",
     "normalize_live_listings_key",
     "normalize_neighborhood_key",
     "normalize_query",
+    "normalize_travel_time_key",
     "rank_candidates_by_preferred",
     "resolve_session_db_path",
     "summarize_classifier_state",

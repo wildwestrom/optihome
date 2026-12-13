@@ -13,6 +13,7 @@ from optihome.domain.models import (
     HousingType,
     Priority,
     SearchCriteria,
+    SortCriterion,
 )
 
 _T = TypeVar("_T")
@@ -62,6 +63,8 @@ class ConstraintUpdate:
     clear_housing_types: bool = False
     clear_deals: bool = False
     clear_min_floor_space: bool = False
+    sort_criterion: SortCriterion | None = None
+    clear_sort_criterion: bool = False
 
 
 def _normalize_key(text: str) -> str:
@@ -186,6 +189,12 @@ def merge_criteria(current: SearchCriteria, update: ConstraintUpdate) -> SearchC
         else current.commute_constraints
     )
 
+    next_sort = (
+        SortCriterion.default()
+        if update.clear_sort_criterion
+        else (update.sort_criterion if update.sort_criterion is not None else current.sort_criterion)
+    )
+
     return SearchCriteria(
         commute_constraints=commutes,
         budget=Budget(
@@ -208,6 +217,7 @@ def merge_criteria(current: SearchCriteria, update: ConstraintUpdate) -> SearchC
         min_floor_space=_apply_field(
             current.min_floor_space, update.min_floor_space, update.clear_min_floor_space
         ),
+        sort_criterion=next_sort,
     )
 
 

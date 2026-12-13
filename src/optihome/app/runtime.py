@@ -17,6 +17,7 @@ from optihome.adapters import (
     CachedIsochroneProvider,
     CachedLiveListingProvider,
     CachedNeighborhoodAssessor,
+    CachedTravelTimeProvider,
     FallbackGenerativeBackend,
     FallbackGeocoder,
     GeminiClient,
@@ -31,6 +32,7 @@ from optihome.adapters import (
     StructuredLLMClient,
     TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
+    TravelTimeTimeFilterProvider,
 )
 from optihome.app._diagnostics import (
     call_assessor,
@@ -66,6 +68,7 @@ from optihome.domain import (
     RelaxationStatus,
     RunContext,
     SearchCriteria,
+    SortCriterion,
     TurnDiagnostics,
     candidate_key,
     filter_live_listings,
@@ -86,6 +89,7 @@ from optihome.ports import (
     NeighborhoodAssessor,
     SessionStore,
     SessionStoreError,
+    TravelTimeProvider,
 )
 
 
@@ -166,6 +170,7 @@ class OptiHomeRuntime:
         housing_db_path: str | Path | None = None,
         geocoder: Geocoder | None = None,
         isochrone_provider: IsochroneProvider | None = None,
+        travel_time_provider: TravelTimeProvider | None = None,
         housing_repo: HousingRepository | None = None,
         llm_backend: GenerativeBackend | None = None,
         llm: LLMClient | None = None,
@@ -233,6 +238,25 @@ class OptiHomeRuntime:
             shared_cache=self._api_cache,
         )
 
+        raw_travel_time: TravelTimeProvider | None
+        if travel_time_provider is not None:
+            raw_travel_time = travel_time_provider
+        elif isochrone_provider is None:
+            raw_travel_time = TravelTimeTimeFilterProvider()
+        else:
+            raw_travel_time = None
+
+        self._travel_time_provider: TravelTimeProvider | None = (
+            _bind_shared_cache(
+                raw_travel_time,
+                cached_type=CachedTravelTimeProvider,
+                wrap=lambda inner, cache: CachedTravelTimeProvider(inner=inner, cache=cache),
+                shared_cache=self._api_cache,
+            )
+            if raw_travel_time is not None
+            else None
+        )
+
         self._housing_repo: HousingRepository = (
             housing_repo
             if housing_repo is not None
@@ -279,6 +303,7 @@ class OptiHomeRuntime:
             geocoder=self._geocoder,
             isochrone_provider=self._isochrone_provider,
             housing_repo=self._housing_repo,
+            travel_time_provider=self._travel_time_provider,
             clock=self._clock,
             run_logger=self._run_logger,
         )
@@ -312,6 +337,11 @@ class OptiHomeRuntime:
     def isochrone_provider(self) -> IsochroneProvider:
         """Return the wired (cached) isochrone provider port."""
         return self._isochrone_provider
+
+    @property
+    def travel_time_provider(self) -> TravelTimeProvider | None:
+        """Return the wired (cached) travel-time matrix provider port, if enabled."""
+        return self._travel_time_provider
 
     @property
     def housing_repo(self) -> HousingRepository:
@@ -768,6 +798,42 @@ class OptiHomeRuntime:
             "inspect_candidate",
             lambda: self._wizard_controller.inspect_candidate(state),
         )
+
+    def set_sort_criterion(
+        self,
+        state: WizardState,
+        criterion: SortCriterion,
+    ) -> WizardState:
+        """Update the active ``SortCriterion`` and immediately re-order current candidates."""
+        self._ensure_run_started(state)
+        start = self._clock()
+        next_state = self._call_logged(
+            state,
+            "set_sort_criterion",
+            lambda: self._wizard_controller.set_sort_criterion(state, criterion),
+        )
+        if next_state is not state:
+            self._run_logger.log(
+                run_id=state.run_id,
+                step=state.step_number,
+                event="sort_criterion_changed",
+                payload={
+                    "previous_sort_criterion": state.criteria.sort_criterion,
+                    "sort_criterion": next_state.criteria.sort_criterion,
+                    "candidate_count": (
+                        len(next_state.last_result.candidates)
+                        if next_state.last_result is not None
+                        else 0
+                    ),
+                    "commute_minutes_estimated": (
+                        next_state.last_result.commute_minutes_estimated
+                        if next_state.last_result is not None
+                        else False
+                    ),
+                },
+                duration_ms=self._elapsed_ms(start),
+            )
+        return next_state
 
     def _failed_assessment_diagnostics(
         self,

@@ -18,6 +18,7 @@ from optihome.adapters import (
     CachedGeocoder,
     CachedIsochroneProvider,
     CachedNeighborhoodAssessor,
+    CachedTravelTimeProvider,
     HousingDBRepository,
     JevClassifier,
     SqliteApiCache,
@@ -683,6 +684,7 @@ def test_runtime_defaults_construct_concrete_adapters_with_isolated_storage(
     with OptiHomeRuntime(cache_path=cache_path, housing_db_path=db_path) as runtime:
         assert isinstance(runtime.geocoder, CachedGeocoder)
         assert isinstance(runtime.isochrone_provider, CachedIsochroneProvider)
+        assert isinstance(runtime.travel_time_provider, CachedTravelTimeProvider)
         assert isinstance(runtime.neighborhood_assessor, CachedNeighborhoodAssessor)
         assert isinstance(runtime.housing_repo, HousingDBRepository)
         assert isinstance(runtime.llm, StructuredLLMClient)
@@ -691,6 +693,7 @@ def test_runtime_defaults_construct_concrete_adapters_with_isolated_storage(
         assert isinstance(runtime.wizard_controller, WizardController)
         assert runtime.geocoder.cache is runtime.api_cache
         assert runtime.isochrone_provider.cache is runtime.api_cache
+        assert runtime.travel_time_provider.cache is runtime.api_cache
         assert runtime.neighborhood_assessor.cache is runtime.api_cache
 
 

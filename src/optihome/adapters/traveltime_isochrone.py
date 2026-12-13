@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
 from traveltimepy.requests.time_map import (
     Coordinates,
-    Cycling,
-    Driving,
-    PublicTransport,
     TimeMapArrivalSearch,
-    Walking,
 )
 
-from optihome.adapters._traveltime import get_traveltime_client, response_to_dict
+from optihome.adapters._traveltime import (
+    get_traveltime_client,
+    next_monday_morning_kst,
+    response_to_dict,
+    transport_for_mode,
+)
 from optihome.domain import (
     GeoPoint,
     IsochroneDiagnostics,
@@ -25,34 +26,11 @@ from optihome.domain import (
 )
 from optihome.ports import IsochroneError, IsochroneLookupResult
 
-KST = timezone(timedelta(hours=9))
-
-
-def _next_monday_morning_kst(now: datetime | None = None) -> datetime:
-    """Return the next Monday at 09:00 KST for deterministic weekday commute queries."""
-    base = (now or datetime.now(KST)).astimezone(KST)
-    days_ahead = (7 - base.weekday()) % 7
-    if days_ahead == 0:
-        days_ahead = 7
-    target = (base + timedelta(days=days_ahead)).replace(
-        hour=9,
-        minute=0,
-        second=0,
-        microsecond=0,
-    )
-    return target
+_next_monday_morning_kst = next_monday_morning_kst
 
 
 def _transport_for_mode(mode: TransportMode) -> Any:
-    if mode is TransportMode.PUBLIC_TRANSPORT:
-        return PublicTransport()
-    if mode is TransportMode.DRIVING:
-        return Driving()
-    if mode is TransportMode.WALKING:
-        return Walking()
-    if mode is TransportMode.CYCLING:
-        return Cycling()
-    raise IsochroneError(f"지원하지 않는 이동 수단입니다: {mode}")
+    return transport_for_mode(mode, error_factory=IsochroneError)
 
 
 class TravelTimeIsochroneProvider:

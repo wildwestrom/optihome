@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
@@ -28,6 +29,7 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
     TransportMode,
     classify_outcome,
 )
@@ -421,3 +423,51 @@ def test_duplicate_label_second_commute_in_wizard_preserves_both_and_disambiguat
     assert next_state.criteria.commute_constraints[1].label == "직장 (2)"
     assert next_state.criteria.commute_constraints[1].destination_query == "서울특별시 영등포구 여의대로 108"
     assert next_state.criteria.commute_constraints[1].priority is Priority.PREFERRED
+
+
+def test_sort_only_chat_reply_reorders_immediately_without_rescanning_or_marking_topic() -> None:
+    work = CommuteConstraint(
+        label="직장",
+        destination_query="강남역",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    llm = FakeLLMClient(
+        [
+            ConstraintUpdate(commute_constraints=(work,)),
+            ConstraintUpdate(sort_criterion=SortCriterion.lowest_price()),
+        ]
+    )
+    classifier = FakeClassifier([QuestionTopic.BUDGET])
+    search = FakeSearchService([20])
+    controller = WizardController(search_service=search, llm=llm, classifier=classifier)
+
+    s1 = controller.handle_reply(controller.initial_state(), "강남역 30분 이내")
+    assert s1.current_topic is QuestionTopic.BUDGET
+    assert len(search.calls) == 1
+    assert s1.last_result is not None
+    # FakeSearchService assigns increasing latest_amount_manwon (10_000, 11_000, ...);
+    # reverse them to confirm sort-only turn re-orders immediately.
+    reversed_result = SearchResult(
+        resolved_constraints=s1.last_result.resolved_constraints,
+        required_intersection_geojson=s1.last_result.required_intersection_geojson,
+        candidates=list(reversed(s1.last_result.candidates)),
+        outcome=s1.last_result.outcome,
+        total_matching_transactions=s1.last_result.total_matching_transactions,
+    )
+    s1_rev = replace(s1, last_result=reversed_result)
+
+    s2 = controller.handle_reply(s1_rev, "가격 낮은 순으로 정렬해줘")
+    # Did not re-run search_service.search, did not falsely answer BUDGET topic
+    assert len(search.calls) == 1
+    assert s2.criteria.sort_criterion == SortCriterion.lowest_price()
+    assert s2.current_topic is QuestionTopic.BUDGET
+    assert QuestionTopic.BUDGET not in s2.answered_topics
+    assert s2.last_result is not None
+    prices = [c.latest_amount_manwon for c in s2.last_result.candidates]
+    assert prices == sorted(prices)
+
+    # Direct UI set_sort_criterion switches to largest_floor_space cleanly
+    s3 = controller.set_sort_criterion(s2, SortCriterion.largest_floor_space())
+    assert s3.criteria.sort_criterion == SortCriterion.largest_floor_space()
+    assert len(search.calls) == 1

@@ -20,9 +20,11 @@ from optihome.domain import (
     Priority,
     SearchCriteria,
     SearchOutcome,
+    SortCriterion,
     Transaction,
     TransportMode,
 )
+from optihome.ports import TravelTimeError
 
 
 def _rect(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> dict[str, Any]:
@@ -364,3 +366,118 @@ def test_search_raises_when_no_required_constraints_provided() -> None:
                 budget=Budget(),
             )
         )
+
+
+class _StubTravelTimeProvider:
+    def __init__(
+        self,
+        durations_by_dest: Mapping[tuple[float, float], Mapping[int, int | None]] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self._durations = {
+            k: dict(v) for k, v in (durations_by_dest or {}).items()
+        }
+        self._error = error
+        self.calls: int = 0
+
+    def get_travel_minutes(
+        self,
+        *,
+        origins: Mapping[int, GeoPoint],
+        destination: GeoPoint,
+        max_travel_minutes: int,
+        transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
+    ) -> dict[int, int | None]:
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        mapping = self._durations.get((destination.lat, destination.lon), {})
+        return {loc_id: mapping.get(loc_id) for loc_id in origins}
+
+
+def test_search_service_shortest_commute_uses_travel_time_provider_and_re_sorts_without_requery() -> (
+    None
+):
+    dest = GeocodedLocation(query="Work", lat=37.50, lon=127.03, road_address="Work Road")
+    iso = _rect(127.00, 37.49, 127.06, 37.53)
+    txs = [
+        _sample_tx(1, lon=127.01, lat=37.50, amount=40_000),
+        _sample_tx(2, lon=127.02, lat=37.50, amount=20_000),
+        _sample_tx(3, lon=127.03, lat=37.50, amount=30_000),
+        _sample_tx(4, lon=127.04, lat=37.50, amount=10_000),
+    ]
+    repo = _SpatialStubHousingRepo(txs)
+    tt_provider = _StubTravelTimeProvider(
+        {(dest.lat, dest.lon): {1: 25, 2: 12, 3: None, 4: 18}}
+    )
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=repo,
+        travel_time_provider=tt_provider,
+    )
+    work = CommuteConstraint(
+        label="직장",
+        destination_query="Work",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    criteria = SearchCriteria(
+        commute_constraints=(work,),
+        budget=Budget(),
+        sort_criterion=SortCriterion.shortest_commute(),
+    )
+
+    res = service.search(criteria)
+    # Ordered by TravelTime minutes asc (12, 18, 25), unreachable (None) strictly last
+    assert [c.location_id for c in res.candidates] == [2, 4, 1, 3]
+    assert res.commute_minutes_estimated is False
+    assert res.candidates[0].commute_minutes == (("직장", 12),)
+    assert res.candidates[3].commute_minutes == ()
+    assert len(repo.queried_areas) == 1
+
+    # Re-sorting to lowestPrice re-orders without querying housing_repo again
+    price_res = service.re_sort_result(
+        res,
+        SearchCriteria(
+            commute_constraints=(work,),
+            budget=Budget(),
+            sort_criterion=SortCriterion.lowest_price(),
+        ),
+    )
+    assert [c.location_id for c in price_res.candidates] == [4, 2, 3, 1]
+    assert len(repo.queried_areas) == 1
+
+
+def test_search_service_shortest_commute_falls_back_to_straight_line_when_api_unavailable() -> None:
+    dest = GeocodedLocation(query="Work", lat=37.50, lon=127.00)
+    iso = _rect(126.99, 37.49, 127.20, 37.60)
+    txs = [
+        _sample_tx(1, lon=127.15, lat=37.58),  # farthest
+        _sample_tx(2, lon=127.005, lat=37.502),  # closest
+        _sample_tx(3, lon=127.05, lat=37.53),  # middle
+    ]
+    service = SearchService(
+        geocoder=_StubGeocoder({"Work": dest}),
+        isochrone_provider=_StubIsochroneProvider({(dest.lat, dest.lon): iso}),
+        housing_repo=_SpatialStubHousingRepo(txs),
+        travel_time_provider=_StubTravelTimeProvider(error=TravelTimeError("API unavailable")),
+    )
+    work = CommuteConstraint(
+        label="직장",
+        destination_query="Work",
+        max_travel_minutes=60,
+        priority=Priority.REQUIRED,
+    )
+
+    res = service.search(
+        SearchCriteria(
+            commute_constraints=(work,),
+            budget=Budget(),
+            sort_criterion=SortCriterion.shortest_commute(),
+        )
+    )
+    assert res.commute_minutes_estimated is True
+    assert [c.location_id for c in res.candidates] == [2, 3, 1]
+    assert all(c.commute_minutes_for("직장") is not None for c in res.candidates)

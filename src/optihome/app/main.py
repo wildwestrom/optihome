@@ -78,6 +78,8 @@ def _bind_session(session_id: str, state: WizardState) -> tuple[str, WizardState
     st.session_state["session_id"] = session_id
     st.session_state["wizard_state"] = state
     st.session_state.pop("last_map_click_sig", None)
+    st.session_state.pop("_ranked_results_synced_sort_criterion", None)
+    st.session_state.pop("ranked_results_sort_criterion", None)
     _write_session_query_param(session_id)
     return session_id, state
 
@@ -224,16 +226,26 @@ def run() -> None:
             and state.last_result is not None
             and state.last_result.candidates
         ):
-            clicked_ranked_key = render_ranked_results(
+            results_action = render_ranked_results(
                 state.last_result,
+                sort_criterion=state.criteria.sort_criterion,
+                commute_constraints=state.criteria.commute_constraints,
                 selected_candidate_key=state.selected_candidate_key,
             )
-            if clicked_ranked_key is not None:
+            if results_action.selected_sort_criterion is not None:
+                with st.spinner("정렬 기준을 적용하고 있어요..."):
+                    next_state = runtime.set_sort_criterion(
+                        state,
+                        results_action.selected_sort_criterion,
+                    )
+                    _commit_wizard_state(runtime, session_id, next_state)
+                st.rerun()
+            elif results_action.selected_candidate_key is not None:
                 _select_candidate_and_rerun(
                     runtime,
                     session_id,
                     state,
-                    clicked_ranked_key,
+                    results_action.selected_candidate_key,
                     source=CandidateSelectionSource.RANKED_LIST,
                 )
 

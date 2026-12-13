@@ -94,6 +94,7 @@ class CommuteFitItem:
     priority: Priority
     transport_mode: TransportMode
     satisfied: bool
+    travel_minutes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +266,7 @@ def build_candidate_inspection(
                 if c.priority is Priority.REQUIRED
                 else c.label in matched_preferred
             ),
+            travel_minutes=candidate.commute_minutes_for(c.label),
         )
         for c in criteria.commute_constraints
     )

@@ -4,15 +4,15 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `SortCriterion` (`default`, `shortestCommute(destinationLabel)`, `lowestPrice`, `largestFloorSpace`), `commuteKey`, and `sortCandidates` match `Spec.Sorting`:
+- [x] `SortCriterion` (`default`, `shortestCommute(destinationLabel)`, `lowestPrice`, `largestFloorSpace`), `commuteKey`, and `sortCandidates` match `Spec.Sorting`:
   - `default` ranks by matched `Priority.preferred` count descending, then `transactionCount` descending.
   - `shortestCommute` minimizes maximum travel minutes across `Priority.required` constraints (tie-breaking by sum of minutes), falling back to `Priority.preferred` or `default` when no required constraints exist, supporting optional `destinationLabel` targeting (matching `required` or `preferred`), and placing candidates with missing travel times strictly last.
   - `lowestPrice` groups by `Deal` (`wolse`, `jeonse`, `sale`), sorting `wolse` by `latestMonthlyRentManwon` ascending then `latestAmountManwon` ascending, and `jeonse`/`sale` by `latestAmountManwon` ascending.
   - `largestFloorSpace` sorts by `latestFloorSpace` descending with missing floor space (`none`) strictly last.
   - All non-default criteria break ties using `default` ordering and preserve a permutation of the input candidates.
-- [ ] TravelTime's Time Filter API computes per-candidate transit/driving `travelMinutes` (cached in SQLite), falling back to straight-line distance only if the API is unavailable.
-- [ ] Natural-language sort requests in chat update the active `SortCriterion` and re-order candidates immediately without requiring new filter constraints.
-- [ ] A manual sort selector in the results UI reflects and updates the active `SortCriterion`, and ranked cards display computed commute durations when available.
-- [ ] Unit and oracle tests verify `sortCandidates` and `commuteKey` against all `Spec.Sorting` claims.
+- [x] TravelTime's Time Filter API computes per-candidate transit/driving `travelMinutes` (cached in SQLite), falling back to straight-line distance only if the API is unavailable.
+- [x] Natural-language sort requests in chat update the active `SortCriterion` and re-order candidates immediately without requiring new filter constraints.
+- [x] A manual sort selector in the results UI reflects and updates the active `SortCriterion`, and ranked cards display computed commute durations when available.
+- [x] Unit and oracle tests verify `sortCandidates` and `commuteKey` against all `Spec.Sorting` claims.

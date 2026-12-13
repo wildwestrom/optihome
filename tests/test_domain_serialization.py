@@ -32,8 +32,11 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
+    SortKind,
     TransportMode,
     canonical_json,
+    deserialize_search_criteria,
     precision_caveat,
     serialize_domain,
 )
@@ -203,6 +206,7 @@ def test_serialize_candidate_and_relaxation_attempt() -> None:
         latest_floor_space=59.845,
         latest_contract_date="2026-10-15",
         matched_preferred=("Gym", "Park"),
+        commute_minutes=(("Work", 18), ("Gym", 9)),
     )
     assert serialize_domain(candidate) == {
         "location_id": 101,
@@ -220,6 +224,7 @@ def test_serialize_candidate_and_relaxation_attempt() -> None:
         "latest_floor_space_m2": 59.845,
         "latest_contract_date": "2026-10-15",
         "matched_preferred_commutes": ["Gym", "Park"],
+        "commute_minutes": {"Gym": 9, "Work": 18},
     }
 
     exact = Candidate(
@@ -404,3 +409,46 @@ def test_all_adapters_and_cache_key_share_canonical_schema() -> None:
     assert cache_payload["criteria"]["housing_types"] == expected_criteria["housing_types"]
     assert cache_payload["criteria"]["deals"] == expected_criteria["deals"]
     assert set(cache_payload["candidate"].keys()) <= set(assessor_sent["candidate"].keys())
+
+
+def test_serialize_and_deserialize_sort_criterion_backward_compatible() -> None:
+    crit = SortCriterion.shortest_commute("직장")
+    assert serialize_domain(SortKind.SHORTEST_COMMUTE) == "shortest_commute"
+    assert serialize_domain(crit) == {"kind": "shortest_commute", "destination_label": "직장"}
+
+    sc = SearchCriteria(
+        commute_constraints=(
+            CommuteConstraint(
+                label="직장",
+                destination_query="강남역",
+                max_travel_minutes=30,
+                priority=Priority.REQUIRED,
+            ),
+        ),
+        budget=Budget(max_deposit=50_000),
+        sort_criterion=crit,
+    )
+    encoded = serialize_domain(sc)
+    assert encoded["sort_criterion"] == {"kind": "shortest_commute", "destination_label": "직장"}
+    assert deserialize_search_criteria(encoded) == sc
+
+    # Legacy serialized criteria without sort_criterion defaults to SortCriterion.default()
+    legacy = dict(encoded)
+    legacy.pop("sort_criterion")
+    restored_legacy = deserialize_search_criteria(legacy)
+    assert restored_legacy.sort_criterion == SortCriterion.default()
+
+    # Neighborhood cache key ignores sort_criterion changes
+    cand = Candidate(
+        location_id=1,
+        housing_type=HousingType.APARTMENT,
+        deal=Deal.JEONSE,
+        precision=Precision.JIBUN,
+        transaction_count=1,
+    )
+    sc_default = SearchCriteria(
+        commute_constraints=sc.commute_constraints,
+        budget=sc.budget,
+        sort_criterion=SortCriterion.default(),
+    )
+    assert normalize_neighborhood_key(cand, sc) == normalize_neighborhood_key(cand, sc_default)

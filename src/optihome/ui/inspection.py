@@ -208,9 +208,12 @@ def render_candidate_inspection_card(
                 )
                 priority_label = _PRIORITY_LABELS.get(fit.priority, fit.priority.value)
                 status = "조건 충족" if fit.satisfied else "기준 초과"
+                duration_part = (
+                    f"{fit.travel_minutes}분 · " if fit.travel_minutes is not None else ""
+                )
                 commute_lines.append(
                     f"- **[{priority_label}] {fit.label}** "
-                    f"({fit.max_travel_minutes}분 이내, {mode_label}): {status}"
+                    f"({fit.max_travel_minutes}분 이내, {mode_label}): {duration_part}{status}"
                 )
             st.markdown("**통근 적합도**\n" + "\n".join(commute_lines))
 

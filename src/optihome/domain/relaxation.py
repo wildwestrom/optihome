@@ -280,4 +280,5 @@ def revert_relaxation_actions(
             if RelaxationAction.LOWER_MIN_FLOOR_SPACE in reverted
             else relaxed.min_floor_space
         ),
+        sort_criterion=relaxed.sort_criterion,
     )

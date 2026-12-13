@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import streamlit as st
@@ -11,6 +12,7 @@ from optihome.domain import (
     MAX_CANDIDATES,
     Candidate,
     CandidateKey,
+    CommuteConstraint,
     Deal,
     HousingType,
     Priority,
@@ -21,6 +23,8 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
+    SortKind,
     TransportMode,
     candidate_key,
 )
@@ -68,12 +72,89 @@ _PRIORITY_LABELS: dict[Priority, str] = {
 }
 
 
+_SORT_WIDGET_KEY = "ranked_results_sort_criterion"
+_SORT_SYNCED_KEY = "_ranked_results_synced_sort_criterion"
+
+
 @dataclass(frozen=True, slots=True)
 class WizardAction:
     """User action emitted by the guided wizard step card."""
 
     submitted_text: str | None = None
     reset_clicked: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RankedResultsAction:
+    """User action emitted by the ranked candidate results card."""
+
+    selected_candidate_key: CandidateKey | None = None
+    selected_sort_criterion: SortCriterion | None = None
+
+
+def format_sort_criterion(
+    criterion: SortCriterion,
+    *,
+    multi_destination: bool = False,
+) -> str:
+    """Return a concise Korean display label for ``criterion``."""
+    if criterion.kind is SortKind.DEFAULT:
+        return "기본 정렬 (추천순)"
+    if criterion.kind is SortKind.SHORTEST_COMMUTE:
+        if criterion.destination_label:
+            return f"통근시간 짧은 순 ({criterion.destination_label})"
+        return "통근시간 짧은 순 (전체)" if multi_destination else "통근시간 짧은 순"
+    if criterion.kind is SortKind.LOWEST_PRICE:
+        return "가격 낮은 순"
+    return "전용면적 넓은 순"
+
+
+def build_sort_options(
+    constraints: Sequence[CommuteConstraint],
+    active_sort: SortCriterion,
+) -> list[SortCriterion]:
+    """Return ordered ``SortCriterion`` options for the manual results sort selector."""
+    options: list[SortCriterion] = [
+        SortCriterion.default(),
+        SortCriterion.shortest_commute(),
+    ]
+    if len(constraints) >= 2:
+        seen_labels: set[str] = set()
+        for constraint in constraints:
+            if constraint.label not in seen_labels:
+                seen_labels.add(constraint.label)
+                options.append(SortCriterion.shortest_commute(constraint.label))
+    options.append(SortCriterion.lowest_price())
+    options.append(SortCriterion.largest_floor_space())
+
+    if active_sort not in options:
+        insert_at = options.index(SortCriterion.shortest_commute()) + 1
+        options.insert(insert_at, active_sort)
+    return options
+
+
+def _format_candidate_commute_durations(
+    candidate: Candidate,
+    constraints: Sequence[CommuteConstraint],
+    *,
+    estimated: bool,
+) -> str:
+    if not candidate.commute_minutes:
+        return ""
+    durations = candidate.commute_minutes_map
+    ordered_labels = [c.label for c in constraints if c.label in durations]
+    seen = set(ordered_labels)
+    for label, _ in candidate.commute_minutes:
+        if label not in seen:
+            ordered_labels.append(label)
+            seen.add(label)
+    if not ordered_labels:
+        return ""
+    if estimated:
+        parts = [f"{label} 약 {durations[label]}분" for label in ordered_labels]
+        return f"예상 통근(직선거리): {' · '.join(parts)}"
+    parts = [f"{label} {durations[label]}분" for label in ordered_labels]
+    return f"통근: {' · '.join(parts)}"
 
 
 def _step_heading(state: WizardState) -> str:
@@ -210,10 +291,15 @@ def render_active_constraints(
             if criteria.min_floor_space is not None
             else "_무관_"
         )
+        sort_text = format_sort_criterion(
+            criteria.sort_criterion,
+            multi_destination=len(criteria.commute_constraints) >= 2,
+        )
         st.markdown(
             f"**거래 유형:** {deals_text}  \n"
             f"**주택 유형:** {housing_text}  \n"
-            f"**최소 전용면적:** {floor_text}"
+            f"**최소 전용면적:** {floor_text}  \n"
+            f"**정렬 기준:** {sort_text}"
         )
 
         if locked_relaxations:
@@ -228,18 +314,55 @@ def render_active_constraints(
 def render_ranked_results(
     result: SearchResult,
     *,
+    sort_criterion: SortCriterion | None = None,
+    commute_constraints: Sequence[CommuteConstraint] | None = None,
     max_display: int = MAX_CANDIDATES,
     max_map_markers: int | None = DEFAULT_MAX_MAP_MARKERS,
     selected_candidate_key: CandidateKey | None = None,
-) -> CandidateKey | None:
-    """Render ranked candidate listings once ``SearchOutcome.TARGET_REACHED`` is reached.
+) -> RankedResultsAction:
+    """Render ranked candidate listings and manual sort selector once results are ready.
 
-    Returns the ``CandidateKey`` of the ranked candidate whose Inspect button was
-    clicked on this render, or ``None`` if no ranked candidate was clicked.
+    Returns a ``RankedResultsAction`` carrying either an Inspect button click or a
+    newly selected ``SortCriterion`` from the manual sort selector.
     """
+    active_sort = sort_criterion if sort_criterion is not None else SortCriterion.default()
     clicked_key: CandidateKey | None = None
+    changed_sort: SortCriterion | None = None
+    constraints: Sequence[CommuteConstraint] = (
+        commute_constraints
+        if commute_constraints is not None
+        else tuple(rc.constraint for rc in result.resolved_constraints)
+    )
+    multi_destination = len(constraints) >= 2
+    sort_options = build_sort_options(constraints, active_sort)
+
+    if (
+        st.session_state.get(_SORT_SYNCED_KEY) != active_sort
+        or st.session_state.get(_SORT_WIDGET_KEY) not in sort_options
+    ):
+        st.session_state[_SORT_WIDGET_KEY] = active_sort
+        st.session_state[_SORT_SYNCED_KEY] = active_sort
+
     with st.container(border=True):
         st.subheader("추천 후보 단지")
+        selected_sort = st.selectbox(
+            "정렬 기준",
+            options=sort_options,
+            index=sort_options.index(active_sort),
+            format_func=lambda opt: format_sort_criterion(
+                opt, multi_destination=multi_destination
+            ),
+            key=_SORT_WIDGET_KEY,
+        )
+        if selected_sort != active_sort:
+            st.session_state[_SORT_SYNCED_KEY] = selected_sort
+            changed_sort = selected_sort
+
+        if result.commute_minutes_estimated and active_sort.kind is SortKind.SHORTEST_COMMUTE:
+            st.caption(
+                "TravelTime API를 사용할 수 없어 직선거리 기반 예상 통근시간으로 정렬했습니다."
+            )
+
         total = len(result.candidates)
         is_map_capped = max_map_markers is not None and total > max_map_markers
         if total > max_display:
@@ -267,6 +390,12 @@ def render_ranked_results(
                 if cand.matched_preferred
                 else ""
             )
+            commute_line = _format_candidate_commute_durations(
+                cand,
+                constraints,
+                estimated=result.commute_minutes_estimated,
+            )
+            commute_md = f"  \n{commute_line}" if commute_line else ""
             cand_key = candidate_key(cand)
             is_selected = cand_key == selected_candidate_key
             btn_key = (
@@ -280,7 +409,7 @@ def render_ranked_results(
                     f"**{rank}. {name}**  \n"
                     f"{cand.address} · {_HOUSING_LABELS[cand.housing_type]} · "
                     f"{_DEAL_LABELS[cand.deal]}  \n"
-                    f"{_format_candidate_price(cand)} · {area}{preferred_suffix}"
+                    f"{_format_candidate_price(cand)} · {area}{preferred_suffix}{commute_md}"
                 )
             with action_col:
                 if st.button(
@@ -291,4 +420,7 @@ def render_ranked_results(
                 ):
                     clicked_key = cand_key
 
-    return clicked_key
+    return RankedResultsAction(
+        selected_candidate_key=clicked_key,
+        selected_sort_criterion=changed_sort,
+    )

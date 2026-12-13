@@ -42,6 +42,8 @@ from optihome.domain.models import (
     HousingType,
     Priority,
     SearchCriteria,
+    SortCriterion,
+    SortKind,
     TransportMode,
 )
 from optihome.domain.relaxation import RelaxationAttempt, RelaxationDecision
@@ -102,6 +104,13 @@ def _serialize_commute_constraint(constraint: CommuteConstraint) -> dict[str, An
     }
 
 
+def _serialize_sort_criterion(criterion: SortCriterion) -> dict[str, Any]:
+    return {
+        "kind": criterion.kind.value,
+        "destination_label": criterion.destination_label,
+    }
+
+
 def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
     return {
         "commute_constraints": [
@@ -111,6 +120,7 @@ def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
         "housing_types": _sorted_unique_enum_values(criteria.housing_types),
         "deals": _sorted_unique_enum_values(criteria.deals),
         "min_floor_space_m2": _optional_finite_float(criteria.min_floor_space),
+        "sort_criterion": _serialize_sort_criterion(criteria.sort_criterion),
     }
 
 
@@ -138,6 +148,9 @@ def _serialize_candidate(candidate: Candidate) -> dict[str, Any]:
         "latest_floor_space_m2": _optional_finite_float(candidate.latest_floor_space),
         "latest_contract_date": candidate.latest_contract_date,
         "matched_preferred_commutes": list(candidate.matched_preferred),
+        "commute_minutes": {
+            label: int(minutes) for label, minutes in sorted(candidate.commute_minutes)
+        },
     }
 
 
@@ -465,6 +478,7 @@ _SERIALIZERS: dict[type[Any], _DomainSerializer] = {
     RunContext: _serialize_run_context,
     SearchCriteria: _serialize_search_criteria,
     SearchDiagnostics: _serialize_search_diagnostics,
+    SortCriterion: _serialize_sort_criterion,
     TransactionFunnel: _serialize_transaction_funnel,
     TurnDiagnostics: _serialize_turn_diagnostics,
 }
@@ -498,6 +512,7 @@ def serialize_domain(
         | RunContext
         | SearchCriteria
         | SearchDiagnostics
+        | SortCriterion
         | TransactionFunnel
         | TurnDiagnostics
     ),
@@ -588,10 +603,20 @@ def deserialize_search_criteria(data: Mapping[str, Any]) -> SearchCriteria:
     raw_floor = data.get("min_floor_space_m2")
     min_floor_space = float(raw_floor) if raw_floor is not None else None
 
+    raw_sort = data.get("sort_criterion")
+    if isinstance(raw_sort, Mapping):
+        kind = SortKind(raw_sort.get("kind", SortKind.DEFAULT.value))
+        raw_dest = raw_sort.get("destination_label")
+        dest_label = str(raw_dest) if raw_dest is not None else None
+        sort_criterion = SortCriterion(kind=kind, destination_label=dest_label)
+    else:
+        sort_criterion = SortCriterion.default()
+
     return SearchCriteria(
         commute_constraints=commutes,
         budget=budget,
         housing_types=housing_types,
         deals=deals,
         min_floor_space=min_floor_space,
+        sort_criterion=sort_criterion,
     )

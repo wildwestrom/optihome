@@ -38,6 +38,7 @@ from optihome.ports.neighborhood import (
     NeighborhoodAssessor,
 )
 from optihome.ports.session import SessionStore, SessionStoreError
+from optihome.ports.travel_time import TravelTimeError, TravelTimeProvider
 
 __all__ = [
     "ClassificationError",
@@ -70,4 +71,6 @@ __all__ = [
     "SessionStore",
     "SessionStoreError",
     "TopicClassificationResult",
+    "TravelTimeError",
+    "TravelTimeProvider",
 ]

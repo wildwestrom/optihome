@@ -25,6 +25,7 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
     TransportMode,
     serialize_domain,
 )
@@ -527,3 +528,42 @@ def test_classifier_prompts_omit_detached_housing_type() -> None:
     assert "다가구" not in relax_desc
     assert "아파트" in relax_desc
     assert "오피스텔" in relax_desc
+
+
+def test_llm_parse_constraints_extracts_sort_criterion_and_drops_invalid_dest_label() -> None:
+    payload = {
+        "commute_constraints": [],
+        "sort_criterion": {
+            "kind": "shortest_commute",
+            "destination_label": "  배우자 직장  ",
+        },
+    }
+    fake_client = _FakeGeminiClient(text=json.dumps(payload))
+    llm = GeminiLLMClient(client_factory=lambda: fake_client)
+
+    res = llm.parse_constraints_with_diagnostics(
+        "배우자 직장 기준으로 최소 통근시간 순으로 정렬해주세요",
+        current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+        current_topic=None,
+    )
+    assert res.value.sort_criterion == SortCriterion.shortest_commute("배우자 직장")
+    assert res.diagnostics.dropped_fields == ()
+
+    # Non-shortest_commute with stray destination_label normalizes label to None and logs drop
+    payload_bad = {
+        "commute_constraints": [],
+        "sort_criterion": {
+            "kind": "lowest_price",
+            "destination_label": "직장",
+        },
+    }
+    fake_client_bad = _FakeGeminiClient(text=json.dumps(payload_bad))
+    llm_bad = GeminiLLMClient(client_factory=lambda: fake_client_bad)
+    res_bad = llm_bad.parse_constraints_with_diagnostics(
+        "가격 낮은 순으로 정렬해줘",
+        current_criteria=SearchCriteria(commute_constraints=(), budget=Budget()),
+        current_topic=None,
+    )
+    assert res_bad.value.sort_criterion == SortCriterion.lowest_price()
+    assert len(res_bad.diagnostics.dropped_fields) == 1
+    assert res_bad.diagnostics.dropped_fields[0].field == "sort_criterion.destination_label"

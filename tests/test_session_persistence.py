@@ -6,6 +6,7 @@ import json
 import math
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,7 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
     Transaction,
     TransportMode,
     candidate_key,
@@ -248,12 +250,40 @@ def test_wizard_state_round_trip_initial_and_rich_state() -> None:
     assert restored_rich.last_result is not None
     assert restored_rich.last_result.preferred_overlap_geojson == _SAMPLE_POLYGON
 
-    # Older v1 snapshots without preferred_overlap_geojson deserialize cleanly to None
+    # Older v1 snapshots without preferred_overlap_geojson, sort_criterion, commute_minutes,
+    # or commute_minutes_estimated deserialize cleanly to backward-compatible defaults.
     legacy_doc = json.loads(payload)
+    legacy_doc["state"]["criteria"].pop("sort_criterion", None)
     legacy_doc["state"]["last_result"].pop("preferred_overlap_geojson", None)
+    legacy_doc["state"]["last_result"].pop("commute_minutes_estimated", None)
+    for cand_obj in legacy_doc["state"]["last_result"]["candidates"]:
+        cand_obj.pop("commute_minutes", None)
     restored_legacy = deserialize_wizard_state(json.dumps(legacy_doc))
+    assert restored_legacy.criteria.sort_criterion == SortCriterion.default()
     assert restored_legacy.last_result is not None
     assert restored_legacy.last_result.preferred_overlap_geojson is None
+    assert restored_legacy.last_result.commute_minutes_estimated is False
+    assert restored_legacy.last_result.candidates[0].commute_minutes == ()
+
+    # Round-trip explicit sort_criterion, commute_minutes, and commute_minutes_estimated
+    sorted_state = replace(
+        rich,
+        criteria=replace(rich.criteria, sort_criterion=SortCriterion.shortest_commute("직장")),
+        last_result=replace(
+            rich.last_result,
+            candidates=[
+                replace(rich.last_result.candidates[0], commute_minutes=(("직장", 18), ("헬스장", 9))),
+                *rich.last_result.candidates[1:],
+            ],
+            commute_minutes_estimated=True,
+        ),
+    )
+    restored_sorted = deserialize_wizard_state(serialize_wizard_state(sorted_state))
+    assert restored_sorted == sorted_state
+    assert restored_sorted.criteria.sort_criterion == SortCriterion.shortest_commute("직장")
+    assert restored_sorted.last_result is not None
+    assert restored_sorted.last_result.candidates[0].commute_minutes == (("직장", 18), ("헬스장", 9))
+    assert restored_sorted.last_result.commute_minutes_estimated is True
 
 
 def test_wizard_state_round_trip_preserves_none_vs_empty_criteria_and_normalizes_nan() -> None:

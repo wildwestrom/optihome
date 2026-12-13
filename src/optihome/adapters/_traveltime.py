@@ -3,15 +3,56 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from traveltime import client as default_traveltime_client
+from traveltimepy.requests.transportation import (
+    Cycling,
+    Driving,
+    PublicTransport,
+    Walking,
+)
 
 from optihome.adapters import _env
+from optihome.domain import TransportMode
+
+KST = timezone(timedelta(hours=9))
 
 
 class TravelTimeClientError(RuntimeError):
     """Default exception raised when TravelTime client setup or response parsing fails."""
+
+
+def next_monday_morning_kst(now: datetime | None = None) -> datetime:
+    """Return the next Monday at 09:00 KST for deterministic weekday commute queries."""
+    base = (now or datetime.now(KST)).astimezone(KST)
+    days_ahead = (7 - base.weekday()) % 7
+    if days_ahead == 0:
+        days_ahead = 7
+    return (base + timedelta(days=days_ahead)).replace(
+        hour=9,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+
+
+def transport_for_mode(
+    mode: TransportMode,
+    *,
+    error_factory: Callable[[str], Exception] = TravelTimeClientError,
+) -> Any:
+    """Map domain ``TransportMode`` to its ``traveltimepy`` transportation object."""
+    if mode is TransportMode.PUBLIC_TRANSPORT:
+        return PublicTransport()
+    if mode is TransportMode.DRIVING:
+        return Driving()
+    if mode is TransportMode.WALKING:
+        return Walking()
+    if mode is TransportMode.CYCLING:
+        return Cycling()
+    raise error_factory(f"지원하지 않는 이동 수단입니다: {mode}")
 
 
 def get_traveltime_client(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -74,6 +74,47 @@ class SearchOutcome(StrEnum):
     TOO_FEW = "too_few"
     TARGET_REACHED = "target_reached"
     TOO_MANY = "too_many"
+
+
+class SortKind(StrEnum):
+    """How matching housing candidates are ordered for presentation (``Spec.Sorting``)."""
+
+    DEFAULT = "default"
+    SHORTEST_COMMUTE = "shortest_commute"
+    LOWEST_PRICE = "lowest_price"
+    LARGEST_FLOOR_SPACE = "largest_floor_space"
+
+
+@dataclass(frozen=True, slots=True)
+class SortCriterion:
+    """Candidate sorting criterion mirroring ``Spec.Sorting.SortCriterion``."""
+
+    kind: SortKind = SortKind.DEFAULT
+    destination_label: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind is not SortKind.SHORTEST_COMMUTE and self.destination_label is not None:
+            object.__setattr__(self, "destination_label", None)
+
+    @classmethod
+    def default(cls) -> SortCriterion:
+        """Return the default relevance ordering."""
+        return cls(kind=SortKind.DEFAULT)
+
+    @classmethod
+    def shortest_commute(cls, destination_label: str | None = None) -> SortCriterion:
+        """Return shortest-commute ordering, optionally targeting a single destination label."""
+        return cls(kind=SortKind.SHORTEST_COMMUTE, destination_label=destination_label)
+
+    @classmethod
+    def lowest_price(cls) -> SortCriterion:
+        """Return lowest-price ordering grouped by deal type."""
+        return cls(kind=SortKind.LOWEST_PRICE)
+
+    @classmethod
+    def largest_floor_space(cls) -> SortCriterion:
+        """Return largest-floor-space ordering with missing floor space strictly last."""
+        return cls(kind=SortKind.LARGEST_FLOOR_SPACE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +244,19 @@ class Candidate:
     latest_floor_space: float | None = None
     latest_contract_date: str = ""
     matched_preferred: tuple[str, ...] = ()
+    commute_minutes: tuple[tuple[str, int], ...] = ()
+
+    def commute_minutes_for(self, label: str) -> int | None:
+        """Return computed travel duration in minutes for ``label``, or ``None`` if missing."""
+        for item_label, minutes in self.commute_minutes:
+            if item_label == label:
+                return minutes
+        return None
+
+    @property
+    def commute_minutes_map(self) -> dict[str, int]:
+        """Return a dict mapping constraint label to computed travel minutes."""
+        return dict(self.commute_minutes)
 
     @classmethod
     def from_transactions_with_diagnostics(
@@ -404,6 +458,7 @@ class SearchCriteria:
     housing_types: tuple[HousingType, ...] | None = None
     deals: tuple[Deal, ...] | None = None
     min_floor_space: float | None = None
+    sort_criterion: SortCriterion = field(default_factory=SortCriterion.default)
 
     @property
     def has_required_commute(self) -> bool:
@@ -422,3 +477,4 @@ class SearchResult:
     total_matching_transactions: int
     diagnostics: SearchDiagnostics | None = None
     preferred_overlap_geojson: dict[str, Any] | None = None
+    commute_minutes_estimated: bool = False

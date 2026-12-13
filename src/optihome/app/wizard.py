@@ -39,6 +39,7 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
     TurnDiagnostics,
     apply_relaxation_action,
     build_candidate_inspection,
@@ -46,6 +47,7 @@ from optihome.domain import (
     merge_criteria,
     resolve_outcome,
     revert_relaxation_actions,
+    sort_candidates,
     topics_populated_by,
 )
 from optihome.ports import Classifier, LLMClient, LLMError
@@ -105,6 +107,13 @@ class _ReconciledInspection:
     live_listings_diagnostics: LiveListingDiagnostics | None = None
 
 
+def _filter_criteria_changed(a: SearchCriteria, b: SearchCriteria) -> bool:
+    """Return whether filter dimensions (ignoring ``sort_criterion``) differ between ``a`` and ``b``."""
+    return replace(a, sort_criterion=SortCriterion.default()) != replace(
+        b, sort_criterion=SortCriterion.default()
+    )
+
+
 def _reconcile_inspection_state(
     state: WizardState,
     *,
@@ -116,7 +125,7 @@ def _reconcile_inspection_state(
         return _ReconciledInspection()
     if find_candidate_by_key(next_result.candidates, state.selected_candidate_key) is None:
         return _ReconciledInspection()
-    if next_criteria != state.criteria:
+    if _filter_criteria_changed(next_criteria, state.criteria):
         return _ReconciledInspection(selected_candidate_key=state.selected_candidate_key)
     return _ReconciledInspection(
         selected_candidate_key=state.selected_candidate_key,
@@ -242,6 +251,53 @@ class WizardController:
             candidate,
             criteria=state.criteria,
             answered_topics=state.answered_topics,
+        )
+
+    def _re_sort_result(
+        self,
+        result: SearchResult,
+        criteria: SearchCriteria,
+    ) -> SearchResult:
+        re_sort_fn = getattr(self._search_service, "re_sort_result", None)
+        if callable(re_sort_fn):
+            re_sorted: SearchResult = re_sort_fn(result, criteria)
+            return re_sorted
+        ordered = sort_candidates(
+            criteria.sort_criterion,
+            result.candidates,
+            constraints=criteria.commute_constraints,
+        )
+        return replace(result, candidates=ordered)
+
+    def set_sort_criterion(
+        self,
+        state: WizardState,
+        criterion: SortCriterion,
+    ) -> WizardState:
+        """Update the active ``SortCriterion`` and immediately re-order existing results."""
+        if criterion == state.criteria.sort_criterion:
+            return state
+        next_criteria = replace(state.criteria, sort_criterion=criterion)
+        next_result = (
+            self._re_sort_result(state.last_result, next_criteria)
+            if state.last_result is not None
+            else None
+        )
+        next_pending = state.pending_relaxation
+        if next_pending is not None:
+            next_pending_relaxed = replace(next_pending.relaxed_criteria, sort_criterion=criterion)
+            next_pending = replace(
+                next_pending,
+                original_criteria=replace(next_pending.original_criteria, sort_criterion=criterion),
+                relaxed_criteria=next_pending_relaxed,
+                result=self._re_sort_result(next_pending.result, next_pending_relaxed),
+            )
+        return replace(
+            state,
+            criteria=next_criteria,
+            last_result=next_result,
+            pending_relaxation=next_pending,
+            error_message=None,
         )
 
     def _start_background_relaxation(
@@ -425,6 +481,54 @@ class WizardController:
         update = parse_res.value
         new_criteria = merge_criteria(state.criteria, update)
         populated = topics_populated_by(update, new_criteria)
+
+        is_sort_only = (
+            (update.sort_criterion is not None or update.clear_sort_criterion)
+            and not _filter_criteria_changed(new_criteria, state.criteria)
+            and not populated
+            and state.last_result is not None
+        )
+        if is_sort_only and state.last_result is not None:
+            re_sorted = self._re_sort_result(state.last_result, new_criteria)
+            prompt_res = call_llm_generate_prompt(
+                self._llm,
+                topic=state.current_topic,
+                outcome=state.resolved_outcome,
+                criteria=new_criteria,
+                candidate_count=len(re_sorted.candidates),
+                last_user_text=cleaned,
+                run_logger=self._run_logger,
+                run_context=run_context,
+            )
+            reconciled = _reconcile_inspection_state(
+                state,
+                next_criteria=new_criteria,
+                next_result=re_sorted,
+            )
+            return WizardState(
+                criteria=new_criteria,
+                answered_topics=state.answered_topics,
+                current_topic=state.current_topic,
+                current_prompt=prompt_res.value,
+                step_number=state.step_number + 1,
+                last_result=re_sorted,
+                resolved_outcome=state.resolved_outcome,
+                run_id=state.run_id,
+                last_user_text=cleaned,
+                error_message=None,
+                locked_relaxations=state.locked_relaxations,
+                selected_candidate_key=reconciled.selected_candidate_key,
+                neighborhood_assessment=reconciled.neighborhood_assessment,
+                live_listings=reconciled.live_listings,
+                turn_diagnostics=TurnDiagnostics(
+                    run_id=run_context.run_id,
+                    step_number=run_context.step_number,
+                    llm_calls=(parse_res.diagnostics, prompt_res.diagnostics),
+                ),
+                assessment_diagnostics=reconciled.assessment_diagnostics,
+                live_listings_diagnostics=reconciled.live_listings_diagnostics,
+            )
+
         answered = set(state.answered_topics) | set(populated)
 
         has_required_commute = new_criteria.has_required_commute
@@ -577,7 +681,22 @@ class WizardController:
             topics_populated_by(feedback.constraint_update, new_criteria)
         )
 
-        if attempt is not None and new_criteria == attempt.relaxed_criteria:
+        is_relaxation_sort_only = (
+            (
+                feedback.constraint_update.sort_criterion is not None
+                or feedback.constraint_update.clear_sort_criterion
+            )
+            and not feedback.accept_relaxed
+            and not feedback.revert_actions
+            and not feedback.lock_actions
+            and not feedback.willing_actions
+            and not _filter_criteria_changed(new_criteria, state.criteria)
+            and state.last_result is not None
+        )
+
+        if is_relaxation_sort_only and state.last_result is not None:
+            result = self._re_sort_result(state.last_result, new_criteria)
+        elif attempt is not None and new_criteria == attempt.relaxed_criteria:
             result = attempt.result
         else:
             try:

@@ -145,15 +145,13 @@ def geojson_centroid(geojson: Mapping[str, Any]) -> GeoPoint | None:
     return GeoPoint(lat=float(centroid.y), lon=float(centroid.x))
 
 
-def rank_candidates_by_preferred(
+def annotate_preferred_matches(
     candidates: Sequence[Candidate],
     preferred_constraints: Sequence[ResolvedCommuteConstraint],
 ) -> list[Candidate]:
-    """Rank candidates by how many preferred commute constraints they satisfy.
+    """Annotate each candidate with the labels of preferred commute constraints it satisfies.
 
-    Never removes any candidate from the result set. Non-preferred constraints in
-    ``preferred_constraints`` are ignored. Candidates matching more preferred
-    constraints are ranked earlier; ties preserve input order.
+    Never removes or reorders candidates; non-preferred constraints are ignored.
     """
     prepared: list[tuple[str, Polygon | MultiPolygon]] = []
     for rc in preferred_constraints:
@@ -172,6 +170,19 @@ def rank_candidates_by_preferred(
         point = Point(cand.lon, cand.lat)
         matched = tuple(label for label, geom in prepared if geom.covers(point))
         annotated.append(replace(cand, matched_preferred=matched))
+    return annotated
 
+
+def rank_candidates_by_preferred(
+    candidates: Sequence[Candidate],
+    preferred_constraints: Sequence[ResolvedCommuteConstraint],
+) -> list[Candidate]:
+    """Rank candidates by how many preferred commute constraints they satisfy.
+
+    Never removes any candidate from the result set. Non-preferred constraints in
+    ``preferred_constraints`` are ignored. Candidates matching more preferred
+    constraints are ranked earlier; ties preserve input order.
+    """
+    annotated = annotate_preferred_matches(candidates, preferred_constraints)
     annotated.sort(key=lambda c: len(c.matched_preferred), reverse=True)
     return annotated

@@ -7,7 +7,7 @@ import json
 import math
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -45,6 +45,7 @@ from optihome.ports import (
     LiveListingProvider,
     NeighborhoodAssessmentResult,
     NeighborhoodAssessor,
+    TravelTimeProvider,
 )
 
 DEFAULT_CACHE_PATH = Path(".cache/optihome_api_cache.sqlite")
@@ -81,6 +82,25 @@ def normalize_isochrone_key(
     )
 
 
+def normalize_travel_time_key(
+    origin: GeoPoint,
+    destination: GeoPoint,
+    max_travel_minutes: int,
+    transport_mode: TransportMode,
+) -> str:
+    """Normalize point-to-destination travel time parameters for deterministic cache keys."""
+    return canonical_json(
+        {
+            "origin_lat": round(origin.lat, 5),
+            "origin_lon": round(origin.lon, 5),
+            "dest_lat": round(destination.lat, 5),
+            "dest_lon": round(destination.lon, 5),
+            "max_travel_minutes": int(max_travel_minutes),
+            "transport_mode": transport_mode,
+        }
+    )
+
+
 def normalize_neighborhood_key(
     candidate: Candidate,
     criteria: SearchCriteria,
@@ -106,6 +126,7 @@ def normalize_neighborhood_key(
         ),
     )
     min_floor = crit["min_floor_space_m2"]
+    filter_crit = {k: v for k, v in crit.items() if k != "sort_criterion"}
     payload = {
         "candidate": {
             "location_id": cand["location_id"],
@@ -116,7 +137,7 @@ def normalize_neighborhood_key(
             "building_name": normalize_query(cand["building_name"] or ""),
         },
         "criteria": {
-            **crit,
+            **filter_crit,
             "commute_constraints": commutes,
             "min_floor_space_m2": round(min_floor, 2) if min_floor is not None else None,
         },
@@ -746,3 +767,64 @@ class CachedLiveListingProvider(_CachedAdapter):
         close_fn = getattr(self._inner, "close", None)
         if callable(close_fn):
             close_fn()
+
+
+class CachedTravelTimeProvider(_CachedAdapter):
+    """``TravelTimeProvider`` decorator caching per-(origin, destination, mode) durations."""
+
+    NAMESPACE = "travel_time"
+
+    def __init__(
+        self,
+        inner: TravelTimeProvider,
+        cache: SqliteApiCache,
+        *,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
+        super().__init__(cache, clock=clock)
+        self._inner = inner
+
+    def get_travel_minutes(
+        self,
+        *,
+        origins: Mapping[int, GeoPoint],
+        destination: GeoPoint,
+        max_travel_minutes: int,
+        transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
+    ) -> dict[int, int | None]:
+        """Return cached durations where available and batch-fetch only uncached origins."""
+        if not origins:
+            return {}
+
+        results: dict[int, int | None] = {}
+        missing_origins: dict[int, GeoPoint] = {}
+        keys_by_loc: dict[int, str] = {}
+
+        for loc_id, pt in origins.items():
+            key = normalize_travel_time_key(pt, destination, max_travel_minutes, transport_mode)
+            keys_by_loc[loc_id] = key
+            cached = self._cache.get(self.NAMESPACE, key)
+            if isinstance(cached, dict) and "travel_minutes" in cached:
+                val = cached["travel_minutes"]
+                if val is None or _is_strict_int(val):
+                    results[loc_id] = val
+                    continue
+            missing_origins[loc_id] = pt
+
+        if missing_origins:
+            fetched = self._inner.get_travel_minutes(
+                origins=missing_origins,
+                destination=destination,
+                max_travel_minutes=max_travel_minutes,
+                transport_mode=transport_mode,
+            )
+            for loc_id in missing_origins:
+                minutes = fetched.get(loc_id)
+                self._cache.set(
+                    self.NAMESPACE,
+                    keys_by_loc[loc_id],
+                    {"travel_minutes": int(minutes) if minutes is not None else None},
+                )
+                results[loc_id] = int(minutes) if minutes is not None else None
+
+        return results

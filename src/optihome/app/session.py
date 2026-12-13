@@ -36,6 +36,8 @@ from optihome.domain import (
     SearchCriteria,
     SearchOutcome,
     SearchResult,
+    SortCriterion,
+    SortKind,
     TransportMode,
 )
 
@@ -191,6 +193,22 @@ def _deserialize_commute_constraint(raw: Any, field_name: str) -> CommuteConstra
     )
 
 
+def _serialize_sort_criterion(criterion: SortCriterion) -> dict[str, Any]:
+    return {
+        "kind": criterion.kind.value,
+        "destination_label": criterion.destination_label,
+    }
+
+
+def _deserialize_sort_criterion(raw: Any, field_name: str) -> SortCriterion:
+    if raw is None:
+        return SortCriterion.default()
+    obj = _require_mapping(raw, field_name)
+    kind = _require_enum(obj.get("kind"), SortKind, f"{field_name}.kind")
+    dest_label = _optional_str(obj.get("destination_label"), f"{field_name}.destination_label")
+    return SortCriterion(kind=kind, destination_label=dest_label)
+
+
 def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
     return {
         "commute_constraints": [
@@ -212,6 +230,7 @@ def _serialize_search_criteria(criteria: SearchCriteria) -> dict[str, Any]:
         "min_floor_space": _optional_finite_float(
             criteria.min_floor_space, "criteria.min_floor_space"
         ),
+        "sort_criterion": _serialize_sort_criterion(criteria.sort_criterion),
     }
 
 
@@ -254,12 +273,16 @@ def _deserialize_search_criteria(raw: Any, field_name: str) -> SearchCriteria:
         )
     )
     min_floor_space = _optional_float(obj.get("min_floor_space"), f"{field_name}.min_floor_space")
+    sort_criterion = _deserialize_sort_criterion(
+        obj.get("sort_criterion"), f"{field_name}.sort_criterion"
+    )
     return SearchCriteria(
         commute_constraints=commutes,
         budget=budget,
         housing_types=housing_types,
         deals=deals,
         min_floor_space=min_floor_space,
+        sort_criterion=sort_criterion,
     )
 
 
@@ -324,7 +347,36 @@ def _serialize_candidate(cand: Candidate) -> dict[str, Any]:
         ),
         "latest_contract_date": cand.latest_contract_date,
         "matched_preferred": list(cand.matched_preferred),
+        "commute_minutes": [[label, int(minutes)] for label, minutes in cand.commute_minutes],
     }
+
+
+def _deserialize_commute_minutes(raw: Any, field_name: str) -> tuple[tuple[str, int], ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, Mapping):
+        return tuple(
+            (
+                _require_str(key, f"{field_name}.key"),
+                _require_int(val, f"{field_name}[{key!r}]", minimum=0),
+            )
+            for key, val in raw.items()
+        )
+    items = _require_list(raw, field_name)
+    out: list[tuple[str, int]] = []
+    for idx, entry in enumerate(items):
+        pair = _require_list(entry, f"{field_name}[{idx}]")
+        if len(pair) != 2:
+            raise SessionSerializationError(
+                f"Expected 2-element [label, minutes] pair for '{field_name}[{idx}]'."
+            )
+        out.append(
+            (
+                _require_str(pair[0], f"{field_name}[{idx}][0]"),
+                _require_int(pair[1], f"{field_name}[{idx}][1]", minimum=0),
+            )
+        )
+    return tuple(out)
 
 
 def _deserialize_candidate(raw: Any, field_name: str) -> Candidate:
@@ -335,6 +387,9 @@ def _deserialize_candidate(raw: Any, field_name: str) -> Candidate:
     matched = tuple(
         _require_str(item, f"{field_name}.matched_preferred[{idx}]")
         for idx, item in enumerate(raw_matched)
+    )
+    commute_minutes = _deserialize_commute_minutes(
+        obj.get("commute_minutes"), f"{field_name}.commute_minutes"
     )
     return Candidate(
         location_id=_require_int(obj.get("location_id"), f"{field_name}.location_id"),
@@ -364,6 +419,7 @@ def _deserialize_candidate(raw: Any, field_name: str) -> Candidate:
             obj.get("latest_contract_date", ""), f"{field_name}.latest_contract_date"
         ),
         matched_preferred=matched,
+        commute_minutes=commute_minutes,
     )
 
 
@@ -377,6 +433,7 @@ def _serialize_search_result(result: SearchResult) -> dict[str, Any]:
         "candidates": [_serialize_candidate(c) for c in result.candidates],
         "outcome": result.outcome.value,
         "total_matching_transactions": int(result.total_matching_transactions),
+        "commute_minutes_estimated": bool(result.commute_minutes_estimated),
     }
 
 
@@ -420,6 +477,10 @@ def _deserialize_search_result(raw: Any, field_name: str) -> SearchResult:
             minimum=0,
         ),
         diagnostics=None,
+        commute_minutes_estimated=_require_bool(
+            obj.get("commute_minutes_estimated", False),
+            f"{field_name}.commute_minutes_estimated",
+        ),
     )
 
 

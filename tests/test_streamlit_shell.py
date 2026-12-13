@@ -40,11 +40,17 @@ from optihome.domain import (
     RelaxationStatus,
     SearchCriteria,
     SearchOutcome,
+    SortCriterion,
     Transaction,
     TransportMode,
     candidate_key,
 )
-from optihome.ports import LiveListingError, NeighborhoodAssessmentError
+from optihome.ports import (
+    LiveListingError,
+    NeighborhoodAssessmentError,
+    TravelTimeError,
+    TravelTimeProvider,
+)
 from optihome.ui import inspection as inspection_ui
 from optihome.ui import map as map_ui
 from optihome.ui.map import DEFAULT_MAX_MAP_MARKERS, candidate_marker_tooltip
@@ -218,10 +224,12 @@ def _make_test_runtime(
     tmp_path: Path,
     *,
     candidate_count: int = 5,
+    transactions: Sequence[Transaction] | None = None,
     precision: Precision = Precision.JIBUN,
     updates: Sequence[ConstraintUpdate] = (),
     feedbacks: Sequence[RelaxationFeedback] = (),
     polygons_by_minutes: Mapping[int, dict[str, Any]] | None = None,
+    travel_time_provider: TravelTimeProvider | None = None,
     assessor: _CountingNeighborhoodAssessor | None = None,
     live_listing_provider: _CountingLiveListingProvider | None = None,
     cache_name: str = "shell_cache.sqlite",
@@ -230,8 +238,11 @@ def _make_test_runtime(
         cache_path=tmp_path / cache_name,
         geocoder=_LocalGeocoder(),
         isochrone_provider=_LocalIsochroneProvider(polygons_by_minutes),
+        travel_time_provider=travel_time_provider,
         housing_repo=_LocalHousingRepo(
-            _sample_transactions(candidate_count, precision=precision)
+            list(transactions)
+            if transactions is not None
+            else _sample_transactions(candidate_count, precision=precision)
         ),
         llm=_StubLLM(updates=updates, feedbacks=feedbacks),
         classifier=_StubClassifier(),
@@ -1287,3 +1298,199 @@ def test_streamlit_shell_passes_required_preferred_overlap_to_map_without_filter
         assert shape(dict(seen_overlaps[-1])).bounds == pytest.approx(
             (127.01525, 37.49, 127.04, 37.52)
         )
+
+
+class _LocalTravelTimeProvider:
+    def __init__(
+        self,
+        durations: Mapping[int, int | None] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self._durations = dict(durations or {})
+        self._error = error
+
+    def get_travel_minutes(
+        self,
+        *,
+        origins: Mapping[int, GeoPoint],
+        destination: GeoPoint,
+        max_travel_minutes: int,
+        transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT,
+    ) -> dict[int, int | None]:
+        if self._error is not None:
+            raise self._error
+        return {loc_id: self._durations.get(loc_id) for loc_id in origins}
+
+
+def _diverse_sort_transactions() -> list[Transaction]:
+    # 4 candidates inside _ISO with distinct prices, floor spaces, and coordinates
+    return [
+        Transaction(
+            housing_type=HousingType.APARTMENT,
+            deal=Deal.JEONSE,
+            amount_manwon=50_000,
+            monthly_rent_manwon=0,
+            floor_space=84.5,
+            location_id=1,
+            precision=Precision.JIBUN,
+            lat=37.501,
+            lon=127.015,
+            sigungu="서울특별시 강남구 역삼동",
+            jibun="1",
+            road="테헤란로 1",
+            building_name="넓은아파트",
+            contract_date="2026-10-15",
+        ),
+        Transaction(
+            housing_type=HousingType.APARTMENT,
+            deal=Deal.JEONSE,
+            amount_manwon=25_000,
+            monthly_rent_manwon=0,
+            floor_space=42.0,
+            location_id=2,
+            precision=Precision.JIBUN,
+            lat=37.502,
+            lon=127.025,
+            sigungu="서울특별시 강남구 역삼동",
+            jibun="2",
+            road="테헤란로 2",
+            building_name="저렴아파트",
+            contract_date="2026-10-15",
+        ),
+        Transaction(
+            housing_type=HousingType.APARTMENT,
+            deal=Deal.JEONSE,
+            amount_manwon=35_000,
+            monthly_rent_manwon=0,
+            floor_space=59.5,
+            location_id=3,
+            precision=Precision.JIBUN,
+            lat=37.5005,
+            lon=127.035,
+            sigungu="서울특별시 강남구 역삼동",
+            jibun="3",
+            road="테헤란로 3",
+            building_name="초역세권아파트",
+            contract_date="2026-10-15",
+        ),
+        Transaction(
+            housing_type=HousingType.APARTMENT,
+            deal=Deal.JEONSE,
+            amount_manwon=40_000,
+            monthly_rent_manwon=0,
+            floor_space=None,
+            location_id=4,
+            precision=Precision.JIBUN,
+            lat=37.515,
+            lon=127.055,
+            sigungu="서울특별시 강남구 역삼동",
+            jibun="4",
+            road="테헤란로 4",
+            building_name="면적미상아파트",
+            contract_date="2026-10-15",
+        ),
+    ]
+
+
+def test_streamlit_shell_manual_sort_selector_chat_sort_sync_and_commute_durations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    tt_provider = _LocalTravelTimeProvider({1: 22, 2: 15, 3: 8, 4: None})
+
+    with _make_test_runtime(
+        tmp_path,
+        transactions=_diverse_sort_transactions(),
+        updates=[
+            ConstraintUpdate(commute_constraints=(work,)),
+            ConstraintUpdate(sort_criterion=SortCriterion.shortest_commute()),
+        ],
+        travel_time_provider=tt_provider,
+        cache_name="sorting_shell_cache.sqlite",
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        # Turn 1: initial search -> TARGET_REACHED (4 candidates) with default sort
+        at.text_area[0].input("테헤란로 152까지 30분 이내")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
+        assert len(at.selectbox) == 1
+        assert at.selectbox[0].value == SortCriterion.default()
+        # Computed TravelTime commute durations appear on ranked candidate cards
+        markdown_blob = "\n".join(m.value for m in at.markdown)
+        assert "통근: 직장 8분" in markdown_blob
+        assert "통근: 직장 15분" in markdown_blob
+
+        # Manual UI sort selector -> lowestPrice
+        at.selectbox[0].select(SortCriterion.lowest_price()).run(timeout=15)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.criteria.sort_criterion == SortCriterion.lowest_price()
+        assert [c.location_id for c in state.last_result.candidates] == [2, 3, 4, 1]
+
+        # Manual UI sort selector -> largestFloorSpace (None strictly last)
+        at.selectbox[0].select(SortCriterion.largest_floor_space()).run(timeout=15)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.criteria.sort_criterion == SortCriterion.largest_floor_space()
+        assert [c.location_id for c in state.last_result.candidates] == [1, 3, 2, 4]
+
+        # Natural-language chat sort request -> shortestCommute syncs UI selector & re-orders
+        at.text_area[0].input("최소 통근시간으로 정렬해주세요")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.criteria.sort_criterion == SortCriterion.shortest_commute()
+        assert at.selectbox[0].value == SortCriterion.shortest_commute()
+        # Ordered by 8m, 15m, 22m, then missing (loc 4) strictly last
+        assert [c.location_id for c in state.last_result.candidates] == [3, 2, 1, 4]
+
+
+def test_streamlit_shell_shortest_commute_shows_straight_line_fallback_when_api_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("optihome.ui.map.st_folium", lambda *_args, **_kwargs: {})
+    work = CommuteConstraint(
+        label="직장",
+        destination_query="서울특별시 강남구 테헤란로 152",
+        max_travel_minutes=30,
+        priority=Priority.REQUIRED,
+    )
+    failing_tt = _LocalTravelTimeProvider(error=TravelTimeError("TravelTime down"))
+
+    with _make_test_runtime(
+        tmp_path,
+        transactions=_diverse_sort_transactions(),
+        updates=[ConstraintUpdate(commute_constraints=(work,))],
+        travel_time_provider=failing_tt,
+        cache_name="sorting_fallback_cache.sqlite",
+    ) as runtime:
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["runtime"] = runtime
+        at.run(timeout=15)
+
+        at.text_area[0].input("테헤란로 152까지 30분 이내")
+        at.button[0].click().run(timeout=15)
+        assert not at.exception
+
+        # Switch to shortestCommute -> triggers straight-line distance fallback cleanly
+        at.selectbox[0].select(SortCriterion.shortest_commute()).run(timeout=15)
+        assert not at.exception
+        state = at.session_state["wizard_state"]
+        assert state.last_result is not None
+        assert state.last_result.commute_minutes_estimated is True
+        # loc 3 (37.5005, 127.035) is closest to dest (37.5000263, 127.0365456)
+        assert state.last_result.candidates[0].location_id == 3
+        assert any("직선거리" in c.value for c in at.caption)
+        assert any("예상 통근(직선거리)" in m.value for m in at.markdown)

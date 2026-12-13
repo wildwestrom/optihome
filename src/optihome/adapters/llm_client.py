@@ -26,6 +26,8 @@ from optihome.domain import (
     RelaxationFeedback,
     SearchCriteria,
     SearchOutcome,
+    SortCriterion,
+    SortKind,
     TransportMode,
 )
 from optihome.ports import LLMCallResult, LLMError
@@ -52,6 +54,13 @@ _PARSE_SYSTEM_INSTRUCTION = """당신은 사용자의 자유 입력 답변에서
   - 새 목적지를 추가하는 것이 아니라 기존 목적지의 위치/주소를 명시적으로 변경·대체하려는 경우(예: "강남역 직장을 판교역으로 바꿔줘")에만 replace_commute_targets에 대체될 기존 목적지의 label 또는 destination_query를 넣으세요.
 - 사용자가 실제로 언급했거나 분명히 암시한 필드만 채우고, 언급하지 않은 필드는 null 또는 빈 값으로 두세요.
 - clear_* 플래그는 사용자가 기존에 설정된 조건을 명시적으로 해제할 때만 true로 설정하세요 (예: "주거 형태 상관없음", "면적 제한 없음").
+- 정렬 기준(sort_criterion):
+  - 사용자가 검색 결과의 정렬 순서를 요청하거나 변경하려는 경우에만 채우고, 정렬 언급이 없으면 null로 두세요.
+  - "기본 정렬", "추천순", "기본순" -> {"kind": "default", "destination_label": null}
+  - "최소 통근시간", "통근 짧은 순", "가까운 순", "출퇴근 빠른 순" -> {"kind": "shortest_commute", "destination_label": null}
+  - 특정 목적지 기준 최단 통근 정렬 요청(예: "배우자 직장 기준으로 가까운 순", "헬스장 가까운 순으로 정렬해줘") -> {"kind": "shortest_commute", "destination_label": "<current_criteria.commute_constraints의 일치하는 label>"}
+  - "가격 낮은 순", "저렴한 순", "싼 순", "월세 싼 순" -> {"kind": "lowest_price", "destination_label": null}
+  - "면적 넓은 순", "넓은 집 순", "평수 큰 순" -> {"kind": "largest_floor_space", "destination_label": null}
 """
 
 _PROMPT_SYSTEM_INSTRUCTION = """당신은 OptiHome의 간결한 대화형 주거 탐색 마법사입니다.
@@ -62,6 +71,7 @@ _PROMPT_SYSTEM_INSTRUCTION = """당신은 OptiHome의 간결한 대화형 주거
 - relaxation이 제공되었을 때: 어떤 구체적인 조건이 완화되었는지와 추가로 찾은 후보 매물 수(및 전체 후보 수)를 명확히 알리고, 완화된 조건을 그대로 수용할지 아니면 특정 조건을 되돌리거나 고정할지 물어보세요.
 - OptiHome이 지원하는 주거 형태는 아파트, 연립·다세대, 오피스텔 3가지뿐입니다. 주거 형태를 안내하거나 질문할 때 단독·다가구는 언급하지 마세요.
 - last_user_text에서 사용자가 단독주택 또는 다가구주택을 명시적으로 요청한 경우, 단독·다가구 주택은 지원하지 않음을 정중하게 안내하고 대신 아파트, 연립·다세대, 오피스텔 중 선호하는 주거 형태를 여쭤보세요.
+- 사용자가 결과 정렬 기준 변경을 요청한 경우(active_criteria.sort_criterion 반영됨), 적용된 정렬 기준을 짧고 자연스럽게 확인해 주세요.
 - 모든 응답은 반드시 자연스럽고 정중한 한국어(해요체)로 작성하세요.
 """
 
@@ -71,7 +81,7 @@ _RELAXATION_PARSE_SYSTEM_INSTRUCTION = """당신은 OptiHome의 매물 부족 �
 - revert_actions: 사용자가 되돌리기를 원하는 pending_relaxation 내 완화 작업 목록 (예: "예산은 원래대로", "통근 시간은 유지해줘", "주거 형태는 넓히지 마").
 - lock_actions: 사용자가 타협을 거부하고 앞으로 고정해 두기를 원하는 조건의 완화 작업 목록 (예: "예산은 절대 못 늘려", "아파트만 볼래", "통근 시간은 건드리지 마").
 - willing_actions: 사용자가 양보·완화할 의사가 있다고 명시적으로 밝힌 조건의 완화 작업 목록 (예: "통근 시간은 더 늘려도 돼", "빌라도 괜찮아", "예산은 조금 더 올릴 수 있어").
-- constraint_update: 사용자가 명시적으로 말한 구체적인 조건 값 (예: "통근 시간 45분으로 해줘", "예산 6억까지", "최소 40m² 이상"). 금액은 만원, 면적은 m² 단위를 사용하세요. housing_types는 지원하는 유형("apartment", "villa", "officetel")만 추출하고 단독·다가구는 제외하세요.
+- constraint_update: 사용자가 명시적으로 말한 구체적인 조건 값 (예: "통근 시간 45분으로 해줘", "예산 6억까지", "최소 40m² 이상") 또는 정렬 기준 변경 요청(sort_criterion). 금액은 만원, 면적은 m² 단위를 사용하세요. housing_types는 지원하는 유형("apartment", "villa", "officetel")만 추출하고 단독·다가구는 제외하세요.
 
 유효한 RelaxationAction 값:
 - "expand_commute"
@@ -92,6 +102,17 @@ class _CommuteSchema(BaseModel):
     max_travel_minutes: int = Field(default=30, ge=1, le=180)
     priority: Priority = Priority.REQUIRED
     transport_mode: TransportMode = TransportMode.PUBLIC_TRANSPORT
+
+
+class _SortCriterionSchema(BaseModel):
+    kind: SortKind = SortKind.DEFAULT
+    destination_label: str | None = Field(
+        default=None,
+        description=(
+            "kind가 'shortest_commute'일 때 특정 목적지 하나를 기준으로 정렬하도록 요청한 경우에만 "
+            "해당 목적지의 기존 label을 기재합니다. 그 외에는 null로 둡니다."
+        ),
+    )
 
 
 class _ConstraintUpdateSchema(BaseModel):
@@ -115,6 +136,8 @@ class _ConstraintUpdateSchema(BaseModel):
     clear_housing_types: bool = False
     clear_deals: bool = False
     clear_min_floor_space: bool = False
+    sort_criterion: _SortCriterionSchema | None = None
+    clear_sort_criterion: bool = False
 
 
 class _RelaxationFeedbackSchema(BaseModel):
@@ -232,6 +255,22 @@ def _schema_to_domain_with_diagnostics(
         dict.fromkeys(t.strip() for t in parsed.replace_commute_targets if t.strip())
     )
 
+    sort_criterion: SortCriterion | None = None
+    if parsed.sort_criterion is not None:
+        raw_kind = SortKind(parsed.sort_criterion.kind)
+        raw_dest = parsed.sort_criterion.destination_label
+        cleaned_dest = raw_dest.strip() if raw_dest is not None and raw_dest.strip() else None
+        if raw_kind is not SortKind.SHORTEST_COMMUTE and cleaned_dest is not None:
+            dropped.append(
+                DroppedFieldDiagnostic(
+                    field=f"{prefix}sort_criterion.destination_label",
+                    raw_value=cleaned_dest,
+                    reason="destination_label_only_valid_for_shortest_commute",
+                )
+            )
+            cleaned_dest = None
+        sort_criterion = SortCriterion(kind=raw_kind, destination_label=cleaned_dest)
+
     update = ConstraintUpdate(
         commute_constraints=tuple(commutes),
         replace_commute_targets=replace_commute_targets,
@@ -247,6 +286,8 @@ def _schema_to_domain_with_diagnostics(
         clear_housing_types=parsed.clear_housing_types,
         clear_deals=parsed.clear_deals,
         clear_min_floor_space=parsed.clear_min_floor_space,
+        sort_criterion=sort_criterion,
+        clear_sort_criterion=parsed.clear_sort_criterion,
     )
     return update, tuple(dropped)
 
