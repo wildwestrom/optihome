@@ -27,6 +27,7 @@ from optihome.adapters import (
     NaverGeocoder,
     NaverLandListingProvider,
     SqliteApiCache,
+    SqliteSessionStore,
     StructuredLLMClient,
     TravelTimeGeocoder,
     TravelTimeIsochroneProvider,
@@ -39,6 +40,13 @@ from optihome.app._diagnostics import (
 from optihome.app.relaxation import BackgroundRelaxationRunner
 from optihome.app.run_logger import RunLogger, RunLogSink
 from optihome.app.search import SearchService
+from optihome.app.session import (
+    SessionSerializationError,
+    WizardSession,
+    deserialize_wizard_state,
+    generate_session_id,
+    serialize_wizard_state,
+)
 from optihome.app.wizard import WizardController, WizardState, generate_run_id
 from optihome.domain import (
     AssessmentDiagnostics,
@@ -76,6 +84,8 @@ from optihome.ports import (
     LLMError,
     NeighborhoodAssessmentError,
     NeighborhoodAssessor,
+    SessionStore,
+    SessionStoreError,
 )
 
 
@@ -151,6 +161,8 @@ class OptiHomeRuntime:
         *,
         cache_path: str | Path | None = None,
         api_cache: SqliteApiCache | None = None,
+        session_db_path: str | Path | None = None,
+        session_store: SessionStore | None = None,
         housing_db_path: str | Path | None = None,
         geocoder: Geocoder | None = None,
         isochrone_provider: IsochroneProvider | None = None,
@@ -171,6 +183,10 @@ class OptiHomeRuntime:
             raise ValueError(
                 "Pass either 'run_logger' or 'log_dir'/'log_sink' to OptiHomeRuntime, not both."
             )
+        if session_store is not None and session_db_path is not None:
+            raise ValueError(
+                "Pass either 'session_store' or 'session_db_path' to OptiHomeRuntime, not both."
+            )
         self._clock = clock
         self._run_logger = (
             run_logger
@@ -184,6 +200,14 @@ class OptiHomeRuntime:
             if api_cache is not None
             else SqliteApiCache(cache_path if cache_path is not None else DEFAULT_CACHE_PATH)
         )
+        if session_store is not None:
+            self._session_store: SessionStore = session_store
+        elif session_db_path is not None:
+            self._session_store = SqliteSessionStore(session_db_path)
+        elif cache_path is not None or api_cache is not None:
+            self._session_store = SqliteSessionStore(self._api_cache.db_path)
+        else:
+            self._session_store = SqliteSessionStore()
 
         raw_geocoder: Geocoder = (
             geocoder
@@ -333,6 +357,62 @@ class OptiHomeRuntime:
     def run_logger(self) -> RunLogger:
         """Return the wired JSONL lifecycle and trace logger."""
         return self._run_logger
+
+    @property
+    def session_store(self) -> SessionStore:
+        """Return the durable wizard session store."""
+        return self._session_store
+
+    @staticmethod
+    def _mint_distinct_session_id(exclude: str | None = None) -> str:
+        new_id = generate_session_id()
+        while exclude is not None and new_id == exclude:
+            new_id = generate_session_id()
+        return new_id
+
+    def load_session(self, session_id: str) -> WizardState | None:
+        """Load and validate a persisted ``WizardState`` by ``session_id``, or return ``None``."""
+        cleaned = session_id.strip()
+        if not cleaned:
+            return None
+        try:
+            raw = self._session_store.load(cleaned)
+        except SessionStoreError:
+            return None
+        if raw is None:
+            return None
+        try:
+            return deserialize_wizard_state(raw)
+        except SessionSerializationError:
+            return None
+
+    def save_session(self, session_id: str, state: WizardState) -> None:
+        """Persist serialized ``WizardState`` under ``session_id``."""
+        self._session_store.save(session_id, serialize_wizard_state(state))
+
+    def open_session(self, session_id: str | None = None) -> WizardSession:
+        """Restore ``session_id`` from storage, or create and persist a fresh session on miss/corruption."""
+        requested = session_id.strip() if session_id is not None else ""
+        if requested:
+            loaded = self.load_session(requested)
+            if loaded is not None:
+                return WizardSession(session_id=requested, state=loaded, restored=True)
+        new_id = self._mint_distinct_session_id(requested or None)
+        fresh_state = self.initial_state()
+        self.save_session(new_id, fresh_state)
+        return WizardSession(session_id=new_id, state=fresh_state, restored=False)
+
+    def start_new_session(
+        self,
+        state: WizardState | None = None,
+        *,
+        previous_session_id: str | None = None,
+    ) -> WizardSession:
+        """Reset ``state``, mint a fresh ``session_id``, persist it, and return the new ``WizardSession``."""
+        new_state = self.reset_session(state)
+        new_id = self._mint_distinct_session_id(previous_session_id)
+        self.save_session(new_id, new_state)
+        return WizardSession(session_id=new_id, state=new_state, restored=False)
 
     def _log_run_started(
         self,

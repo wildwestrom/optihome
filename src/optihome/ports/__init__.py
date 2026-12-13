@@ -37,6 +37,7 @@ from optihome.ports.neighborhood import (
     NeighborhoodAssessmentResult,
     NeighborhoodAssessor,
 )
+from optihome.ports.session import SessionStore, SessionStoreError
 
 __all__ = [
     "ClassificationError",
@@ -66,5 +67,7 @@ __all__ = [
     "NeighborhoodAssessmentResult",
     "NeighborhoodAssessor",
     "RelaxationClassificationResult",
+    "SessionStore",
+    "SessionStoreError",
     "TopicClassificationResult",
 ]

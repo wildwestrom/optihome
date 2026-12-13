@@ -57,6 +57,12 @@ from optihome.adapters.sqlite_cache import (
     normalize_neighborhood_key,
     normalize_query,
 )
+from optihome.adapters.sqlite_session_store import (
+    DEFAULT_SESSION_DB_PATH,
+    SESSION_DB_PATH_ENV_VAR,
+    SqliteSessionStore,
+    resolve_session_db_path,
+)
 from optihome.adapters.traveltime_geocoder import TravelTimeGeocoder
 from optihome.adapters.traveltime_isochrone import TravelTimeIsochroneProvider
 
@@ -70,6 +76,8 @@ __all__ = [
     "DEFAULT_JEV_MODEL",
     "DEFAULT_LIQUID_BASE_URL",
     "DEFAULT_LIQUID_MODEL",
+    "DEFAULT_SESSION_DB_PATH",
+    "SESSION_DB_PATH_ENV_VAR",
     "AnthropicClient",
     "AnthropicError",
     "AnthropicLLMClient",
@@ -98,6 +106,7 @@ __all__ = [
     "NaverGeocoder",
     "NaverLandListingProvider",
     "SqliteApiCache",
+    "SqliteSessionStore",
     "StructuredLLMClient",
     "SystemOneClassifier",
     "TravelTimeGeocoder",
@@ -109,5 +118,6 @@ __all__ = [
     "normalize_neighborhood_key",
     "normalize_query",
     "rank_candidates_by_preferred",
+    "resolve_session_db_path",
     "summarize_classifier_state",
 ]

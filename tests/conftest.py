@@ -13,3 +13,4 @@ def _isolate_optihome_log_dir(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("OPTIHOME_LOG_DIR", str(tmp_path / "optihome_logs"))
+    monkeypatch.setenv("OPTIHOME_SESSION_DB_PATH", str(tmp_path / "optihome_sessions.sqlite"))

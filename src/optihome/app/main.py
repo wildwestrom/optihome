@@ -8,7 +8,7 @@ from typing import Any
 import streamlit as st
 
 from optihome.app.runtime import OptiHomeRuntime
-from optihome.app.wizard import WizardController, WizardState
+from optihome.app.wizard import WizardState
 from optihome.domain import (
     MAX_CANDIDATES,
     MIN_CANDIDATES,
@@ -58,18 +58,55 @@ def _get_active_runtime() -> OptiHomeRuntime:
     return get_runtime()
 
 
-def _get_wizard_state() -> WizardState:
-    state = st.session_state.get("wizard_state")
-    if isinstance(state, WizardState):
-        return state
-    injected_runtime = _get_injected_runtime()
-    initial = (
-        injected_runtime.initial_state()
-        if injected_runtime is not None
-        else WizardController.initial_state()
-    )
-    st.session_state["wizard_state"] = initial
-    return initial
+_SESSION_QUERY_PARAM = "session"
+
+
+def _read_session_query_param() -> str | None:
+    raw = st.query_params.get(_SESSION_QUERY_PARAM)
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def _write_session_query_param(session_id: str) -> None:
+    if st.query_params.get(_SESSION_QUERY_PARAM) != session_id:
+        st.query_params[_SESSION_QUERY_PARAM] = session_id
+
+
+def _bind_session(session_id: str, state: WizardState) -> tuple[str, WizardState]:
+    st.session_state["session_id"] = session_id
+    st.session_state["wizard_state"] = state
+    st.session_state.pop("last_map_click_sig", None)
+    _write_session_query_param(session_id)
+    return session_id, state
+
+
+def _get_active_session(runtime: OptiHomeRuntime) -> tuple[str, WizardState]:
+    url_session_id = _read_session_query_param()
+    active_session_id = st.session_state.get("session_id")
+    active_state = st.session_state.get("wizard_state")
+
+    if (
+        isinstance(active_session_id, str)
+        and active_session_id
+        and isinstance(active_state, WizardState)
+        and url_session_id == active_session_id
+    ):
+        return active_session_id, active_state
+
+    session = runtime.open_session(url_session_id)
+    return _bind_session(session.session_id, session.state)
+
+
+def _commit_wizard_state(
+    runtime: OptiHomeRuntime,
+    session_id: str,
+    next_state: WizardState,
+) -> WizardState:
+    st.session_state["wizard_state"] = next_state
+    runtime.save_session(session_id, next_state)
+    return next_state
 
 
 def _consume_new_map_click(
@@ -85,16 +122,18 @@ def _consume_new_map_click(
 
 def _select_candidate_and_rerun(
     runtime: OptiHomeRuntime,
+    session_id: str,
     state: WizardState,
     selected_key: CandidateKey | None,
     *,
     source: CandidateSelectionSource | None = None,
 ) -> None:
-    st.session_state["wizard_state"] = runtime.select_candidate(
+    next_state = runtime.select_candidate(
         state,
         selected_key,
         source=source,
     )
+    _commit_wizard_state(runtime, session_id, next_state)
     st.rerun()
 
 
@@ -124,22 +163,26 @@ def _render_result_summary(
         )
 
 
-def _poll_relaxation_into_state(runtime: OptiHomeRuntime, state: WizardState) -> WizardState:
+def _poll_relaxation_into_state(
+    runtime: OptiHomeRuntime,
+    session_id: str,
+    state: WizardState,
+) -> WizardState:
     if state.relaxation_status is not RelaxationStatus.RUNNING:
         return state
     polled = runtime.poll_relaxation(state)
     if polled is not state:
-        st.session_state["wizard_state"] = polled
+        _commit_wizard_state(runtime, session_id, polled)
     return polled
 
 
 @st.fragment(run_every=0.5)
 def _background_relaxation_poller() -> None:
-    state = _get_wizard_state()
+    runtime = _get_active_runtime()
+    session_id, state = _get_active_session(runtime)
     if state.relaxation_status is not RelaxationStatus.RUNNING:
         return
-    runtime = _get_active_runtime()
-    polled = _poll_relaxation_into_state(runtime, state)
+    polled = _poll_relaxation_into_state(runtime, session_id, state)
     if polled is not state:
         st.rerun()
 
@@ -149,25 +192,23 @@ def run() -> None:
     st.set_page_config(page_title="OptiHome", layout="wide")
     st.title("OptiHome")
 
-    state = _get_wizard_state()
+    runtime = _get_active_runtime()
+    session_id, state = _get_active_session(runtime)
     if state.relaxation_status is RelaxationStatus.RUNNING:
-        state = _poll_relaxation_into_state(_get_active_runtime(), state)
+        state = _poll_relaxation_into_state(runtime, session_id, state)
 
     wizard_col, map_col = st.columns([5, 7], gap="large")
 
     with wizard_col:
         action = render_wizard_card(state)
         if action.reset_clicked:
-            st.session_state["wizard_state"] = _get_active_runtime().reset_session(state)
-            st.session_state.pop("last_map_click_sig", None)
+            fresh = runtime.start_new_session(state, previous_session_id=session_id)
+            _bind_session(fresh.session_id, fresh.state)
             st.rerun()
         elif action.submitted_text is not None:
-            runtime = _get_active_runtime()
             with st.spinner("검색 조건을 업데이트하고 있어요..."):
-                st.session_state["wizard_state"] = runtime.submit_reply(
-                    state,
-                    action.submitted_text,
-                )
+                next_state = runtime.submit_reply(state, action.submitted_text)
+                _commit_wizard_state(runtime, session_id, next_state)
             st.rerun()
 
         if state.relaxation_status is RelaxationStatus.RUNNING:
@@ -189,7 +230,8 @@ def run() -> None:
             )
             if clicked_ranked_key is not None:
                 _select_candidate_and_rerun(
-                    _get_active_runtime(),
+                    runtime,
+                    session_id,
                     state,
                     clicked_ranked_key,
                     source=CandidateSelectionSource.RANKED_LIST,
@@ -213,17 +255,17 @@ def run() -> None:
                 next_key = candidate_key(clicked_candidate)
                 if next_key != rendered_selected_key:
                     _select_candidate_and_rerun(
-                        _get_active_runtime(),
+                        runtime,
+                        session_id,
                         state,
                         next_key,
                         source=CandidateSelectionSource.MAP_PIN,
                     )
 
             if rendered_selected_key is not None:
-                runtime = _get_active_runtime()
                 inspection = runtime.inspect_candidate(state)
                 if inspection is None:
-                    _select_candidate_and_rerun(runtime, state, None)
+                    _select_candidate_and_rerun(runtime, session_id, state, None)
                 else:
                     inspection_action = render_candidate_inspection_card(
                         inspection,
@@ -231,10 +273,14 @@ def run() -> None:
                         live_listings=state.live_listings,
                     )
                     if inspection_action.close_clicked:
-                        _select_candidate_and_rerun(runtime, state, None)
+                        _select_candidate_and_rerun(runtime, session_id, state, None)
                     elif inspection_action.assess_neighborhood_clicked:
                         with st.spinner("주변 환경 분석을 생성하고 있어요..."):
-                            st.session_state["wizard_state"] = runtime.assess_neighborhood(state)
+                            _commit_wizard_state(
+                                runtime,
+                                session_id,
+                                runtime.assess_neighborhood(state),
+                            )
                         st.rerun()
                     elif (
                         inspection_action.fetch_live_listings_clicked
@@ -247,9 +293,13 @@ def run() -> None:
                             else "실시간 매물을 확인하고 있어요..."
                         )
                         with st.spinner(spinner_text):
-                            st.session_state["wizard_state"] = runtime.fetch_live_listings(
-                                state,
-                                force_refresh=force_refresh,
+                            _commit_wizard_state(
+                                runtime,
+                                session_id,
+                                runtime.fetch_live_listings(
+                                    state,
+                                    force_refresh=force_refresh,
+                                ),
                             )
                         st.rerun()
         else:

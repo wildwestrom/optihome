@@ -4,11 +4,11 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Opening the app without a `session` query parameter creates a new session ID and sets `?session=<id>` in the URL.
-- [ ] Every wizard turn, relaxation action, candidate selection, or criteria update persists the serialized wizard state to SQLite under the active session ID.
-- [ ] Refreshing the browser with `?session=<id>` restores the exact conversation, criteria, search results, and inspection state from SQLite.
-- [ ] Opening an unknown or corrupted `?session=<id>` falls back gracefully to a fresh session without crashing.
-- [ ] Clicking "처음부터 다시" clears state and generates a new `?session=<id>` in the URL.
-- [ ] Unit/integration tests cover round-trip wizard state serialization, persistence, restoration, and invalid-session recovery.
+- [x] Opening the app without a `session` query parameter creates a new session ID and sets `?session=<id>` in the URL.
+- [x] Every wizard turn, relaxation action, candidate selection, or criteria update persists the serialized wizard state to SQLite under the active session ID.
+- [x] Refreshing the browser with `?session=<id>` restores the exact conversation, criteria, search results, and inspection state from SQLite.
+- [x] Opening an unknown or corrupted `?session=<id>` falls back gracefully to a fresh session without crashing.
+- [x] Clicking "처음부터 다시" clears state and generates a new `?session=<id>` in the URL.
+- [x] Unit/integration tests cover round-trip wizard state serialization, persistence, restoration, and invalid-session recovery.
