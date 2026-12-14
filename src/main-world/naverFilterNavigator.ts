@@ -2,9 +2,33 @@ import type {
   BridgeNavigateFilterUrlResult,
   FilterNavigationStrategy,
 } from '../shared/messaging/protocol';
+import { NAVER_URL_PARAMS } from '../shared/naverLand/filterUrl';
 
 export type { FilterNavigationStrategy };
 export type FilterNavigationResult = BridgeNavigateFilterUrlResult;
+
+const NAVER_STORAGE_PREFIX = 'map_';
+const MANAGED_NAVER_FILTER_KEYS = Object.values(NAVER_URL_PARAMS);
+
+function syncNaverFilterLocalStorage(win: Window, url: URL): void {
+  try {
+    const storage = win.localStorage;
+    if (!storage) {
+      return;
+    }
+    for (const key of MANAGED_NAVER_FILTER_KEYS) {
+      const value = url.searchParams.get(key);
+      const storageKey = `${NAVER_STORAGE_PREFIX}${key}`;
+      if (value === null) {
+        storage.removeItem(storageKey);
+      } else {
+        storage.setItem(storageKey, value);
+      }
+    }
+  } catch {
+    // Ignore storage access restrictions (e.g. opaque origins in tests).
+  }
+}
 
 export interface NextRouterLike {
   replace?: (
@@ -64,6 +88,8 @@ export async function navigateFilterUrl(
       href: currentHref,
     };
   }
+
+  syncNaverFilterLocalStorage(win, resolved);
 
   const relativeTarget = `${resolved.pathname}${resolved.search}${resolved.hash}`;
   const router = (win as NextWindow).next?.router;

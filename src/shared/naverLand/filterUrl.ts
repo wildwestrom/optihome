@@ -14,6 +14,11 @@ export const FILTER_FIELD_KINDS = [
 
 export type FilterFieldKind = (typeof FILTER_FIELD_KINDS)[number];
 
+/** Naver Land encodes dealPrice / warrantyPrice / rentPrice in KRW (원), while domain Budget uses manwon (만원). */
+export const WON_PER_MANWON = 10_000;
+const NAVER_PRICE_INFINITY_THRESHOLD = 999_999_990_000;
+const NAVER_SPACE_INFINITY_THRESHOLD = 100_000;
+
 export const HOUSING_TYPE_TO_NAVER_CODE: Record<HousingType, string> = {
   apartment: 'A01',
   officetel: 'A02',
@@ -27,6 +32,7 @@ const NAVER_CODE_TO_HOUSING_TYPE: Readonly<Record<string, HousingType>> = {
   APT: 'apartment',
   A02: 'officetel',
   OPST: 'officetel',
+  C01: 'villa',
   C02: 'villa',
   A05: 'villa',
   A06: 'villa',
@@ -49,19 +55,30 @@ const NAVER_CODE_TO_DEAL: Readonly<Record<string, Deal>> = {
   B2: 'wolse',
 };
 
+/**
+ * Exact `fin.land.naver.com/map` query parameter keys (matching Naver's Next.js URL codec).
+ * - `dealPrice`, `warrantyPrice`, `rentPrice`: `min-max` in KRW (원)
+ * - `space`: `min-max` in ㎡ (`0-Infinity` when unbounded)
+ * - `exclusiveSpaceMode`: `"true"` when filtering by exclusive floor space (전용면적)
+ */
 export const NAVER_URL_PARAMS = {
   realEstateTypes: 'realEstateTypes',
   tradeTypes: 'tradeTypes',
+  dealPrice: 'dealPrice',
+  warrantyPrice: 'warrantyPrice',
+  rentPrice: 'rentPrice',
+  space: 'space',
+  exclusiveSpaceMode: 'exclusiveSpaceMode',
+} as const;
+
+const LEGACY_PARAM_ALIASES = {
   dealPriceMax: 'dealPriceMax',
   warrantPriceMax: 'warrantPriceMax',
   rentPriceMax: 'rentPriceMax',
   spaceMin: 'spaceMin',
   spaceMax: 'spaceMax',
-} as const;
-
-const LEGACY_SPACE_ALIASES = {
-  min: 'areaMin',
-  max: 'areaMax',
+  areaMin: 'areaMin',
+  areaMax: 'areaMax',
 } as const;
 
 const CODE_DELIMITER = '-';
@@ -127,6 +144,52 @@ function normalizeNonNegativeInt(value: number | null): number | null {
   return Math.round(value);
 }
 
+function parseRangeBound(raw: string | undefined, infinityThreshold: number): number | null {
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'infinity') {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed >= infinityThreshold) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseRangeParam(
+  raw: string | null,
+  infinityThreshold: number,
+): { readonly min: number | null; readonly max: number | null } {
+  if (!raw) {
+    return { min: null, max: null };
+  }
+  const parts = raw.split('-');
+  if (parts.length < 2) {
+    return { min: null, max: null };
+  }
+  const minRaw = parseRangeBound(parts[0], infinityThreshold);
+  const maxRaw = parseRangeBound(parts[1], infinityThreshold);
+  return {
+    min: minRaw !== null && minRaw > 0 ? Math.round(minRaw) : null,
+    max: maxRaw !== null ? Math.round(maxRaw) : null,
+  };
+}
+
+function parsePriceMaxManwon(
+  params: URLSearchParams,
+  rangeKey: string,
+  legacyKey: string,
+): number | null {
+  const range = parseRangeParam(params.get(rangeKey), NAVER_PRICE_INFINITY_THRESHOLD);
+  if (range.max !== null) {
+    return Math.round(range.max / WON_PER_MANWON);
+  }
+  return parseNonNegativeInt(params.get(legacyKey));
+}
+
 function splitCodes(raw: string | null): string[] {
   if (!raw) {
     return [];
@@ -163,28 +226,52 @@ function sameSet<T>(left: readonly T[], right: readonly T[]): boolean {
   return true;
 }
 
-function createNumericFieldDescriptor(
+function createPriceFieldDescriptor(
   paramKey: string,
+  legacyKey: string,
   readDesired: (criteria: SearchCriteria) => number | null,
   readActual: (parsed: ParsedUrlCriteria) => number | null,
-  legacyAlias?: string,
 ): FilterFieldDescriptor {
   return {
     isActive: (criteria) => normalizeNonNegativeInt(readDesired(criteria)) !== null,
     writeToParams: (params, criteria) => {
-      if (legacyAlias) {
-        params.delete(legacyAlias);
-      }
+      params.delete(legacyKey);
       const normalized = normalizeNonNegativeInt(readDesired(criteria));
       if (normalized === null) {
         params.delete(paramKey);
       } else {
-        params.set(paramKey, String(normalized));
+        params.set(paramKey, `0-${normalized * WON_PER_MANWON}`);
       }
     },
     matchesParsed: (desired, actual) =>
       normalizeNonNegativeInt(readDesired(desired)) === readActual(actual),
   };
+}
+
+function writeSpaceRangeToParams(
+  params: URLSearchParams,
+  minSpace: number | null,
+  maxSpace: number | null,
+): void {
+  params.delete(LEGACY_PARAM_ALIASES.spaceMin);
+  params.delete(LEGACY_PARAM_ALIASES.spaceMax);
+  params.delete(LEGACY_PARAM_ALIASES.areaMin);
+  params.delete(LEGACY_PARAM_ALIASES.areaMax);
+
+  const normalizedMin = normalizeNonNegativeInt(minSpace);
+  const normalizedMax = normalizeNonNegativeInt(maxSpace);
+  const effectiveMin = normalizedMin !== null && normalizedMin > 0 ? normalizedMin : null;
+
+  if (effectiveMin === null && normalizedMax === null) {
+    params.delete(NAVER_URL_PARAMS.space);
+    params.delete(NAVER_URL_PARAMS.exclusiveSpaceMode);
+    return;
+  }
+
+  const minToken = effectiveMin ?? 0;
+  const maxToken = normalizedMax !== null ? String(normalizedMax) : 'Infinity';
+  params.set(NAVER_URL_PARAMS.space, `${minToken}-${maxToken}`);
+  params.set(NAVER_URL_PARAMS.exclusiveSpaceMode, 'true');
 }
 
 const FILTER_FIELD_DESCRIPTORS: Record<FilterFieldKind, FilterFieldDescriptor> = {
@@ -216,33 +303,54 @@ const FILTER_FIELD_DESCRIPTORS: Record<FilterFieldKind, FilterFieldDescriptor> =
     },
     matchesParsed: (desired, actual) => sameSet(desired.deals, actual.deals),
   },
-  maxSale: createNumericFieldDescriptor(
-    NAVER_URL_PARAMS.dealPriceMax,
+  maxSale: createPriceFieldDescriptor(
+    NAVER_URL_PARAMS.dealPrice,
+    LEGACY_PARAM_ALIASES.dealPriceMax,
     (c) => c.budget.maxSale,
     (p) => p.budget.maxSale,
   ),
-  maxDeposit: createNumericFieldDescriptor(
-    NAVER_URL_PARAMS.warrantPriceMax,
+  maxDeposit: createPriceFieldDescriptor(
+    NAVER_URL_PARAMS.warrantyPrice,
+    LEGACY_PARAM_ALIASES.warrantPriceMax,
     (c) => c.budget.maxDeposit,
     (p) => p.budget.maxDeposit,
   ),
-  maxMonthlyRent: createNumericFieldDescriptor(
-    NAVER_URL_PARAMS.rentPriceMax,
+  maxMonthlyRent: createPriceFieldDescriptor(
+    NAVER_URL_PARAMS.rentPrice,
+    LEGACY_PARAM_ALIASES.rentPriceMax,
     (c) => c.budget.maxMonthlyRent,
     (p) => p.budget.maxMonthlyRent,
   ),
-  minFloorSpace: createNumericFieldDescriptor(
-    NAVER_URL_PARAMS.spaceMin,
-    (c) => c.minFloorSpace,
-    (p) => p.minFloorSpace,
-    LEGACY_SPACE_ALIASES.min,
-  ),
-  maxFloorSpace: createNumericFieldDescriptor(
-    NAVER_URL_PARAMS.spaceMax,
-    (c) => c.maxFloorSpace,
-    (p) => p.maxFloorSpace,
-    LEGACY_SPACE_ALIASES.max,
-  ),
+  minFloorSpace: {
+    isActive: (criteria) => {
+      const normalized = normalizeNonNegativeInt(criteria.minFloorSpace);
+      return normalized !== null && normalized > 0;
+    },
+    writeToParams: (params, criteria) => {
+      const existing = parseRangeParam(
+        params.get(NAVER_URL_PARAMS.space),
+        NAVER_SPACE_INFINITY_THRESHOLD,
+      );
+      writeSpaceRangeToParams(params, criteria.minFloorSpace, existing.max);
+    },
+    matchesParsed: (desired, actual) => {
+      const normalized = normalizeNonNegativeInt(desired.minFloorSpace);
+      const expected = normalized !== null && normalized > 0 ? normalized : null;
+      return expected === actual.minFloorSpace;
+    },
+  },
+  maxFloorSpace: {
+    isActive: (criteria) => normalizeNonNegativeInt(criteria.maxFloorSpace) !== null,
+    writeToParams: (params, criteria) => {
+      const existing = parseRangeParam(
+        params.get(NAVER_URL_PARAMS.space),
+        NAVER_SPACE_INFINITY_THRESHOLD,
+      );
+      writeSpaceRangeToParams(params, existing.min, criteria.maxFloorSpace);
+    },
+    matchesParsed: (desired, actual) =>
+      normalizeNonNegativeInt(desired.maxFloorSpace) === actual.maxFloorSpace,
+  },
 };
 
 /**
@@ -313,16 +421,34 @@ export function parseCriteriaFromUrl(url: string | URL): ParsedUrlCriteria {
   }
   const deals = DEALS.filter((deal) => dealSet.has(deal));
 
-  const maxSale = parseNonNegativeInt(params.get(NAVER_URL_PARAMS.dealPriceMax));
-  const maxDeposit = parseNonNegativeInt(params.get(NAVER_URL_PARAMS.warrantPriceMax));
-  const maxMonthlyRent = parseNonNegativeInt(params.get(NAVER_URL_PARAMS.rentPriceMax));
+  const maxSale = parsePriceMaxManwon(
+    params,
+    NAVER_URL_PARAMS.dealPrice,
+    LEGACY_PARAM_ALIASES.dealPriceMax,
+  );
+  const maxDeposit = parsePriceMaxManwon(
+    params,
+    NAVER_URL_PARAMS.warrantyPrice,
+    LEGACY_PARAM_ALIASES.warrantPriceMax,
+  );
+  const maxMonthlyRent = parsePriceMaxManwon(
+    params,
+    NAVER_URL_PARAMS.rentPrice,
+    LEGACY_PARAM_ALIASES.rentPriceMax,
+  );
 
+  const spaceRange = parseRangeParam(
+    params.get(NAVER_URL_PARAMS.space),
+    NAVER_SPACE_INFINITY_THRESHOLD,
+  );
   const minFloorSpace =
-    parseNonNegativeInt(params.get(NAVER_URL_PARAMS.spaceMin)) ??
-    parseNonNegativeInt(params.get(LEGACY_SPACE_ALIASES.min));
+    spaceRange.min ??
+    parseNonNegativeInt(params.get(LEGACY_PARAM_ALIASES.spaceMin)) ??
+    parseNonNegativeInt(params.get(LEGACY_PARAM_ALIASES.areaMin));
   const maxFloorSpace =
-    parseNonNegativeInt(params.get(NAVER_URL_PARAMS.spaceMax)) ??
-    parseNonNegativeInt(params.get(LEGACY_SPACE_ALIASES.max));
+    spaceRange.max ??
+    parseNonNegativeInt(params.get(LEGACY_PARAM_ALIASES.spaceMax)) ??
+    parseNonNegativeInt(params.get(LEGACY_PARAM_ALIASES.areaMax));
 
   return {
     housingTypes,

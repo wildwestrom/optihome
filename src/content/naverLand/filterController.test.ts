@@ -50,9 +50,9 @@ describe('NaverLandFilterController', () => {
     expect(result.failedDomFilters).toEqual([]);
     expect(result.url).toContain('realEstateTypes=A01-A02');
     expect(result.url).toContain('tradeTypes=B1');
-    expect(result.url).toContain('warrantPriceMax=45000');
-    expect(result.url).toContain('spaceMin=40');
-    expect(result.url).toContain('spaceMax=85');
+    expect(result.url).toContain('warrantyPrice=0-450000000');
+    expect(result.url).toContain('space=40-85');
+    expect(result.url).toContain('exclusiveSpaceMode=true');
   });
 
   it('falls back to DOM popover automation for filters excluded from URL representation', async () => {
@@ -115,9 +115,9 @@ describe('NaverLandFilterController', () => {
     let href = 'https://fin.land.naver.com/map?center=37.5-127.0';
     const navigateFilterUrl = vi.fn(
       async (url: string): Promise<BridgeNavigateFilterUrlResult> => {
-        // Simulate Naver Land SPA stripping spaceMin during route handling.
+        // Simulate Naver Land SPA stripping space during route handling.
         const stripped = new URL(url);
-        stripped.searchParams.delete('spaceMin');
+        stripped.searchParams.delete('space');
         href = stripped.toString();
         return { ok: true, strategy: 'next-router', href };
       },

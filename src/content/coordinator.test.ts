@@ -185,9 +185,10 @@ describe('content coordinator commute overlay flow', () => {
     expect(applyResult.urlChanged).toBe(true);
     expect(applyResult.navigationStrategy).toBe('next-router');
     expect(applyResult.url).toContain('tradeTypes=B2');
-    expect(applyResult.url).toContain('warrantPriceMax=5000');
-    expect(applyResult.url).toContain('rentPriceMax=100');
-    expect(applyResult.url).toContain('spaceMin=33');
+    expect(applyResult.url).toContain('warrantyPrice=0-50000000');
+    expect(applyResult.url).toContain('rentPrice=0-1000000');
+    expect(applyResult.url).toContain('space=33-Infinity');
+    expect(applyResult.url).toContain('exclusiveSpaceMode=true');
   });
 
   it('propagates commute overlays and hideTraps toggles to the listing monitor', async () => {
@@ -366,7 +367,8 @@ describe('content coordinator commute overlay flow', () => {
     expect(result.commuteError).toBeNull();
 
     // Filters, isochrones, and listing monitor updated end-to-end
-    expect(result.filterResult.url).toContain('spaceMin=59');
+    expect(result.filterResult.url).toContain('space=59-Infinity');
+    expect(result.filterResult.url).toContain('exclusiveSpaceMode=true');
     expect(bridgeClient.renderIsochrones).toHaveBeenCalledWith(overlay, { fitMap: true });
     expect(listingMonitor.setHideTraps).toHaveBeenCalledWith(true);
     expect(listingMonitor.setCommuteOverlay).toHaveBeenCalledWith(overlay);

@@ -81,16 +81,16 @@ describe('fin.land.naver.com URL filter codec', () => {
     expect(parsedUrl.searchParams.get('zoom')).toBe('15');
     expect(parsedUrl.searchParams.get('realEstateTypes')).toBe('A01-A02-C02-C03');
     expect(parsedUrl.searchParams.get('tradeTypes')).toBe('A1-B1-B2');
-    expect(parsedUrl.searchParams.get('dealPriceMax')).toBe('80000');
-    expect(parsedUrl.searchParams.get('warrantPriceMax')).toBe('30000');
-    expect(parsedUrl.searchParams.get('rentPriceMax')).toBe('120');
-    expect(parsedUrl.searchParams.get('spaceMin')).toBe('33');
-    expect(parsedUrl.searchParams.get('spaceMax')).toBe('85');
+    expect(parsedUrl.searchParams.get('dealPrice')).toBe('0-800000000');
+    expect(parsedUrl.searchParams.get('warrantyPrice')).toBe('0-300000000');
+    expect(parsedUrl.searchParams.get('rentPrice')).toBe('0-1200000');
+    expect(parsedUrl.searchParams.get('space')).toBe('33-85');
+    expect(parsedUrl.searchParams.get('exclusiveSpaceMode')).toBe('true');
   });
 
   it('removes cleared filter params while preserving unrelated map query params and hash', () => {
     const urlWithFilters =
-      'https://fin.land.naver.com/map?center=37.5-127.0&zoom=14&realEstateTypes=A01&tradeTypes=B1&warrantPriceMax=20000&spaceMin=40#panel';
+      'https://fin.land.naver.com/map?center=37.5-127.0&zoom=14&realEstateTypes=A01&tradeTypes=B1&warrantyPrice=0-200000000&space=40-Infinity&exclusiveSpaceMode=true#panel';
     const empty = createEmptySearchCriteria();
 
     const result = serializeCriteriaToUrl(empty, urlWithFilters);
@@ -102,8 +102,9 @@ describe('fin.land.naver.com URL filter codec', () => {
     expect(parsedUrl.hash).toBe('#panel');
     expect(parsedUrl.searchParams.has('realEstateTypes')).toBe(false);
     expect(parsedUrl.searchParams.has('tradeTypes')).toBe(false);
-    expect(parsedUrl.searchParams.has('warrantPriceMax')).toBe(false);
-    expect(parsedUrl.searchParams.has('spaceMin')).toBe(false);
+    expect(parsedUrl.searchParams.has('warrantyPrice')).toBe(false);
+    expect(parsedUrl.searchParams.has('space')).toBe(false);
+    expect(parsedUrl.searchParams.has('exclusiveSpaceMode')).toBe(false);
   });
 
   it('reports changed=false when serialized URL matches the current URL', () => {
@@ -174,7 +175,7 @@ describe('fin.land.naver.com URL filter codec', () => {
     };
 
     const manuallyEditedUrl =
-      'https://fin.land.naver.com/map?center=37.5-127.0&realEstateTypes=A02-C02&tradeTypes=B1-B2&warrantPriceMax=15000&rentPriceMax=90&spaceMin=20&spaceMax=45';
+      'https://fin.land.naver.com/map?center=37.5-127.0&realEstateTypes=A02-C02&tradeTypes=B1-B2&warrantyPrice=0-150000000&rentPrice=0-900000&space=20-45';
 
     const synced = syncCriteriaFromUrl(manuallyEditedUrl, existing);
 
@@ -211,10 +212,9 @@ describe('fin.land.naver.com URL filter codec', () => {
 
     expect(parsedUrl.searchParams.get('realEstateTypes')).toBe('A01');
     expect(parsedUrl.searchParams.get('tradeTypes')).toBe('B2');
-    expect(parsedUrl.searchParams.has('warrantPriceMax')).toBe(false);
-    expect(parsedUrl.searchParams.has('rentPriceMax')).toBe(false);
-    expect(parsedUrl.searchParams.has('spaceMin')).toBe(false);
-    expect(parsedUrl.searchParams.has('spaceMax')).toBe(false);
+    expect(parsedUrl.searchParams.has('warrantyPrice')).toBe(false);
+    expect(parsedUrl.searchParams.has('rentPrice')).toBe(false);
+    expect(parsedUrl.searchParams.has('space')).toBe(false);
     expect(result.appliedViaUrl).toEqual(['housingTypes', 'deals']);
     expect(result.urlManagedFilters).toEqual(['housingTypes', 'deals']);
     expect(result.unrepresentedFilters).toEqual([
