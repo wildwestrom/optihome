@@ -42,13 +42,13 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
       />,
     );
 
-    const toggleButton = screen.getByRole('button', { name: /open optihome assistant/i });
+    const toggleButton = screen.getByRole('button', { name: /OptiHome 도우미 열기/i });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     await user.click(toggleButton);
-    expect(screen.getByRole('dialog', { name: /optihome assistant/i })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /OptiHome 도우미/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /collapse optihome/i }));
+    await user.click(screen.getByRole('button', { name: /OptiHome 접기/i }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -88,17 +88,17 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
       />,
     );
 
-    await user.click(screen.getByRole('button', { name: /open optihome assistant/i }));
-    await user.click(screen.getByRole('button', { name: /verify connection/i }));
+    await user.click(screen.getByRole('button', { name: /OptiHome 도우미 열기/i }));
+    await user.click(screen.getByRole('button', { name: /연결 확인/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Worker: Ready/i)).toBeInTheDocument();
+      expect(screen.getByText(/백그라운드 워커: 준비됨/i)).toBeInTheDocument();
     });
-    expect(screen.getByText(/MAIN Bridge: Connected/i)).toBeInTheDocument();
-    expect(screen.getByText(/Naver Maps: Detected/i)).toBeInTheDocument();
-    expect(screen.getByText(/API Keys: 3 \/ 6/i)).toBeInTheDocument();
+    expect(screen.getByText(/페이지 브리지: 연결됨/i)).toBeInTheDocument();
+    expect(screen.getByText(/네이버 지도: 감지됨/i)).toBeInTheDocument();
+    expect(screen.getByText(/API 키: 3 \/ 6/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /settings/i }));
+    await user.click(screen.getByRole('button', { name: /^설정$/i }));
     expect(openOptionsPage).toHaveBeenCalledTimes(1);
   });
 
@@ -239,36 +239,36 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
       />,
     );
 
-    await user.click(screen.getByRole('button', { name: /open optihome assistant/i }));
+    await user.click(screen.getByRole('button', { name: /OptiHome 도우미 열기/i }));
 
-    // Initial URL sync should already show Apartment chip
-    expect(screen.getByText('Apartment')).toBeInTheDocument();
+    // Initial URL sync should already show 아파트 chip
+    expect(screen.getByText('아파트')).toBeInTheDocument();
 
-    const input = screen.getByRole('textbox', { name: /ask optihome/i });
+    const input = screen.getByRole('textbox', { name: /OptiHome에게 질문하기/i });
     await user.type(input, '강남역 30분 전세 4억 이하 59제곱 이상');
-    await user.click(screen.getByRole('button', { name: /^send$/i }));
+    await user.click(screen.getByRole('button', { name: /^전송$/i }));
 
     await waitFor(() => {
       expect(screen.getByText('강남역 30분 이내 전세 4억 이하 조건을 적용했습니다.')).toBeInTheDocument();
     });
 
     // Active criteria chips rendered
-    expect(screen.getByText('Apartment')).toBeInTheDocument();
-    expect(screen.getByText('Jeonse')).toBeInTheDocument();
-    expect(screen.getByText('Deposit ≤ 4억')).toBeInTheDocument();
-    expect(screen.getByText('Area ≥ 59㎡')).toBeInTheDocument();
-    expect(screen.getByText('강남역 ≤30m (Required)')).toBeInTheDocument();
+    expect(screen.getByText('아파트')).toBeInTheDocument();
+    expect(screen.getByText('전세')).toBeInTheDocument();
+    expect(screen.getByText('보증금 ≤ 4억')).toBeInTheDocument();
+    expect(screen.getByText('전용면적 ≥ 59㎡')).toBeInTheDocument();
+    expect(screen.getByText('강남역 30분 이내 (필수)')).toBeInTheDocument();
     expect(bridgeClient.renderIsochrones).toHaveBeenCalledTimes(1);
 
     // One-click chip removal removes the commute chip and clears overlays
-    await user.click(screen.getByRole('button', { name: /remove 강남역/i }));
+    await user.click(screen.getByRole('button', { name: /강남역.*제거/i }));
     await waitFor(() => {
-      expect(screen.queryByText('강남역 ≤30m (Required)')).not.toBeInTheDocument();
+      expect(screen.queryByText('강남역 30분 이내 (필수)')).not.toBeInTheDocument();
     });
     expect(bridgeClient.clearIsochrones).toHaveBeenCalledTimes(1);
 
     // Hide traps quick toggle updates listingMonitor
-    const hideTrapsCheckbox = screen.getByRole('checkbox', { name: /hide traps/i });
+    const hideTrapsCheckbox = screen.getByRole('checkbox', { name: /함정 매물 숨기기/i });
     expect(hideTrapsCheckbox).not.toBeChecked();
     await user.click(hideTrapsCheckbox);
     await waitFor(() => {
@@ -309,18 +309,18 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
       />,
     );
 
-    await user.click(screen.getByRole('button', { name: /open optihome assistant/i }));
-    await user.type(screen.getByRole('textbox', { name: /ask optihome/i }), '강남역 30분');
-    await user.click(screen.getByRole('button', { name: /^send$/i }));
+    await user.click(screen.getByRole('button', { name: /OptiHome 도우미 열기/i }));
+    await user.type(screen.getByRole('textbox', { name: /OptiHome에게 질문하기/i }), '강남역 30분');
+    await user.click(screen.getByRole('button', { name: /^전송$/i }));
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/GEMINI_API_KEY/i);
 
     // Failed user turn is rolled back from history and restored into the input box
-    expect(screen.getByRole('textbox', { name: /ask optihome/i })).toHaveValue('강남역 30분');
+    expect(screen.getByRole('textbox', { name: /OptiHome에게 질문하기/i })).toHaveValue('강남역 30분');
     expect(screen.queryByText('강남역 30분')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /open settings/i }));
+    await user.click(screen.getByRole('button', { name: /설정 열기/i }));
     expect(openOptionsPage).toHaveBeenCalledTimes(1);
   });
 });

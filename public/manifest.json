@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "OptiHome",
   "version": "0.1.0",
-  "description": "Conversational housing search assistant for fin.land.naver.com",
+  "description": "네이버 페이 부동산(fin.land.naver.com) 대화형 주거 탐색 도우미",
   "permissions": ["storage"],
   "host_permissions": [
     "https://fin.land.naver.com/*",

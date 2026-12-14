@@ -176,7 +176,7 @@ export function ChatBubble({
         <section
           className="optihome-panel"
           role="dialog"
-          aria-label="OptiHome Assistant"
+          aria-label="OptiHome 도우미"
         >
           <header className="optihome-header">
             <div className="optihome-brand">
@@ -189,12 +189,12 @@ export function ChatBubble({
                 className="optihome-icon-btn"
                 onClick={() => void handleOpenSettings()}
               >
-                Settings
+                설정
               </button>
               <button
                 type="button"
                 className="optihome-icon-btn"
-                aria-label="Collapse OptiHome"
+                aria-label="OptiHome 접기"
                 onClick={() => setIsOpen(false)}
               >
                 ✕
@@ -204,7 +204,7 @@ export function ChatBubble({
 
           <div className="optihome-controls">
             <div className="optihome-controls-row">
-              <span className="optihome-controls-label">Active filters</span>
+              <span className="optihome-controls-label">적용된 필터</span>
               <label className="optihome-toggle">
                 <input
                   type="checkbox"
@@ -212,19 +212,19 @@ export function ChatBubble({
                   disabled={isBusy}
                   onChange={(e) => void handleApplyPatch({ hideTraps: e.target.checked })}
                 />
-                <span>Hide traps</span>
+                <span>함정 매물 숨기기</span>
               </label>
             </div>
 
             {chips.length > 0 ? (
-              <ul className="optihome-chips" aria-label="Active search criteria">
+              <ul className="optihome-chips" aria-label="적용된 검색 조건">
                 {chips.map((chip) => (
                   <li key={chip.id} className={`optihome-chip optihome-chip-${chip.kind}`}>
                     <span className="optihome-chip-label">{chip.label}</span>
                     <button
                       type="button"
                       className="optihome-chip-remove"
-                      aria-label={`Remove ${chip.label}`}
+                      aria-label={`${chip.label} 제거`}
                       disabled={isBusy}
                       onClick={() => void handleApplyPatch(chip.removePatch)}
                     >
@@ -235,13 +235,13 @@ export function ChatBubble({
               </ul>
             ) : (
               <p className="optihome-chips-empty">
-                No active filters yet. Tell OptiHome your budget, area, or commute.
+                아직 적용된 필터가 없습니다. 예산, 면적, 통근 조건을 말해 주세요.
               </p>
             )}
 
             {requiredIntersectionEmpty && (
               <div className="optihome-notice" role="status">
-                No overlap exists between your required commute zones. Try relaxing a travel time or switching one to preferred.
+                필수 통근 조건들의 교집합 영역이 없습니다. 통근 시간을 늘리거나 일부 조건을 선호로 변경해 보세요.
               </div>
             )}
           </div>
@@ -249,8 +249,8 @@ export function ChatBubble({
           <div className="optihome-messages" aria-live="polite">
             {messages.length === 0 ? (
               <p className="optihome-intro">
-                Ask in Korean or English — e.g. &ldquo;강남역 30분 이내 아파트 전세 5억 이하&rdquo;
-                or &ldquo;Officetel wolse under 80만 within 25 min of Pangyo&rdquo;.
+                원하는 조건을 자유롭게 입력해 주세요. 예: &ldquo;강남역 30분 이내 아파트 전세 5억 이하&rdquo;,
+                &ldquo;판교역 25분 이내 오피스텔 월세 80만원 이하&rdquo;
               </p>
             ) : (
               messages.map((msg) => (
@@ -264,7 +264,7 @@ export function ChatBubble({
             )}
             {sending && (
               <div className="optihome-msg optihome-msg-assistant optihome-msg-loading">
-                Updating filters &amp; map…
+                필터와 지도를 업데이트하는 중…
               </div>
             )}
             <div ref={messagesEndRef} />
@@ -278,7 +278,7 @@ export function ChatBubble({
                 className="optihome-error-link"
                 onClick={() => void handleOpenSettings()}
               >
-                Open Settings
+                설정 열기
               </button>
             </div>
           )}
@@ -287,7 +287,7 @@ export function ChatBubble({
             <input
               type="text"
               className="optihome-input"
-              aria-label="Ask OptiHome"
+              aria-label="OptiHome에게 질문하기"
               placeholder="예: 강남역 30분 전세 4억 이하..."
               value={input}
               disabled={isBusy || !onSendMessage}
@@ -298,7 +298,7 @@ export function ChatBubble({
               className="optihome-send-btn"
               disabled={isBusy || !onSendMessage || input.trim().length === 0}
             >
-              {sending ? '…' : 'Send'}
+              {sending ? '…' : '전송'}
             </button>
           </form>
 
@@ -309,31 +309,31 @@ export function ChatBubble({
               disabled={checking}
               onClick={() => void handleCheck()}
             >
-              {checking ? 'Checking…' : 'Verify Connection'}
+              {checking ? '확인 중…' : '연결 확인'}
             </button>
 
             {status && (
               <dl className="optihome-status-list">
                 <div className="optihome-status-row">
-                  <dt>Worker: Ready</dt>
-                  <dd className="optihome-badge optihome-badge-ok">OK</dd>
+                  <dt>백그라운드 워커: 준비됨</dt>
+                  <dd className="optihome-badge optihome-badge-ok">정상</dd>
                 </div>
                 <div className="optihome-status-row">
                   <dt>
-                    MAIN Bridge: {status.bridgeStatus.ok ? 'Connected' : 'Unavailable'}
+                    페이지 브리지: {status.bridgeStatus.ok ? '연결됨' : '연결 불가'}
                   </dt>
                   <dd
                     className={`optihome-badge ${
                       status.bridgeStatus.ok ? 'optihome-badge-ok' : 'optihome-badge-warn'
                     }`}
                   >
-                    {status.bridgeStatus.ok ? 'OK' : 'ERR'}
+                    {status.bridgeStatus.ok ? '정상' : '오류'}
                   </dd>
                 </div>
                 <div className="optihome-status-row">
                   <dt>
-                    Naver Maps:{' '}
-                    {status.bridgeStatus.naverMapsAvailable ? 'Detected' : 'Not detected'}
+                    네이버 지도:{' '}
+                    {status.bridgeStatus.naverMapsAvailable ? '감지됨' : '미감지'}
                   </dt>
                   <dd
                     className={`optihome-badge ${
@@ -342,15 +342,15 @@ export function ChatBubble({
                         : 'optihome-badge-muted'
                     }`}
                   >
-                    {status.bridgeStatus.naverMapsAvailable ? 'LIVE' : 'WAIT'}
+                    {status.bridgeStatus.naverMapsAvailable ? '활성' : '대기'}
                   </dd>
                 </div>
                 <div className="optihome-status-row">
                   <dt>
-                    API Keys: {status.configuredKeyCount} / {status.totalKeyCount}
+                    API 키: {status.configuredKeyCount} / {status.totalKeyCount}
                   </dt>
                   <dd className="optihome-badge optihome-badge-muted">
-                    {status.configuredKeyCount === status.totalKeyCount ? 'FULL' : 'PARTIAL'}
+                    {status.configuredKeyCount === status.totalKeyCount ? '완료' : '일부'}
                   </dd>
                 </div>
               </dl>
@@ -362,7 +362,7 @@ export function ChatBubble({
       <button
         type="button"
         className="optihome-fab"
-        aria-label={isOpen ? 'Close OptiHome Assistant' : 'Open OptiHome Assistant'}
+        aria-label={isOpen ? 'OptiHome 도우미 닫기' : 'OptiHome 도우미 열기'}
         aria-expanded={isOpen}
         onClick={() => setIsOpen((prev) => !prev)}
       >

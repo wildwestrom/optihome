@@ -40,7 +40,7 @@ const BADGE_SPECS: Record<BadgeKind, BadgeSpec> = {
   outOfZone: {
     kind: 'outOfZone',
     label: '통근권 외',
-    title: '필수 통근 조건(Isochrone) 영역 밖의 매물',
+    title: '필수 통근 도달 영역 밖의 매물',
   },
 };
 

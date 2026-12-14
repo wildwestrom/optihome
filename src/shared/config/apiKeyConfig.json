@@ -1,26 +1,26 @@
 {
   "GEMINI_API_KEY": {
-    "label": "Gemini API Key",
-    "description": "Primary conversational search assistant (Gemini 4 Hydrogen)."
+    "label": "Gemini API 키",
+    "description": "기본 대화형 탐색 도우미에 사용됩니다 (Gemini 4 Hydrogen)."
   },
   "ANTHROPIC_API_KEY": {
-    "label": "Anthropic API Key",
-    "description": "Fallback conversational assistant (Claude Haiku 5.5)."
+    "label": "Anthropic API 키",
+    "description": "Gemini 오류 시 대체 대화형 도우미로 사용됩니다 (Claude Haiku 5.5)."
   },
   "TRAVELTIME_APP_ID": {
-    "label": "TravelTime App ID",
-    "description": "Application ID for commute isochrone polygons."
+    "label": "TravelTime 앱 ID",
+    "description": "통근 도달 영역(등시선) 조회용 애플리케이션 ID입니다."
   },
   "TRAVELTIME_API_KEY": {
-    "label": "TravelTime API Key",
-    "description": "API key for TravelTime isochrone queries."
+    "label": "TravelTime API 키",
+    "description": "통근 도달 영역(등시선) 조회용 API 키입니다."
   },
   "X-NCP-APIGW-API-KEY-ID": {
-    "label": "Naver Cloud API Key ID",
-    "description": "Naver Maps Geocoding header (X-NCP-APIGW-API-KEY-ID)."
+    "label": "네이버 클라우드 API 키 ID",
+    "description": "네이버 지도 주소 지오코딩 헤더(X-NCP-APIGW-API-KEY-ID)입니다."
   },
   "X-NCP-APIGW-API-KEY": {
-    "label": "Naver Cloud API Key Secret",
-    "description": "Naver Maps Geocoding secret (X-NCP-APIGW-API-KEY)."
+    "label": "네이버 클라우드 API 시크릿",
+    "description": "네이버 지도 주소 지오코딩 시크릿(X-NCP-APIGW-API-KEY)입니다."
   }
 }

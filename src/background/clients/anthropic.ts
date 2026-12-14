@@ -66,12 +66,12 @@ export const ANTHROPIC_TOOL_INPUT_SCHEMA: Record<string, unknown> = {
     reply: {
       type: 'string',
       description:
-        'Concise conversational reply in the same language as the user (Korean or English), summarizing applied filter changes or asking a brief clarifying question only when essential criteria are missing or ambiguous.',
+        '적용된 필터 변경 사항을 요약하거나 꼭 필요한 추가 질문만 묻는 간결한 한국어 답변(1~2문장).',
     },
     patch: {
       type: 'object',
       description:
-        'Incremental CriteriaPatch to apply to current SearchCriteria. Omit unchanged fields or use kind="keep".',
+        '현재 SearchCriteria에 적용할 점진적 CriteriaPatch. 변경하지 않을 필드는 생략하거나 kind="keep"을 사용하세요.',
       properties: {
         housingTypes: {
           type: 'object',
@@ -98,21 +98,13 @@ export const ANTHROPIC_TOOL_INPUT_SCHEMA: Record<string, unknown> = {
         budget: {
           type: 'object',
           properties: {
-            maxSale: numberFieldPatchSchema('Maximum sale price in manwon (10,000 KRW).'),
-            maxDeposit: numberFieldPatchSchema(
-              'Maximum jeonse/wolse deposit in manwon (10,000 KRW).',
-            ),
-            maxMonthlyRent: numberFieldPatchSchema(
-              'Maximum wolse monthly rent in manwon (10,000 KRW).',
-            ),
+            maxSale: numberFieldPatchSchema('최대 매매가(만원 단위 정수).'),
+            maxDeposit: numberFieldPatchSchema('최대 전세/월세 보증금(만원 단위 정수).'),
+            maxMonthlyRent: numberFieldPatchSchema('최대 월세(만원 단위 정수).'),
           },
         },
-        minFloorSpace: numberFieldPatchSchema(
-          'Minimum exclusive floor area in square meters (㎡).',
-        ),
-        maxFloorSpace: numberFieldPatchSchema(
-          'Maximum exclusive floor area in square meters (㎡).',
-        ),
+        minFloorSpace: numberFieldPatchSchema('최소 전용면적(㎡ 단위 정수).'),
+        maxFloorSpace: numberFieldPatchSchema('최대 전용면적(㎡ 단위 정수).'),
         commutes: {
           type: 'object',
           properties: {
@@ -139,7 +131,7 @@ export const ANTHROPIC_TOOL_INPUT_SCHEMA: Record<string, unknown> = {
         hideTraps: {
           type: ['boolean', 'null'],
           description:
-            'Set true/false only if the user explicitly asks to hide or show trapped listings; otherwise null.',
+            '사용자가 함정 매물을 숨기거나 다시 표시해 달라고 명시적으로 요청한 경우에만 true/false를 설정하고, 그 외에는 null.',
         },
       },
     },
@@ -192,7 +184,7 @@ export function buildAnthropicRequest(
         {
           name: ANTHROPIC_TOOL_NAME,
           description:
-            'Reply concisely to the user and emit an incremental CriteriaPatch updating their active SearchCriteria.',
+            '사용자에게 간결한 한국어로 답변하고 현재 SearchCriteria를 갱신하는 점진적 CriteriaPatch를 반환합니다.',
           input_schema: ANTHROPIC_TOOL_INPUT_SCHEMA,
         },
       ],

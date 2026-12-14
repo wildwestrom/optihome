@@ -28,10 +28,10 @@ describe('OptionsApp', () => {
     await user.type(geminiInput, 'custom-gemini-999');
     await user.type(screen.getByLabelText(/TRAVELTIME_API_KEY/i), 'custom-tt-key');
 
-    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await user.click(screen.getByRole('button', { name: /변경사항 저장/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/saved to chrome\.storage\.local/i)).toBeInTheDocument();
+      expect(screen.getByText(/chrome\.storage\.local.*저장/i)).toBeInTheDocument();
     });
 
     const effective = await getEffectiveApiKeys(storage);
@@ -40,7 +40,7 @@ describe('OptionsApp', () => {
 
     // Reset GEMINI_API_KEY back to dev default
     const resetGeminiBtn = screen.getByRole('button', {
-      name: /reset GEMINI_API_KEY to dev default/i,
+      name: /GEMINI_API_KEY 기본값으로 초기화/i,
     });
     await user.click(resetGeminiBtn);
 
@@ -51,10 +51,10 @@ describe('OptionsApp', () => {
 
     // Clearing a dev-seeded key still exposes Reset so the user can restore it
     await user.clear(screen.getByLabelText(/TRAVELTIME_APP_ID/i));
-    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await user.click(screen.getByRole('button', { name: /변경사항 저장/i }));
 
     const resetTtBtn = await screen.findByRole('button', {
-      name: /reset TRAVELTIME_APP_ID to dev default/i,
+      name: /TRAVELTIME_APP_ID 기본값으로 초기화/i,
     });
     await user.click(resetTtBtn);
 

@@ -16,9 +16,9 @@ export interface OptionsAppProps {
 }
 
 const SOURCE_LABELS: Record<ApiKeyEntry['source'], string> = {
-  user: 'Overridden',
-  'dev-seed': 'Dev .env',
-  unset: 'Not set',
+  user: '사용자 지정',
+  'dev-seed': '개발 .env',
+  unset: '미설정',
 };
 
 export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
@@ -64,7 +64,7 @@ export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
         await saveApiKeyOverrides(storage, updates);
       }
       await refresh();
-      setStatusMessage('Saved to chrome.storage.local.');
+      setStatusMessage('브라우저 저장소(chrome.storage.local)에 저장되었습니다.');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -78,7 +78,7 @@ export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
     try {
       await resetApiKeyToDefault(storage, key, devSeedKeys);
       await refresh();
-      setStatusMessage(`Reset ${key} to dev default.`);
+      setStatusMessage(`${key} 값을 개발 기본값으로 초기화했습니다.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -87,11 +87,10 @@ export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
   return (
     <main className="options-shell">
       <header className="options-header">
-        <h1>OptiHome Settings</h1>
+        <h1>OptiHome 설정</h1>
         <p>
-          Manage API keys stored in <code>chrome.storage.local</code>. Development builds
-          pre-seed missing keys from <code>.env</code>; any edits saved here override
-          them at runtime.
+          <code>chrome.storage.local</code>에 저장되는 API 키를 관리합니다. 개발 빌드에서는{' '}
+          <code>.env</code>의 키가 기본값으로 채워지며, 여기에서 저장한 값이 실행 시 우선 적용됩니다.
         </p>
       </header>
 
@@ -121,7 +120,7 @@ export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
                   value={drafts[entry.name] ?? ''}
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={`Enter ${entry.name}`}
+                  placeholder={`${entry.name} 입력`}
                   onChange={(e) =>
                     setDrafts((prev) => ({ ...prev, [entry.name]: e.target.value }))
                   }
@@ -133,16 +132,16 @@ export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
                     setRevealed((prev) => ({ ...prev, [entry.name]: !isVisible }))
                   }
                 >
-                  {isVisible ? 'Hide' : 'Show'}
+                  {isVisible ? '숨기기' : '보기'}
                 </button>
                 {entry.isOverridden && entry.hasDevDefault && (
                   <button
                     type="button"
                     className="options-secondary-btn"
-                    aria-label={`Reset ${entry.name} to dev default`}
+                    aria-label={`${entry.name} 기본값으로 초기화`}
                     onClick={() => void handleReset(entry.name)}
                   >
-                    Reset
+                    초기화
                   </button>
                 )}
               </div>
@@ -152,7 +151,7 @@ export function OptionsApp({ storage, devSeedKeys }: OptionsAppProps) {
 
         <div className="options-actions">
           <button type="submit" className="options-primary-btn" disabled={saving}>
-            {saving ? 'Saving…' : 'Save Changes'}
+            {saving ? '저장 중…' : '변경사항 저장'}
           </button>
           {statusMessage && (
             <span className="options-status" role="status">

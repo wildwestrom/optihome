@@ -47,17 +47,17 @@ describe('buildCriteriaChips', () => {
 
     const chips = buildCriteriaChips(criteria);
     expect(chips.map((c) => c.label)).toEqual([
-      'Apartment',
-      'Officetel',
-      'Jeonse',
-      'Wolse',
-      'Sale ≤ 8억',
-      'Deposit ≤ 3억 5,000만',
-      'Rent ≤ 100만',
-      'Area ≥ 33㎡',
-      'Area ≤ 84㎡',
-      '강남역 ≤30m (Required)',
-      '판교역 ≤40m · Driving (Preferred)',
+      '아파트',
+      '오피스텔',
+      '전세',
+      '월세',
+      '매매 ≤ 8억',
+      '보증금 ≤ 3억 5,000만',
+      '월세 ≤ 100만',
+      '전용면적 ≥ 33㎡',
+      '전용면적 ≤ 84㎡',
+      '강남역 30분 이내 (필수)',
+      '판교역 40분 이내 · 자동차 (선호)',
     ]);
 
     // Removing one housing type keeps the remaining housing type
@@ -66,7 +66,7 @@ describe('buildCriteriaChips', () => {
     expect(afterRemoveApt.deals).toEqual(['jeonse', 'wolse']);
 
     // Removing deposit cap clears only maxDeposit
-    const depositChip = chips.find((c) => c.label.startsWith('Deposit'))!;
+    const depositChip = chips.find((c) => c.label.startsWith('보증금'))!;
     const afterRemoveDeposit = applyCriteriaPatch(depositChip.removePatch, criteria);
     expect(afterRemoveDeposit.budget).toEqual({
       maxSale: 80000,

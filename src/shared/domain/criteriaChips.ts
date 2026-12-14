@@ -17,23 +17,23 @@ export interface CriteriaChip {
 }
 
 const HOUSING_LABELS: Readonly<Record<HousingType, string>> = {
-  apartment: 'Apartment',
-  villa: 'Villa',
-  officetel: 'Officetel',
-  house: 'House',
+  apartment: '아파트',
+  villa: '빌라',
+  officetel: '오피스텔',
+  house: '단독/다가구',
 };
 
 const DEAL_LABELS: Readonly<Record<Deal, string>> = {
-  sale: 'Sale',
-  jeonse: 'Jeonse',
-  wolse: 'Wolse',
+  sale: '매매',
+  jeonse: '전세',
+  wolse: '월세',
 };
 
 const TRANSPORT_LABELS: Readonly<Record<TransportMode, string>> = {
-  publicTransit: 'Transit',
-  driving: 'Driving',
-  walking: 'Walking',
-  cycling: 'Cycling',
+  publicTransit: '대중교통',
+  driving: '자동차',
+  walking: '도보',
+  cycling: '자전거',
 };
 
 export function formatManwon(amount: number): string {
@@ -41,12 +41,12 @@ export function formatManwon(amount: number): string {
   const eok = Math.floor(rounded / 10000);
   const rem = rounded % 10000;
   if (eok > 0 && rem > 0) {
-    return `${eok.toLocaleString('en-US')}억 ${rem.toLocaleString('en-US')}만`;
+    return `${eok.toLocaleString('ko-KR')}억 ${rem.toLocaleString('ko-KR')}만`;
   }
   if (eok > 0) {
-    return `${eok.toLocaleString('en-US')}억`;
+    return `${eok.toLocaleString('ko-KR')}억`;
   }
-  return `${rem.toLocaleString('en-US')}만`;
+  return `${rem.toLocaleString('ko-KR')}만`;
 }
 
 export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
@@ -80,7 +80,7 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
     chips.push({
       id: 'budget:maxSale',
       kind: 'budget',
-      label: `Sale ≤ ${formatManwon(criteria.budget.maxSale)}`,
+      label: `매매 ≤ ${formatManwon(criteria.budget.maxSale)}`,
       removePatch: { budget: { maxSale: FIELD_CLEAR } },
     });
   }
@@ -89,7 +89,7 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
     chips.push({
       id: 'budget:maxDeposit',
       kind: 'budget',
-      label: `Deposit ≤ ${formatManwon(criteria.budget.maxDeposit)}`,
+      label: `보증금 ≤ ${formatManwon(criteria.budget.maxDeposit)}`,
       removePatch: { budget: { maxDeposit: FIELD_CLEAR } },
     });
   }
@@ -98,7 +98,7 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
     chips.push({
       id: 'budget:maxMonthlyRent',
       kind: 'budget',
-      label: `Rent ≤ ${formatManwon(criteria.budget.maxMonthlyRent)}`,
+      label: `월세 ≤ ${formatManwon(criteria.budget.maxMonthlyRent)}`,
       removePatch: { budget: { maxMonthlyRent: FIELD_CLEAR } },
     });
   }
@@ -107,7 +107,7 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
     chips.push({
       id: 'floorSpace:min',
       kind: 'floorSpace',
-      label: `Area ≥ ${criteria.minFloorSpace}㎡`,
+      label: `전용면적 ≥ ${criteria.minFloorSpace}㎡`,
       removePatch: { minFloorSpace: FIELD_CLEAR },
     });
   }
@@ -116,7 +116,7 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
     chips.push({
       id: 'floorSpace:max',
       kind: 'floorSpace',
-      label: `Area ≤ ${criteria.maxFloorSpace}㎡`,
+      label: `전용면적 ≤ ${criteria.maxFloorSpace}㎡`,
       removePatch: { maxFloorSpace: FIELD_CLEAR },
     });
   }
@@ -126,11 +126,11 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
       commute.transportMode !== DEFAULT_TRANSPORT_MODE
         ? ` · ${TRANSPORT_LABELS[commute.transportMode]}`
         : '';
-    const priorityText = commute.priority === 'required' ? 'Required' : 'Preferred';
+    const priorityText = commute.priority === 'required' ? '필수' : '선호';
     chips.push({
       id: `commute:${commute.label}`,
       kind: 'commute',
-      label: `${commute.label} ≤${commute.maxTravelMinutes}m${modeSuffix} (${priorityText})`,
+      label: `${commute.label} ${commute.maxTravelMinutes}분 이내${modeSuffix} (${priorityText})`,
       removePatch: {
         commutes: { removeLabels: [commute.label] },
       },
