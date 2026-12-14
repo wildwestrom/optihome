@@ -1,5 +1,10 @@
+import type { ChatHistoryEntry } from '../shared/chat/types';
 import type { CommuteConstraint } from '../shared/domain/commute';
-import type { SearchCriteria } from '../shared/domain/criteria';
+import {
+  type CriteriaPatch,
+  type SearchCriteria,
+  applyCriteriaPatch,
+} from '../shared/domain/criteria';
 import {
   type CommuteOverlayState,
   emptyCommuteOverlayState,
@@ -29,6 +34,25 @@ export interface CommuteOverlayApplyResult {
   readonly bridgeResult: BridgeIsochronesResult;
 }
 
+export interface ChatTurnParams {
+  readonly userMessage: string;
+  readonly history: readonly ChatHistoryEntry[];
+  readonly currentCriteria: SearchCriteria;
+}
+
+export interface CriteriaChangeResult {
+  readonly syncedCriteria: SearchCriteria;
+  readonly nextCriteria: SearchCriteria;
+  readonly filterResult: ApplyFilterResult;
+  readonly commuteResult: CommuteOverlayApplyResult | null;
+  readonly commuteError: string | null;
+}
+
+export interface ChatTurnExecutionResult extends CriteriaChangeResult {
+  readonly reply: string;
+  readonly patch: CriteriaPatch;
+}
+
 export interface ContentCoordinator {
   checkConnection(): Promise<PongWorkerResponse>;
   openSettings(): Promise<void>;
@@ -39,10 +63,34 @@ export interface ContentCoordinator {
     constraints: readonly CommuteConstraint[],
   ): Promise<CommuteOverlayApplyResult>;
   clearCommuteOverlay(): Promise<BridgeIsochronesResult>;
+  runChatTurn(params: ChatTurnParams): Promise<ChatTurnExecutionResult>;
+  applyCriteriaChange(
+    patch: CriteriaPatch,
+    currentCriteria: SearchCriteria,
+  ): Promise<CriteriaChangeResult>;
+}
+
+function areCommutesEqual(
+  a: readonly CommuteConstraint[],
+  b: readonly CommuteConstraint[],
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  return a.every((item, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      item.label === other.label &&
+      item.maxTravelMinutes === other.maxTravelMinutes &&
+      item.priority === other.priority &&
+      item.transportMode === other.transportMode
+    );
+  });
 }
 
 export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentCoordinator {
-  return {
+  const coordinator: ContentCoordinator = {
     async checkConnection(): Promise<PongWorkerResponse> {
       const bridgeStatus = await deps.bridgeClient.ping();
       const response = await deps.sendToBackground({
@@ -115,5 +163,71 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
       deps.listingMonitor?.setCommuteOverlay(emptyCommuteOverlayState());
       return deps.bridgeClient.clearIsochrones();
     },
+
+    async applyCriteriaChange(
+      patch: CriteriaPatch,
+      currentCriteria: SearchCriteria,
+    ): Promise<CriteriaChangeResult> {
+      const syncedCriteria = coordinator.syncCriteriaFromUrl(currentCriteria);
+      return applySyncedPatch(patch, syncedCriteria);
+    },
+
+    async runChatTurn(params: ChatTurnParams): Promise<ChatTurnExecutionResult> {
+      const syncedCriteria = coordinator.syncCriteriaFromUrl(params.currentCriteria);
+      const response = await deps.sendToBackground({
+        type: 'CHAT_TURN',
+        userMessage: params.userMessage,
+        history: params.history,
+        currentCriteria: syncedCriteria,
+      });
+      if (!response.ok || response.type !== 'CHAT_TURN_RESULT') {
+        throw new Error(response.ok ? 'Unexpected worker response' : response.error);
+      }
+
+      const applied = await applySyncedPatch(response.patch, syncedCriteria);
+      return {
+        reply: response.reply,
+        patch: response.patch,
+        ...applied,
+      };
+    },
   };
+
+  async function applySyncedPatch(
+    patch: CriteriaPatch,
+    syncedCriteria: SearchCriteria,
+  ): Promise<CriteriaChangeResult> {
+    const patchedCriteria = applyCriteriaPatch(patch, syncedCriteria);
+    const filterResult = await coordinator.applySearchCriteria(patchedCriteria);
+
+    let nextCriteria = patchedCriteria;
+    let commuteResult: CommuteOverlayApplyResult | null = null;
+    let commuteError: string | null = null;
+
+    if (!areCommutesEqual(syncedCriteria.commutes, patchedCriteria.commutes)) {
+      try {
+        commuteResult = await coordinator.applyCommuteConstraints(patchedCriteria.commutes);
+      } catch (err) {
+        commuteError = err instanceof Error ? err.message : String(err);
+        // Keep previously applied commutes so we don't show a chip for an undrawn
+        // overlay or block retrying the same commute once API keys are configured.
+        nextCriteria = {
+          ...patchedCriteria,
+          commutes: syncedCriteria.commutes,
+        };
+      }
+    }
+
+    deps.listingMonitor?.refresh();
+
+    return {
+      syncedCriteria,
+      nextCriteria,
+      filterResult,
+      commuteResult,
+      commuteError,
+    };
+  }
+
+  return coordinator;
 }

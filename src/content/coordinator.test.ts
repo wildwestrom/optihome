@@ -256,4 +256,249 @@ describe('content coordinator commute overlay flow', () => {
       fitBounds: null,
     });
   });
+
+  it('syncs URL filters before a chat turn, applies CriteriaPatch, updates filters, overlays, and listing dimming', async () => {
+    let href =
+      'https://fin.land.naver.com/map?center=37.5-127.0&realEstateTypes=A01&tradeTypes=B1&warrantPriceMax=40000';
+    const bridgeClient = createMockBridgeClient();
+    bridgeClient.navigateFilterUrl = vi.fn(async (url: string) => {
+      href = url;
+      return { ok: true, strategy: 'next-router' as const, href };
+    });
+
+    const overlay: CommuteOverlayState = {
+      requiredZone: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [127.0, 37.48],
+            [127.1, 37.48],
+            [127.1, 37.55],
+            [127.0, 37.55],
+            [127.0, 37.48],
+          ],
+        ],
+      },
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: { south: 37.48, west: 127.0, north: 37.55, east: 127.1 },
+    };
+
+    const sendToBackground = vi
+      .fn<(req: ExtensionRequest) => Promise<ExtensionResponse>>()
+      .mockImplementation(async (req) => {
+        if (req.type === 'CHAT_TURN') {
+          return {
+            ok: true,
+            type: 'CHAT_TURN_RESULT',
+            reply: '강남역 30분 이내 조건과 함정 매물 숨김을 추가했습니다.',
+            patch: {
+              minFloorSpace: { kind: 'set', value: 59 },
+              commutes: {
+                upserts: [
+                  createCommuteConstraint({
+                    label: '강남역',
+                    maxTravelMinutes: 30,
+                    priority: 'required',
+                  }),
+                ],
+              },
+              hideTraps: true,
+            },
+          };
+        }
+        if (req.type === 'COMPUTE_COMMUTE_OVERLAY') {
+          return {
+            ok: true,
+            type: 'COMMUTE_OVERLAY_RESULT',
+            overlay,
+          };
+        }
+        throw new Error(`Unexpected request: ${req.type}`);
+      });
+
+    const listingMonitor: ListingMonitor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      ingestRecords: vi.fn(),
+      setCommuteOverlay: vi.fn(),
+      setHideTraps: vi.fn(),
+      refresh: vi.fn(),
+      getEvaluations: vi.fn().mockReturnValue(new Map()),
+    };
+
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createNaverLandFilterController({
+        getHref: () => href,
+        doc: document,
+        bridgeClient,
+      }),
+      listingMonitor,
+    });
+
+    const result = await coordinator.runChatTurn({
+      userMessage: '강남역 30분 이내로 59제곱미터 이상만 보여주고 함정 매물은 숨겨줘',
+      history: [],
+      currentCriteria: createEmptySearchCriteria(),
+    });
+
+    // Pre-turn URL sync should have captured manual URL filters before sending to Gemini
+    expect(sendToBackground).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'CHAT_TURN',
+        currentCriteria: expect.objectContaining({
+          housingTypes: ['apartment'],
+          deals: ['jeonse'],
+          budget: { maxSale: null, maxDeposit: 40000, maxMonthlyRent: null },
+        }),
+      }),
+    );
+
+    // Patch applied incrementally on top of URL-synced criteria
+    expect(result.nextCriteria.housingTypes).toEqual(['apartment']);
+    expect(result.nextCriteria.deals).toEqual(['jeonse']);
+    expect(result.nextCriteria.budget.maxDeposit).toBe(40000);
+    expect(result.nextCriteria.minFloorSpace).toBe(59);
+    expect(result.nextCriteria.hideTraps).toBe(true);
+    expect(result.nextCriteria.commutes).toHaveLength(1);
+    expect(result.commuteError).toBeNull();
+
+    // Filters, isochrones, and listing monitor updated end-to-end
+    expect(result.filterResult.url).toContain('spaceMin=59');
+    expect(bridgeClient.renderIsochrones).toHaveBeenCalledWith(overlay, { fitMap: true });
+    expect(listingMonitor.setHideTraps).toHaveBeenCalledWith(true);
+    expect(listingMonitor.setCommuteOverlay).toHaveBeenCalledWith(overlay);
+    expect(listingMonitor.refresh).toHaveBeenCalled();
+  });
+
+  it('keeps non-commute filters, reverts unapplied commutes on commute API failure, and allows retry', async () => {
+    const bridgeClient = createMockBridgeClient();
+    let commuteApiReady = false;
+    const overlay: CommuteOverlayState = {
+      requiredZone: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [127.0, 37.48],
+            [127.1, 37.48],
+            [127.1, 37.55],
+            [127.0, 37.55],
+            [127.0, 37.48],
+          ],
+        ],
+      },
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: { south: 37.48, west: 127.0, north: 37.55, east: 127.1 },
+    };
+
+    const sendToBackground = vi
+      .fn<(req: ExtensionRequest) => Promise<ExtensionResponse>>()
+      .mockImplementation(async (req) => {
+        if (req.type === 'CHAT_TURN') {
+          return {
+            ok: true,
+            type: 'CHAT_TURN_RESULT',
+            reply: '강남역 30분 이내 조건을 추가했습니다.',
+            patch: {
+              deals: { kind: 'set', value: ['wolse'] },
+              commutes: {
+                upserts: [
+                  createCommuteConstraint({
+                    label: '강남역',
+                    maxTravelMinutes: 30,
+                    priority: 'required',
+                  }),
+                ],
+              },
+            },
+          };
+        }
+        if (commuteApiReady) {
+          return {
+            ok: true,
+            type: 'COMMUTE_OVERLAY_RESULT',
+            overlay,
+          };
+        }
+        return {
+          ok: false,
+          error:
+            'Missing required API key(s) for commute isochrones: TRAVELTIME_API_KEY. Configure them in Settings.',
+        };
+      });
+
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createTestFilterController(bridgeClient),
+    });
+
+    const first = await coordinator.runChatTurn({
+      userMessage: '강남역 30분 월세',
+      history: [],
+      currentCriteria: createEmptySearchCriteria(),
+    });
+
+    expect(first.nextCriteria.deals).toEqual(['wolse']);
+    expect(first.nextCriteria.commutes).toEqual([]);
+    expect(first.commuteResult).toBeNull();
+    expect(first.commuteError).toMatch(/TRAVELTIME_API_KEY.*Settings/i);
+
+    // Once keys are configured, retrying the same commute draws the overlay
+    commuteApiReady = true;
+    const retry = await coordinator.runChatTurn({
+      userMessage: '강남역 30분 다시 적용해줘',
+      history: [],
+      currentCriteria: first.nextCriteria,
+    });
+
+    expect(retry.commuteError).toBeNull();
+    expect(retry.nextCriteria.commutes).toHaveLength(1);
+    expect(bridgeClient.renderIsochrones).toHaveBeenCalledWith(overlay, { fitMap: true });
+  });
+
+  it('applies direct chip removal patches and clears commute overlays when the last commute is removed', async () => {
+    const bridgeClient = createMockBridgeClient();
+    const listingMonitor: ListingMonitor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      ingestRecords: vi.fn(),
+      setCommuteOverlay: vi.fn(),
+      setHideTraps: vi.fn(),
+      refresh: vi.fn(),
+      getEvaluations: vi.fn().mockReturnValue(new Map()),
+    };
+
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground: vi.fn(),
+      filterController: createTestFilterController(bridgeClient),
+      listingMonitor,
+    });
+
+    const initial: SearchCriteria = {
+      ...createEmptySearchCriteria(),
+      commutes: [
+        createCommuteConstraint({ label: '강남역', maxTravelMinutes: 30, priority: 'required' }),
+      ],
+    };
+
+    const result = await coordinator.applyCriteriaChange(
+      { commutes: { removeLabels: ['강남역'] } },
+      initial,
+    );
+
+    expect(result.nextCriteria.commutes).toEqual([]);
+    expect(bridgeClient.clearIsochrones).toHaveBeenCalledTimes(1);
+    expect(listingMonitor.setCommuteOverlay).toHaveBeenCalledWith({
+      requiredZone: null,
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: null,
+    });
+    expect(listingMonitor.refresh).toHaveBeenCalled();
+  });
 });

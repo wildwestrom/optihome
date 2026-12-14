@@ -9,6 +9,7 @@ import {
   type ExtensionResponse,
   isExtensionRequest,
 } from '../shared/messaging/protocol';
+import { requestGeminiChatTurn } from './clients/gemini';
 import { computeCommuteOverlay } from './services/commuteIsochroneService';
 
 export interface BackgroundRouterDeps {
@@ -27,6 +28,11 @@ export interface BackgroundRouter {
 export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRouter {
   const now = deps.now ?? (() => Date.now());
 
+  async function loadEffectiveKeys(): Promise<ApiKeys> {
+    await seedApiKeysIfMissing(deps.storage, deps.devSeedKeys);
+    return getEffectiveApiKeys(deps.storage);
+  }
+
   return {
     async initialize(): Promise<void> {
       await seedApiKeysIfMissing(deps.storage, deps.devSeedKeys);
@@ -39,8 +45,7 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
 
       switch (message.type) {
         case 'PING': {
-          await seedApiKeysIfMissing(deps.storage, deps.devSeedKeys);
-          const keys = await getEffectiveApiKeys(deps.storage);
+          const keys = await loadEffectiveKeys();
           return {
             ok: true,
             type: 'PONG',
@@ -56,8 +61,7 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
           return { ok: true, type: 'OPTIONS_OPENED' };
         }
         case 'COMPUTE_COMMUTE_OVERLAY': {
-          await seedApiKeysIfMissing(deps.storage, deps.devSeedKeys);
-          const keys = await getEffectiveApiKeys(deps.storage);
+          const keys = await loadEffectiveKeys();
           try {
             const overlay = await computeCommuteOverlay(message.constraints, keys, {
               fetchFn: deps.fetchFn,
@@ -67,6 +71,31 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
               ok: true,
               type: 'COMMUTE_OVERLAY_RESULT',
               overlay,
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }
+        case 'CHAT_TURN': {
+          const keys = await loadEffectiveKeys();
+          try {
+            const result = await requestGeminiChatTurn(
+              {
+                userMessage: message.userMessage,
+                history: message.history,
+                currentCriteria: message.currentCriteria,
+              },
+              keys.GEMINI_API_KEY ?? '',
+              deps.fetchFn,
+            );
+            return {
+              ok: true,
+              type: 'CHAT_TURN_RESULT',
+              reply: result.reply,
+              patch: result.patch,
             };
           } catch (err) {
             return {

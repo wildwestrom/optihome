@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createInMemoryStorage } from '../shared/config/apiKeys';
 import { createCommuteConstraint } from '../shared/domain/commute';
+import { createEmptySearchCriteria } from '../shared/domain/criteria';
+import { GEMINI_API_BASE_URL } from './clients/gemini';
 import { NAVER_GEOCODE_URL } from './clients/naverGeocoder';
 import { TRAVELTIME_TIME_MAP_URL } from './clients/travelTime';
 import { createBackgroundRouter } from './router';
@@ -140,6 +142,83 @@ describe('background service worker router', () => {
         north: 37.52,
         east: 127.06,
       });
+    }
+  });
+
+  it('handles CHAT_TURN using stored GEMINI_API_KEY and returns structured reply and patch', async () => {
+    const storage = createInMemoryStorage();
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      expect(url.startsWith(GEMINI_API_BASE_URL)).toBe(true);
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      reply: '오피스텔 월세 80만원 이하로 설정했습니다.',
+                      patch: {
+                        housingTypes: { kind: 'set', value: ['officetel'] },
+                        deals: { kind: 'set', value: ['wolse'] },
+                        budget: { maxMonthlyRent: { kind: 'set', value: 80 } },
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const router = createBackgroundRouter({
+      storage,
+      devSeedKeys: { GEMINI_API_KEY: 'gem-key' },
+      openOptionsPage: vi.fn().mockResolvedValue(undefined),
+      fetchFn: fetchMock,
+    });
+
+    const response = await router.handleMessage({
+      type: 'CHAT_TURN',
+      userMessage: '오피스텔 월세 80만원 이하',
+      history: [],
+      currentCriteria: createEmptySearchCriteria(),
+    });
+
+    expect(response).toEqual({
+      ok: true,
+      type: 'CHAT_TURN_RESULT',
+      reply: '오피스텔 월세 80만원 이하로 설정했습니다.',
+      patch: {
+        housingTypes: { kind: 'set', value: ['officetel'] },
+        deals: { kind: 'set', value: ['wolse'] },
+        budget: { maxMonthlyRent: { kind: 'set', value: 80 } },
+      },
+    });
+  });
+
+  it('returns an actionable error on CHAT_TURN when GEMINI_API_KEY is missing', async () => {
+    const storage = createInMemoryStorage();
+    const router = createBackgroundRouter({
+      storage,
+      devSeedKeys: {},
+      openOptionsPage: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const response = await router.handleMessage({
+      type: 'CHAT_TURN',
+      userMessage: '강남역 30분 이내',
+      history: [],
+      currentCriteria: createEmptySearchCriteria(),
+    });
+
+    expect(response.ok).toBe(false);
+    if (!response.ok) {
+      expect(response.error).toMatch(/GEMINI_API_KEY.*Settings/i);
     }
   });
 });

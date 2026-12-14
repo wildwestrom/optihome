@@ -1,8 +1,10 @@
+import type { ChatHistoryEntry } from '../chat/types';
 import {
   type CommuteConstraint,
   PRIORITIES,
   TRANSPORT_MODES,
 } from '../domain/commute';
+import type { CriteriaPatch, SearchCriteria } from '../domain/criteria';
 import { DEALS, HOUSING_TYPES } from '../domain/housing';
 import { FLOOR_KINDS } from '../domain/trap';
 import type { CommuteOverlayState } from '../geo/isochrone';
@@ -154,10 +156,18 @@ export interface ComputeCommuteOverlayRequest {
   readonly constraints: readonly CommuteConstraint[];
 }
 
+export interface ChatTurnRequest {
+  readonly type: 'CHAT_TURN';
+  readonly userMessage: string;
+  readonly history: readonly ChatHistoryEntry[];
+  readonly currentCriteria: SearchCriteria;
+}
+
 export type ExtensionRequest =
   | PingWorkerRequest
   | OpenOptionsRequest
-  | ComputeCommuteOverlayRequest;
+  | ComputeCommuteOverlayRequest
+  | ChatTurnRequest;
 
 export interface PongWorkerResponse {
   readonly ok: true;
@@ -180,6 +190,13 @@ export interface CommuteOverlayResponse {
   readonly overlay: CommuteOverlayState;
 }
 
+export interface ChatTurnResponse {
+  readonly ok: true;
+  readonly type: 'CHAT_TURN_RESULT';
+  readonly reply: string;
+  readonly patch: CriteriaPatch;
+}
+
 export interface ErrorResponse {
   readonly ok: false;
   readonly error: string;
@@ -189,6 +206,7 @@ export type ExtensionResponse =
   | PongWorkerResponse
   | OptionsOpenedResponse
   | CommuteOverlayResponse
+  | ChatTurnResponse
   | ErrorResponse;
 
 function isIsochroneGeometryLike(value: unknown): boolean {
@@ -264,6 +282,61 @@ export function isBridgePingResult(value: unknown): value is BridgePingResult {
   );
 }
 
+function isChatHistoryEntry(value: unknown): value is ChatHistoryEntry {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    (value.role === 'user' || value.role === 'assistant') &&
+    typeof value.content === 'string'
+  );
+}
+
+function isSearchCriteriaLike(value: unknown): value is SearchCriteria {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    !Array.isArray(value.housingTypes) ||
+    !value.housingTypes.every(
+      (item) => typeof item === 'string' && (HOUSING_TYPES as readonly string[]).includes(item),
+    )
+  ) {
+    return false;
+  }
+  if (
+    !Array.isArray(value.deals) ||
+    !value.deals.every(
+      (item) => typeof item === 'string' && (DEALS as readonly string[]).includes(item),
+    )
+  ) {
+    return false;
+  }
+  if (!isRecord(value.budget)) {
+    return false;
+  }
+  if (
+    !isNullableFiniteNumber(value.budget.maxSale) ||
+    !isNullableFiniteNumber(value.budget.maxDeposit) ||
+    !isNullableFiniteNumber(value.budget.maxMonthlyRent)
+  ) {
+    return false;
+  }
+  if (
+    !isNullableFiniteNumber(value.minFloorSpace) ||
+    !isNullableFiniteNumber(value.maxFloorSpace)
+  ) {
+    return false;
+  }
+  if (
+    !Array.isArray(value.commutes) ||
+    !value.commutes.every((item) => isCommuteConstraint(item))
+  ) {
+    return false;
+  }
+  return typeof value.hideTraps === 'boolean';
+}
+
 export function isExtensionRequest(value: unknown): value is ExtensionRequest {
   if (!isRecord(value)) {
     return false;
@@ -278,6 +351,15 @@ export function isExtensionRequest(value: unknown): value is ExtensionRequest {
     return (
       Array.isArray(value.constraints) &&
       value.constraints.every((item) => isCommuteConstraint(item))
+    );
+  }
+  if (value.type === 'CHAT_TURN') {
+    return (
+      typeof value.userMessage === 'string' &&
+      value.userMessage.trim().length > 0 &&
+      Array.isArray(value.history) &&
+      value.history.every((item) => isChatHistoryEntry(item)) &&
+      isSearchCriteriaLike(value.currentCriteria)
     );
   }
   return false;

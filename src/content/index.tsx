@@ -40,6 +40,11 @@ function bootstrap(): void {
   const root = createRoot(mounted.container);
   root.render(
     <ChatBubble
+      onSendMessage={(params) => coordinator.runChatTurn(params)}
+      onApplyCriteriaPatch={(patch, currentCriteria) =>
+        coordinator.applyCriteriaChange(patch, currentCriteria)
+      }
+      onSyncCriteriaFromUrl={(existing) => coordinator.syncCriteriaFromUrl(existing)}
       onCheckConnection={() => coordinator.checkConnection()}
       onOpenSettings={() => coordinator.openSettings()}
     />,
