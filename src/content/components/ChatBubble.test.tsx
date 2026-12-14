@@ -96,7 +96,7 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
     });
     expect(screen.getByText(/페이지 브리지: 연결됨/i)).toBeInTheDocument();
     expect(screen.getByText(/네이버 지도: 감지됨/i)).toBeInTheDocument();
-    expect(screen.getByText(/API 키: 3 \/ 6/i)).toBeInTheDocument();
+    expect(screen.getByText(/API 키: 3 \/ 8/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /^설정$/i }));
     expect(openOptionsPage).toHaveBeenCalledTimes(1);

@@ -5,6 +5,7 @@ import type { GeoPoint } from '../geo/isochrone';
 import { isRecord } from '../guards';
 import {
   classifyFloorKind,
+  classifyStructuredFloorKind,
   detectPartialUnitKeyword,
   detectShortTermKeyword,
   mapNaverDeal,
@@ -31,6 +32,7 @@ export interface InterceptedListingRecord {
   readonly floorKind: FloorKind;
   readonly floorInfo: string | null;
   readonly maintenanceFeeManwon: number | null;
+  readonly isShortTermDealCode?: boolean;
   readonly hasShortTermKeyword: boolean;
   readonly hasPartialUnitKeyword: boolean;
   readonly rawDescription: string;
@@ -394,8 +396,9 @@ function tryNormalizeArticleObject(
       ? parsedExplicitMonths
       : parseLeaseMonths(rawDescription);
 
+  const isShortTermDealCode = Boolean(dealMapping?.isShortTermCode);
   const hasShortTermKeyword =
-    Boolean(dealMapping?.isShortTermCode) || detectShortTermKeyword(rawDescription);
+    isShortTermDealCode || detectShortTermKeyword(rawDescription);
   const hasPartialUnitKeyword = detectPartialUnitKeyword(rawDescription);
 
   const listing: Listing = {
@@ -419,6 +422,7 @@ function tryNormalizeArticleObject(
     floorKind,
     floorInfo,
     maintenanceFeeManwon,
+    isShortTermDealCode,
     hasShortTermKeyword,
     hasPartialUnitKeyword,
     rawDescription,
@@ -450,6 +454,19 @@ function mergeRecords(
       ? incoming.rawDescription
       : existing.rawDescription;
 
+  const incomingStructured = classifyStructuredFloorKind(incoming.floorInfo);
+  const existingStructured = classifyStructuredFloorKind(existing.floorInfo);
+  const mergedFloorInfo =
+    incomingStructured !== null
+      ? incoming.floorInfo
+      : existingStructured !== null
+        ? existing.floorInfo
+        : (incoming.floorInfo ?? existing.floorInfo);
+  const structuredFloorKind = incomingStructured ?? existingStructured;
+  const mergedFloorKind =
+    structuredFloorKind ??
+    (incoming.floorKind !== 'standard' ? incoming.floorKind : existing.floorKind);
+
   return {
     articleId: existing.articleId,
     complexId: incoming.complexId ?? existing.complexId,
@@ -470,11 +487,12 @@ function mergeRecords(
         existing.listing.peerMedianEffective240 ??
         null,
     },
-    floorKind:
-      incoming.floorKind !== 'standard' ? incoming.floorKind : existing.floorKind,
-    floorInfo: incoming.floorInfo ?? existing.floorInfo,
+    floorKind: mergedFloorKind,
+    floorInfo: mergedFloorInfo,
     maintenanceFeeManwon:
       incoming.maintenanceFeeManwon ?? existing.maintenanceFeeManwon,
+    isShortTermDealCode:
+      Boolean(incoming.isShortTermDealCode) || Boolean(existing.isShortTermDealCode),
     hasShortTermKeyword:
       incoming.hasShortTermKeyword || existing.hasShortTermKeyword,
     hasPartialUnitKeyword:

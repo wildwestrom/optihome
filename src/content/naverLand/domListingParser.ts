@@ -271,6 +271,14 @@ function extractDomTextWithoutBadges(element: HTMLElement): string {
   return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
+const DOM_FLOOR_RATIO_PATTERN =
+  /(?:^|[^A-Za-z0-9])(B\d+\/\d+층?|반지하\/\d+층?|지하\s*\d+층?\/\d+층?|지층\/\d+층?|옥탑방?\/\d+층?|[1-9]\d*\/\d+층|[중고저]\/\d+층?)/i;
+
+function extractStructuredFloorFromDomText(text: string): string | null {
+  const match = DOM_FLOOR_RATIO_PATTERN.exec(text);
+  return match?.[1]?.trim() ?? null;
+}
+
 /**
  * Parses a listing card or detail panel's visible text into an
  * `InterceptedListingRecord` (`source: 'dom'`) as a fallback when passive
@@ -314,7 +322,8 @@ export function parseListingFromDomElement(
     }
   }
 
-  const floorKind = classifyFloorKind(null, text);
+  const floorInfo = extractStructuredFloorFromDomText(text);
+  const floorKind = classifyFloorKind(floorInfo, text);
   const maintenanceFeeManwon = parseMaintenanceFeeManwon(text);
   const hasShortTermKeyword = shortTermFromDeal || detectShortTermKeyword(text);
   const hasPartialUnitKeyword = detectPartialUnitKeyword(text);
@@ -353,8 +362,9 @@ export function parseListingFromDomElement(
       peerMedianEffective240: null,
     },
     floorKind,
-    floorInfo: null,
+    floorInfo,
     maintenanceFeeManwon,
+    isShortTermDealCode: shortTermFromDeal,
     hasShortTermKeyword,
     hasPartialUnitKeyword,
     rawDescription: text,

@@ -7,6 +7,8 @@ export interface Env {
   TRAVELTIME_API_KEY?: string;
   NAVER_NCP_API_KEY_ID?: string;
   NAVER_NCP_API_KEY?: string;
+  LIQUID_API_KEY?: string;
+  TYPESAFE_API_KEY?: string;
 }
 
 const CLIENT_HEADER = 'x-optihome-client';
@@ -26,6 +28,10 @@ const ALLOWED_ANTHROPIC_MODELS = new Set([
   'claude-3-5-haiku-latest',
   'claude-3-5-sonnet-latest',
 ]);
+
+const ALLOWED_LIQUID_MODELS = new Set(['d1.3-ultra']);
+
+const ALLOWED_JEV_MODELS = new Set(['jev-latest']);
 
 function corsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -87,6 +93,45 @@ async function relayUpstream(request: Request, upstream: Response): Promise<Resp
     statusText: upstream.statusText,
     headers,
   });
+}
+
+async function handleSystemOneProxy(
+  request: Request,
+  config: {
+    readonly apiKey: string | undefined;
+    readonly keyName: string;
+    readonly allowedModels: ReadonlySet<string>;
+    readonly upstreamUrl: string;
+  },
+): Promise<Response> {
+  const apiKey = config.apiKey?.trim();
+  if (!apiKey) {
+    return jsonResponse(request, { error: { message: `Proxy missing ${config.keyName}.` } }, 503);
+  }
+  const rawBody = await readBoundedText(request);
+  if (rawBody === null) {
+    return jsonResponse(request, { error: { message: 'Request body too large.' } }, 413);
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    return jsonResponse(request, { error: { message: 'Invalid JSON body.' } }, 400);
+  }
+  const model = typeof parsed.model === 'string' ? parsed.model : '';
+  if (!config.allowedModels.has(model)) {
+    return jsonResponse(request, { error: { message: `Model "${model}" is not allowed.` } }, 400);
+  }
+  const upstream = await fetch(config.upstreamUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: rawBody,
+  });
+  return relayUpstream(request, upstream);
 }
 
 async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response> {
@@ -223,6 +268,26 @@ async function handleApiRequest(request: Request, env: Env, url: URL): Promise<R
     return relayUpstream(request, upstream);
   }
 
+  // 5. Liquid System One: POST /api/liquid
+  if (url.pathname === '/api/liquid' && request.method === 'POST') {
+    return handleSystemOneProxy(request, {
+      apiKey: env.LIQUID_API_KEY,
+      keyName: 'LIQUID_API_KEY',
+      allowedModels: ALLOWED_LIQUID_MODELS,
+      upstreamUrl: 'https://api.liquid.ai/decisions/v1/systemone',
+    });
+  }
+
+  // 6. TypeSafe Jev System One: POST /api/jev
+  if (url.pathname === '/api/jev' && request.method === 'POST') {
+    return handleSystemOneProxy(request, {
+      apiKey: env.TYPESAFE_API_KEY,
+      keyName: 'TYPESAFE_API_KEY',
+      allowedModels: ALLOWED_JEV_MODELS,
+      upstreamUrl: 'https://api.typesafe.ai/v1/systemone',
+    });
+  }
+
   return jsonResponse(request, { error: { message: 'Not found.' } }, 404);
 }
 
@@ -241,6 +306,8 @@ export default {
           naverGeocode: Boolean(
             env.NAVER_NCP_API_KEY_ID?.trim() && env.NAVER_NCP_API_KEY?.trim(),
           ),
+          liquid: Boolean(env.LIQUID_API_KEY?.trim()),
+          jev: Boolean(env.TYPESAFE_API_KEY?.trim()),
         },
       });
     }

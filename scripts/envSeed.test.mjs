@@ -11,6 +11,8 @@ describe('envSeed', () => {
       "TRAVELTIME_API_KEY='tt-key-789'",
       'X-NCP-APIGW-API-KEY-ID=naver-id-abc',
       'X-NCP-APIGW-API-KEY=naver-secret-xyz',
+      'LIQUID_API_KEY=liq-secret-111',
+      'TYPESAFE_API_KEY=ts-secret-222',
       'UNRELATED_SECRET=must-not-leak',
       'EMPTY_KEY=',
     ].join('\n');
@@ -29,9 +31,11 @@ describe('envSeed', () => {
       TRAVELTIME_API_KEY: 'tt-key-789',
       'X-NCP-APIGW-API-KEY-ID': 'naver-id-abc',
       'X-NCP-APIGW-API-KEY': 'naver-secret-xyz',
+      LIQUID_API_KEY: 'liq-secret-111',
+      TYPESAFE_API_KEY: 'ts-secret-222',
     });
     expect('UNRELATED_SECRET' in seeded).toBe(false);
-    expect(ALLOWED_API_KEY_NAMES).toHaveLength(6);
+    expect(ALLOWED_API_KEY_NAMES).toHaveLength(8);
   });
 
   it('omits blank or whitespace-only values', () => {

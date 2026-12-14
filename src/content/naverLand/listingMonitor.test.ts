@@ -274,8 +274,8 @@ describe('createListingMonitor', () => {
     // Even if articleClusters previously loaded 2666710689 without floorInfo,
     // opening the detail panel enriches it with B1/2층 and warns BOTH detail & marker.
     monitor.ingestRecords([
-      makeFetchRecord('2666710689', { floorKind: 'standard' }),
-      makeFetchRecord('2669999999', { floorKind: 'standard' }),
+      makeFetchRecord('2666710689', { floorInfo: null, floorKind: 'standard' }),
+      makeFetchRecord('2669999999', { floorInfo: null, floorKind: 'standard' }),
     ]);
     monitor.start();
 
@@ -307,5 +307,119 @@ describe('createListingMonitor', () => {
     expect(trapMarker.classList.contains(LISTING_HIDDEN_CLASS)).toBe(true);
     expect(trapMarker.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
     expect(articleMain.classList.contains(LISTING_HIDDEN_CLASS)).toBe(false);
+  });
+
+  it('stays optimistic-clean while classifyTraps is pending, updates reactively on resolve, and caches by fingerprint', async () => {
+    document.body.innerHTML = `
+      <div class="list">
+        <div class="ArticleItem" data-article-no="7001">오피스텔 월세 1000/80</div>
+        <div class="ArticleItem" data-article-no="7002">오피스텔 월세 1000/80</div>
+      </div>
+    `;
+
+    let resolveClassify!: (
+      outcomes: Array<{
+        articleId: string;
+        floorKind?: 'standard' | 'basement' | 'rooftop';
+        isShortTerm?: boolean;
+        isPartialUnit?: boolean;
+      }>,
+    ) => void;
+    const classifyTraps = vi.fn(
+      () =>
+        new Promise<
+          Array<{
+            articleId: string;
+            floorKind?: 'standard' | 'basement' | 'rooftop';
+            isShortTerm?: boolean;
+            isPartialUnit?: boolean;
+          }>
+        >((resolve) => {
+          resolveClassify = resolve;
+        }),
+    );
+
+    monitor = createListingMonitor({ doc: document, classifyTraps });
+    monitor.ingestRecords([
+      makeFetchRecord('7001', {
+        floorInfo: '저/4',
+        floorKind: 'basement',
+        rawDescription: '반지하 원룸, 역삼역 도보 5분',
+      }),
+      makeFetchRecord('7002', {
+        floorInfo: '8/15',
+        floorKind: 'standard',
+        hasShortTermKeyword: true,
+        hasPartialUnitKeyword: true,
+        rawDescription: '단기 불가, 주방 분리형 원룸',
+      }),
+    ]);
+    monitor.start();
+
+    const card7001 = document.querySelector<HTMLElement>('[data-article-no="7001"]')!;
+    const card7002 = document.querySelector<HTMLElement>('[data-article-no="7002"]')!;
+
+    // Optimistic clean while classification is in flight
+    expect(card7001.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
+    expect(card7002.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
+    expect(classifyTraps).toHaveBeenCalledTimes(1);
+
+    // Resolve classifier: 7001 is genuine basement, 7002 is clean
+    resolveClassify([
+      { articleId: '7001', floorKind: 'basement' },
+      { articleId: '7002', isShortTerm: false, isPartialUnit: false },
+    ]);
+
+    await vi.waitFor(() => {
+      expect(card7001.classList.contains(LISTING_DIMMED_CLASS)).toBe(true);
+    });
+    expect(
+      card7001.querySelector('[data-optihome-badge-kind="substandardFloor"]'),
+    ).not.toBeNull();
+    expect(card7002.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
+    expect(card7002.querySelector(BADGE_ROW_SELECTOR)).toBeNull();
+
+    // Re-ingesting identical records hits cache and does not re-call classifyTraps
+    monitor.ingestRecords([
+      makeFetchRecord('7001', {
+        floorInfo: '저/4',
+        floorKind: 'basement',
+        rawDescription: '반지하 원룸, 역삼역 도보 5분',
+      }),
+    ]);
+    expect(classifyTraps).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to tightened deterministic signals when classifyTraps fails', async () => {
+    document.body.innerHTML = `
+      <div class="list">
+        <div class="ArticleItem" data-article-no="8001">빌라 월세 500/40</div>
+        <div class="ArticleItem" data-article-no="8002">오피스텔 월세 1000/80</div>
+      </div>
+    `;
+
+    const classifyTraps = vi.fn().mockRejectedValue(new Error('network down'));
+    monitor = createListingMonitor({ doc: document, classifyTraps });
+    monitor.ingestRecords([
+      makeFetchRecord('8001', {
+        floorInfo: null,
+        floorKind: 'basement',
+        rawDescription: '반지하 원룸',
+      }),
+      makeFetchRecord('8002', {
+        floorInfo: null,
+        floorKind: 'standard',
+        rawDescription: '지하철 2호선 역삼역 도보 3분 지하주차장',
+      }),
+    ]);
+    monitor.start();
+
+    const card8001 = document.querySelector<HTMLElement>('[data-article-no="8001"]')!;
+    const card8002 = document.querySelector<HTMLElement>('[data-article-no="8002"]')!;
+
+    await vi.waitFor(() => {
+      expect(card8001.classList.contains(LISTING_DIMMED_CLASS)).toBe(true);
+    });
+    expect(card8002.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
   });
 });

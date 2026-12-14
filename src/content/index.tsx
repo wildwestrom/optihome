@@ -20,7 +20,19 @@ function bootstrap(): void {
     doc: document,
     bridgeClient,
   });
-  const listingMonitor = createListingMonitor({ doc: document });
+  const listingMonitor = createListingMonitor({
+    doc: document,
+    classifyTraps: async (items) => {
+      const response = await sendToBackground({
+        type: 'CLASSIFY_LISTING_TRAPS',
+        items,
+      });
+      if (!response.ok || response.type !== 'CLASSIFY_LISTING_TRAPS_RESULT') {
+        throw new Error(response.ok ? '예상치 못한 분류기 응답입니다.' : response.error);
+      }
+      return response.outcomes;
+    },
+  });
   listingMonitor.start();
 
   bridgeClient.onListingBatch((records) => {

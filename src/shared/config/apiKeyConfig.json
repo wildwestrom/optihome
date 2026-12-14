@@ -22,5 +22,13 @@
   "X-NCP-APIGW-API-KEY": {
     "label": "네이버 클라우드 API 시크릿",
     "description": "네이버 지도 주소 지오코딩 시크릿(X-NCP-APIGW-API-KEY)입니다."
+  },
+  "LIQUID_API_KEY": {
+    "label": "Liquid API 키",
+    "description": "매물 주의 항목(지하/옥탑·단기임대·부분임대) 판별 기본 분류 모델에 사용됩니다 (Liquid d1.3-ultra)."
+  },
+  "TYPESAFE_API_KEY": {
+    "label": "TypeSafe(Jev) API 키",
+    "description": "Liquid 오류 시 매물 주의 항목 판별 대체 분류 모델에 사용됩니다 (Jev)."
   }
 }

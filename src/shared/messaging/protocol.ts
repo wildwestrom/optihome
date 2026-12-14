@@ -5,11 +5,12 @@ import {
   TRANSPORT_MODES,
 } from '../domain/commute';
 import type { CriteriaPatch, SearchCriteria } from '../domain/criteria';
-import { DEALS, HOUSING_TYPES } from '../domain/housing';
-import { FLOOR_KINDS } from '../domain/trap';
+import { DEALS, HOUSING_TYPES, type Deal, type HousingType } from '../domain/housing';
+import { FLOOR_KINDS, type FloorKind } from '../domain/trap';
 import type { CommuteOverlayState } from '../geo/isochrone';
 import { isRecord } from '../guards';
 import type { InterceptedListingRecord } from '../naverLand/listingPayload';
+import type { TrapClassificationNeeds } from '../naverLand/listingSignals';
 
 export const BRIDGE_CHANNEL = 'optihome:main-bridge' as const;
 
@@ -187,11 +188,34 @@ export interface ChatTurnRequest {
   readonly currentCriteria: SearchCriteria;
 }
 
+export interface TrapClassificationItemPayload {
+  readonly articleId: string;
+  readonly housingType: HousingType;
+  readonly deal: Deal;
+  readonly floorInfo: string | null;
+  readonly title: string | null;
+  readonly rawDescription: string;
+  readonly needs: TrapClassificationNeeds;
+}
+
+export interface TrapClassificationOutcomePayload {
+  readonly articleId: string;
+  readonly floorKind?: FloorKind;
+  readonly isShortTerm?: boolean;
+  readonly isPartialUnit?: boolean;
+}
+
+export interface ClassifyListingTrapsRequest {
+  readonly type: 'CLASSIFY_LISTING_TRAPS';
+  readonly items: readonly TrapClassificationItemPayload[];
+}
+
 export type ExtensionRequest =
   | PingWorkerRequest
   | OpenOptionsRequest
   | ComputeCommuteOverlayRequest
-  | ChatTurnRequest;
+  | ChatTurnRequest
+  | ClassifyListingTrapsRequest;
 
 export interface PongWorkerResponse {
   readonly ok: true;
@@ -221,6 +245,12 @@ export interface ChatTurnResponse {
   readonly patch: CriteriaPatch;
 }
 
+export interface ClassifyListingTrapsResponse {
+  readonly ok: true;
+  readonly type: 'CLASSIFY_LISTING_TRAPS_RESULT';
+  readonly outcomes: readonly TrapClassificationOutcomePayload[];
+}
+
 export interface ErrorResponse {
   readonly ok: false;
   readonly error: string;
@@ -231,6 +261,7 @@ export type ExtensionResponse =
   | OptionsOpenedResponse
   | CommuteOverlayResponse
   | ChatTurnResponse
+  | ClassifyListingTrapsResponse
   | ErrorResponse;
 
 function isIsochroneGeometryLike(value: unknown): boolean {
@@ -369,6 +400,31 @@ function isSearchCriteriaLike(value: unknown): value is SearchCriteria {
   return typeof value.hideTraps === 'boolean';
 }
 
+function isTrapClassificationItemLike(value: unknown): value is TrapClassificationItemPayload {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    typeof value.articleId !== 'string' ||
+    value.articleId.length === 0 ||
+    typeof value.housingType !== 'string' ||
+    !(HOUSING_TYPES as readonly string[]).includes(value.housingType) ||
+    typeof value.deal !== 'string' ||
+    !(DEALS as readonly string[]).includes(value.deal) ||
+    !(value.floorInfo === null || typeof value.floorInfo === 'string') ||
+    !(value.title === null || typeof value.title === 'string') ||
+    typeof value.rawDescription !== 'string' ||
+    !isRecord(value.needs)
+  ) {
+    return false;
+  }
+  return (
+    typeof value.needs.floorKind === 'boolean' &&
+    typeof value.needs.shortTerm === 'boolean' &&
+    typeof value.needs.partialUnit === 'boolean'
+  );
+}
+
 export function isExtensionRequest(value: unknown): value is ExtensionRequest {
   if (!isRecord(value)) {
     return false;
@@ -392,6 +448,12 @@ export function isExtensionRequest(value: unknown): value is ExtensionRequest {
       Array.isArray(value.history) &&
       value.history.every((item) => isChatHistoryEntry(item)) &&
       isSearchCriteriaLike(value.currentCriteria)
+    );
+  }
+  if (value.type === 'CLASSIFY_LISTING_TRAPS') {
+    return (
+      Array.isArray(value.items) &&
+      value.items.every((item) => isTrapClassificationItemLike(item))
     );
   }
   return false;

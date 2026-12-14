@@ -33,7 +33,7 @@ describe('background service worker router', () => {
       type: 'PONG',
       workerReady: true,
       configuredKeyCount: 2,
-      totalKeyCount: 6,
+      totalKeyCount: 8,
       bridgeStatus: { ok: true, naverMapsAvailable: true, href: 'https://fin.land.naver.com/map' },
       timestamp: 1700000000000,
     });
@@ -220,5 +220,47 @@ describe('background service worker router', () => {
     if (!response.ok) {
       expect(response.error).toMatch(/GEMINI_API_KEY.*Settings/i);
     }
+  });
+
+  it('handles CLASSIFY_LISTING_TRAPS via Liquid primary and returns classified outcomes', async () => {
+    const storage = createInMemoryStorage();
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          model: 'd1.3-ultra',
+          answers: {
+            floor_kind: { type: 'choice', choice: 'standard', confidence: 0.99, probabilities: {} },
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const router = createBackgroundRouter({
+      storage,
+      devSeedKeys: { LIQUID_API_KEY: 'liq-dev' },
+      openOptionsPage: vi.fn().mockResolvedValue(undefined),
+      fetchFn: fetchMock,
+    });
+
+    const response = await router.handleMessage({
+      type: 'CLASSIFY_LISTING_TRAPS',
+      items: [
+        {
+          articleId: '9001',
+          housingType: 'officetel',
+          deal: 'wolse',
+          floorInfo: '저/15',
+          title: '역삼 오피스텔',
+          rawDescription: '지하철 2호선 역삼역 도보 3분',
+          needs: { floorKind: true, shortTerm: false, partialUnit: false },
+        },
+      ],
+    });
+
+    expect(response).toEqual({
+      ok: true,
+      type: 'CLASSIFY_LISTING_TRAPS_RESULT',
+      outcomes: [{ articleId: '9001', floorKind: 'standard' }],
+    });
   });
 });

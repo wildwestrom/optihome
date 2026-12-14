@@ -1,14 +1,51 @@
 import type { Deal, HousingType } from '../domain/housing';
 import type { FloorKind } from '../domain/trap';
 
-const BASEMENT_PATTERNS = [
+const STRUCTURED_BASEMENT_PATTERNS = [
   /반지하/i,
   /지하\s*\d*\s*층?/i,
   /지층/i,
   /(?:^|[^A-Za-z0-9])B\d+(?:$|[\s/),층])/i,
 ];
 
-const ROOFTOP_PATTERNS = [/옥탑방?/i, /루프탑/i];
+const STRUCTURED_ROOFTOP_PATTERNS = [/옥탑방?/i];
+
+const STRUCTURED_ABOVE_GROUND_PATTERNS = [
+  /^\s*(?:[1-9]\d*)\s*(?:층)?(?:\s*\/\s*(?:[1-9]\d*)\s*층?)?\s*$/,
+  /^\s*(?:중|고)\s*(?:층)?(?:\s*\/\s*(?:[1-9]\d*)\s*층?)?\s*$/,
+];
+
+const FREE_TEXT_BASEMENT_PATTERNS = [
+  /반지하/i,
+  /지층/i,
+  /(?:^|[^A-Za-z0-9])B\d+\s*\/\s*\d+\s*층?/i,
+  /지하\s*\d+\s*층(?![^\n,.]{0,6}(?:주차|상가|편의점|마트|헬스|피트니스|커뮤니티|창고|로비|라운지|연결))/i,
+];
+
+const FREE_TEXT_ROOFTOP_PATTERNS = [/옥탑방?/i];
+
+const FLOOR_CLASSIFIER_TRIGGER_PATTERN =
+  /반지하|지하|지층|옥탑|루프탑|(?:^|[^A-Za-z0-9])B\d+(?:$|[\s/),~층-])/i;
+
+const SHORT_TERM_CLASSIFIER_TRIGGER_PATTERN =
+  /단기|무보증|깔세|한달|개월|주\s*단위|보름/i;
+
+const PARTIAL_UNIT_CLASSIFIER_TRIGGER_PATTERN =
+  /부분|분리|쉐어|셰어|룸메|공유|share/i;
+
+export interface TrapClassificationNeeds {
+  readonly floorKind: boolean;
+  readonly shortTerm: boolean;
+  readonly partialUnit: boolean;
+}
+
+export interface TrapClassificationNeedsInput {
+  readonly deal: Deal;
+  readonly floorInfo: string | null | undefined;
+  readonly isShortTermDealCode?: boolean;
+  readonly leaseMonths: number | null | undefined;
+  readonly rawDescription: string;
+}
 
 const SHORT_TERM_KEYWORD_PATTERNS = [
   /단기\s*임대/i,
@@ -50,21 +87,82 @@ const MAINTENANCE_TEXT_MANWON_PATTERN =
 const FLOOR_SPACE_SQM_PATTERN = /(\d+(?:\.\d+)?)\s*(?:㎡|m²|m2)/i;
 const FLOOR_SPACE_PYEONG_PATTERN = /(\d+(?:\.\d+)?)\s*평/i;
 
+/**
+ * Classifies a structured floor label (e.g. `12/15`, `B1/3`, `반지하/4`, `옥탑/4`, `고/20`).
+ * Returns `null` when missing or ambiguous (e.g. `저/5`, `저층`), signalling that
+ * free-text or classifier disambiguation may be needed.
+ */
+export function classifyStructuredFloorKind(
+  floorInfo: string | null | undefined,
+): FloorKind | null {
+  const trimmed = floorInfo?.trim() ?? '';
+  if (!trimmed) {
+    return null;
+  }
+  if (STRUCTURED_BASEMENT_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+    return 'basement';
+  }
+  if (STRUCTURED_ROOFTOP_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+    return 'rooftop';
+  }
+  if (STRUCTURED_ABOVE_GROUND_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+    return 'standard';
+  }
+  return null;
+}
+
 export function classifyFloorKind(
   floorInfo: string | null | undefined,
   extraText = '',
 ): FloorKind {
-  const combined = `${floorInfo ?? ''} ${extraText}`.trim();
-  if (!combined) {
+  const structured = classifyStructuredFloorKind(floorInfo);
+  if (structured !== null) {
+    return structured;
+  }
+  const text = extraText.trim();
+  if (!text) {
     return 'standard';
   }
-  if (BASEMENT_PATTERNS.some((pattern) => pattern.test(combined))) {
+  if (FREE_TEXT_BASEMENT_PATTERNS.some((pattern) => pattern.test(text))) {
     return 'basement';
   }
-  if (ROOFTOP_PATTERNS.some((pattern) => pattern.test(combined))) {
+  if (FREE_TEXT_ROOFTOP_PATTERNS.some((pattern) => pattern.test(text))) {
     return 'rooftop';
   }
   return 'standard';
+}
+
+export function detectTrapClassificationNeeds(
+  input: TrapClassificationNeedsInput,
+): TrapClassificationNeeds {
+  const text = input.rawDescription.trim();
+  const structuredFloor = classifyStructuredFloorKind(input.floorInfo);
+  const floorKind =
+    structuredFloor === null &&
+    text.length > 0 &&
+    FLOOR_CLASSIFIER_TRIGGER_PATTERN.test(text);
+
+  if (input.deal === 'sale' || text.length === 0) {
+    return {
+      floorKind,
+      shortTerm: false,
+      partialUnit: false,
+    };
+  }
+
+  const isDeterministicShortTerm =
+    Boolean(input.isShortTermDealCode) ||
+    (input.leaseMonths != null && input.leaseMonths > 0 && input.leaseMonths < 12);
+
+  const shortTerm =
+    !isDeterministicShortTerm && SHORT_TERM_CLASSIFIER_TRIGGER_PATTERN.test(text);
+  const partialUnit = PARTIAL_UNIT_CLASSIFIER_TRIGGER_PATTERN.test(text);
+
+  return {
+    floorKind,
+    shortTerm,
+    partialUnit,
+  };
 }
 
 export function detectShortTermKeyword(text: string): boolean {

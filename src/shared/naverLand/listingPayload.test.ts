@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isNaverListingPayloadUrl,
+  mergeInterceptedListingRecords,
   normalizeNaverListingPayload,
 } from './listingPayload';
 
@@ -252,5 +253,33 @@ describe('normalizeNaverListingPayload', () => {
     expect(record.listing.amountManwon).toBe(400);
     expect(record.listing.monthlyRentManwon).toBe(45);
     expect(record.listing.floorSpace).toBe(49);
+  });
+
+  it('does not allow a DOM record without floorInfo to overwrite an explicit above-ground floorInfo', () => {
+    const fetchRecord = normalizeNaverListingPayload({
+      result: {
+        list: [
+          {
+            articleNo: '778899',
+            tradeTypeCode: 'B2',
+            realEstateTypeCode: 'A02',
+            dealOrWarrantPrc: '1,000',
+            rentPrc: 80,
+            floorInfo: '12/15',
+            articleFeatureDesc: '역삼역 도보 3분 지하주차장',
+          },
+        ],
+      },
+    })[0]!;
+
+    const merged = mergeInterceptedListingRecords(fetchRecord, {
+      ...fetchRecord,
+      floorInfo: null,
+      floorKind: 'basement',
+      source: 'dom',
+    });
+
+    expect(merged.floorInfo).toBe('12/15');
+    expect(merged.floorKind).toBe('standard');
   });
 });

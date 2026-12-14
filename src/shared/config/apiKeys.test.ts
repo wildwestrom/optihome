@@ -10,7 +10,7 @@ import {
 } from './apiKeys';
 
 describe('apiKeys storage & dev pre-seeding', () => {
-  it('defines the exact six required API keys', () => {
+  it('defines the exact eight required API keys', () => {
     expect(API_KEY_NAMES).toEqual([
       'GEMINI_API_KEY',
       'ANTHROPIC_API_KEY',
@@ -18,6 +18,8 @@ describe('apiKeys storage & dev pre-seeding', () => {
       'TRAVELTIME_API_KEY',
       'X-NCP-APIGW-API-KEY-ID',
       'X-NCP-APIGW-API-KEY',
+      'LIQUID_API_KEY',
+      'TYPESAFE_API_KEY',
     ]);
   });
 

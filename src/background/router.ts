@@ -12,6 +12,7 @@ import {
 } from '../shared/messaging/protocol';
 import { requestChatTurnWithFallback } from './services/chatService';
 import { computeCommuteOverlay } from './services/commuteIsochroneService';
+import { classifyListingTrapsWithFallback } from './services/trapClassifierService';
 
 export interface BackgroundRouterDeps {
   readonly storage: StorageAreaLike;
@@ -101,6 +102,27 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
               type: 'CHAT_TURN_RESULT',
               reply: result.reply,
               patch: result.patch,
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }
+        case 'CLASSIFY_LISTING_TRAPS': {
+          const keys = await loadEffectiveKeys();
+          try {
+            const outcomes = await classifyListingTrapsWithFallback(
+              message.items,
+              keys,
+              deps.fetchFn,
+              proxyBaseUrl,
+            );
+            return {
+              ok: true,
+              type: 'CLASSIFY_LISTING_TRAPS_RESULT',
+              outcomes,
             };
           } catch (err) {
             return {
