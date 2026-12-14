@@ -68,14 +68,11 @@ uv run mypy
 The core domain model lives in `spec/Spec/`, read in dependency order:
 
 1. `spec/Spec/Lemma.lean` — Helper `lemma` macro for proof plumbing.
-2. `spec/Spec/Housing.lean` — Housing building categories (`HousingType`), deal structures (`Deal`), lease durations (`LeaseTerm`), unit scopes (`UnitScope`), and geocoding accuracy (`Precision`).
-3. `spec/Spec/Budget.lean` — Floor space, spending caps (`Budget`), historical transactions (`Transaction`), lease-term classification (`classifyLeaseTerm`), unit-scope classification (`effectiveMonthlyCost240`, `classifyUnitScope`), and budget matching.
-4. `spec/Spec/Candidate.lean` — Filtering (including default short-term and partial-unit rental exclusion) and grouping transactions into deduplicated `Candidate`s.
-5. `spec/Spec/Commute.lean` — Required vs. preferred commute constraints (`Priority`, `CommuteConstraint`) and reachability filtering.
-6. `spec/Spec/Outcome.lean` — Search result bands (`SearchOutcome`) and topic-exhaustion resolution.
-7. `spec/Spec/Relaxation.lean` — Constraint relaxation actions (`RelaxationAction`) and application modes (`RelaxationMode`).
-8. `spec/Spec/Sorting.lean` — Candidate presentation ordering (`SortCriterion`).
-9. `spec/Spec/LiveVerification.lean` — Live-listing pre-verification (`liveScanCap`, `verifyLiveListings`) and post-verification outcome classification (`classifyVerifiedOutcome`).
+2. `spec/Spec/Housing.lean` — Housing building categories (`HousingType`), deal structures (`Deal`), lease durations (`LeaseTerm`), and unit scopes (`UnitScope`).
+3. `spec/Spec/Budget.lean` — Floor space (`FloorSpace`), spending caps (`Budget`), live listings (`Listing`), lease-term classification (`classifyLeaseTerm`), unit-scope classification (`effectiveMonthlyCost240`, `classifyUnitScope`), and budget matching (`Budget.matches`).
+4. `spec/Spec/Commute.lean` — Transport modes (`TransportMode`), required vs. preferred commute constraints (`Priority`, `CommuteConstraint`), and reachability filtering (`isReachable`, `filterReachable`).
+5. `spec/Spec/Trap.lean` — Floor categories (`FloorKind`), listing traps (`Trap`), and trap detection (`isSubstandardFloor`, `isHighMaintenanceFee`, `detectTraps`).
+6. `spec/Spec/Criteria.lean` — Canonical search state (`SearchCriteria`) and incremental multi-turn patching (`FieldPatch`, `BudgetPatch`, `CommutePatch`, `CriteriaPatch`).
 
 ## License
 

@@ -1,11 +1,23 @@
 import Spec.Lemma
-import Spec.Candidate
+import Spec.Budget
 
-/-- Whether a commute constraint filters candidates out or only informs ranking and trade-offs. -/
+/-- The travel mode used to compute a commute area from a destination. -/
+inductive TransportMode where
+  /-- Subway, bus, and rail transit network. -/
+  | publicTransit
+  /-- Private car travel along the road network. -/
+  | driving
+  /-- Travel on foot. -/
+  | walking
+  /-- Travel by bicycle. -/
+  | cycling
+  deriving BEq, DecidableEq, Repr
+
+/-- Whether a commute constraint filters listings out or only appears as a visual overlay. -/
 inductive Priority where
-  /-- Must be satisfied by every returned candidate. -/
+  /-- Must be satisfied by every returned listing. -/
   | required
-  /-- Never filters out a candidate; used only for ranking and trade-offs. -/
+  /-- Visual map overlay only; never dims or filters listings. -/
   | preferred
   deriving BEq, DecidableEq, Repr
 
@@ -17,6 +29,8 @@ structure CommuteConstraint where
   maxTravelMinutes : Nat
   /-- Whether this commute constraint is required or preferred. -/
   priority : Priority
+  /-- Travel mode for the commute; arrival time is fixed in the shell to the next weekday at 09:00 KST. -/
+  transportMode : TransportMode := .publicTransit
   deriving BEq, DecidableEq, Repr
 
 /-- Checks whether a location satisfies every required commute constraint; `satisfies` is a stand-in for geometric isochrone containment computed by the shell. -/
@@ -26,12 +40,12 @@ def isReachable
     (locationId : Nat) : Bool :=
   (constraints.filter (fun c => decide (c.priority = Priority.required))).all (satisfies locationId)
 
-/-- Keeps only candidates whose location lies in the intersection of all required commute constraints; preferred constraints never remove candidates. -/
+/-- Keeps only listings whose location lies in the intersection of all required commute constraints; preferred constraints never remove listings. -/
 def filterReachable
     (satisfies : Nat → CommuteConstraint → Bool)
     (constraints : List CommuteConstraint)
-    (candidates : List Candidate) : List Candidate :=
-  candidates.filter (fun cand => isReachable satisfies constraints cand.locationId)
+    (listings : List Listing) : List Listing :=
+  listings.filter (fun listing => isReachable satisfies constraints listing.locationId)
 
 theorem isReachable_iff_allRequiredSatisfied
     (satisfies : Nat → CommuteConstraint → Bool)
@@ -45,18 +59,18 @@ theorem filterReachable_preferredNeverFilters
     (satisfies : Nat → CommuteConstraint → Bool)
     (constraint : CommuteConstraint)
     (constraints : List CommuteConstraint)
-    (candidates : List Candidate)
+    (listings : List Listing)
     (hpref : constraint.priority = Priority.preferred) :
-    filterReachable satisfies (constraint :: constraints) candidates =
-      filterReachable satisfies constraints candidates := by
+    filterReachable satisfies (constraint :: constraints) listings =
+      filterReachable satisfies constraints listings := by
   simp [filterReachable, isReachable, hpref]
 
 theorem filterReachable_emptyWhenRequiredIntersectionEmpty
     (satisfies : Nat → CommuteConstraint → Bool)
     (constraints : List CommuteConstraint)
-    (candidates : List Candidate)
+    (listings : List Listing)
     (hempty : ∀ loc, ¬ ∀ c ∈ constraints, c.priority = Priority.required → satisfies loc c = true) :
-    filterReachable satisfies constraints candidates = [] := by
+    filterReachable satisfies constraints listings = [] := by
   simp only [filterReachable, List.filter_eq_nil_iff]
-  intro cand _ hreach
-  exact hempty cand.locationId ((isReachable_iff_allRequiredSatisfied satisfies constraints cand.locationId).mp hreach)
+  intro listing _ hreach
+  exact hempty listing.locationId ((isReachable_iff_allRequiredSatisfied satisfies constraints listing.locationId).mp hreach)

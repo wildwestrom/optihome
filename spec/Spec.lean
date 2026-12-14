@@ -2,9 +2,6 @@
 import Spec.Lemma
 import Spec.Housing
 import Spec.Budget
-import Spec.Candidate
 import Spec.Commute
-import Spec.Outcome
-import Spec.Relaxation
-import Spec.Sorting
-import Spec.LiveVerification
+import Spec.Trap
+import Spec.Criteria

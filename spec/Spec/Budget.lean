@@ -6,19 +6,19 @@ abbrev FloorSpace := Nat
 
 /-- Maximum spending limits for housing search, expressed in manwon (10,000 KRW). -/
 structure Budget where
-  /-- Maximum purchase price in manwon for `sale` transactions, if capped. -/
+  /-- Maximum purchase price in manwon for outright sale listings, if capped. -/
   maxSale : Option Nat
-  /-- Maximum deposit in manwon for `jeonse` and `wolse` transactions, if capped. -/
+  /-- Maximum deposit in manwon for jeonse and wolse listings, if capped. -/
   maxDeposit : Option Nat
-  /-- Maximum monthly rent in manwon for `wolse` transactions, if capped. -/
+  /-- Maximum monthly rent in manwon for wolse listings, if capped. -/
   maxMonthlyRent : Option Nat
   deriving BEq, DecidableEq, Repr
 
-/-- A single geocoded historical real-estate transaction record. -/
-structure Transaction where
-  /-- The residential building category of the transacted property. -/
+/-- A single live residential listing from Naver Land (`fin.land.naver.com`). -/
+structure Listing where
+  /-- The residential building category of the listed property. -/
   housingType : HousingType
-  /-- Whether the transaction was a sale, jeonse, or wolse. -/
+  /-- Whether the listing is a sale, jeonse, or wolse. -/
   deal : Deal
   /-- Sale price or lease deposit in manwon. -/
   amountManwon : Nat
@@ -26,19 +26,15 @@ structure Transaction where
   monthlyRentManwon : Nat
   /-- Exclusive floor space in the configured unit, when recorded. -/
   floorSpace : Option FloorSpace
-  /-- Identifier of the geocoded building or location. -/
+  /-- Identifier of the building, complex, or location. -/
   locationId : Nat
-  /-- Geocoding accuracy of the transaction's location; functionally determined by `locationId`. -/
-  precision : Precision
-  /-- Contract date represented as a monotonically increasing number for ordering transaction recency. -/
-  contractDate : Nat
-  /-- Lease duration in whole months derived from the contract period, when recorded. Absent (`none`) for sales or lease records without a contract period. -/
-  leaseMonths : Option Nat
-  /-- Median scaled monthly housing cost of peer transactions in the same building, housing type, deal type, and floor-area band when at least three peers exist. Absent (`none`) when fewer than three peers are available or for sales. -/
+  /-- Lease duration in whole months, when explicitly stated on the listing. Absent (`none`) for sales or listings without a stated lease duration. -/
+  leaseMonths : Option Nat := none
+  /-- Median scaled monthly housing cost of peer live listings in the same complex, housing type, deal type, and floor-area band when at least three peers exist. Computed opportunistically and absent (`none`) when fewer than three peers exist or for sales. -/
   peerMedianEffective240 : Option Nat := none
   deriving BEq, DecidableEq, Repr
 
-/-- Classifies a transaction or listing as a normal long-term lease or a short-term rental. For `sale` and `jeonse`, always returns `standard`. For `wolse`, when `leaseMonths` is recorded, returns `shortTerm` if `months < 11` and `standard` otherwise (using `< 11` instead of `< 12` because MOLIT records `YYYYMM~YYYYMM` without day of month, so 1-year leases starting on the 1st of a month have `end - start = 11`). When `leaseMonths` is absent, falls back to `hasShortTermKeyword` (a stand-in for the shell's listing-text detector) or a low-deposit ratio (`monthlyRentManwon > 0` and `amountManwon ≤ 3 * monthlyRentManwon`). Recorded `leaseMonths` takes precedence over the ratio and keyword fallback because ~64–67% of low-deposit MOLIT rows in Seoul have ≥12-month leases. -/
+/-- Classifies a live Naver Land listing as a normal long-term lease or a short-term rental. For `sale` and `jeonse`, always returns `standard`. For `wolse`, when `leaseMonths` is recorded, returns `shortTerm` if `months < 11` and `standard` otherwise. When `leaseMonths` is absent, falls back to `hasShortTermKeyword` (a stand-in for the shell's listing-text detector) or a low-deposit ratio (`monthlyRentManwon > 0` and `amountManwon ≤ 3 * monthlyRentManwon`). Recorded `leaseMonths` takes precedence over the ratio and keyword fallback so standard long-term leases with low deposits are not misclassified. -/
 def classifyLeaseTerm
     (deal : Deal)
     (amountManwon monthlyRentManwon : Nat)
@@ -116,7 +112,7 @@ example : classifyLeaseTerm .wolse 2000 150 none false = .standard := by decide
 def effectiveMonthlyCost240 (amountManwon monthlyRentManwon : Nat) : Nat :=
   amountManwon + 240 * monthlyRentManwon
 
-/-- Classifies a transaction or listing as a whole-unit dwelling or a partial-unit rental. Outright sales (`sale`) are always `wholeUnit` because purchasing a split-unit apartment transfers the entire legal dwelling. For rentals (`jeonse` and `wolse`), returns `partialUnit` if `hasPartialUnitKeyword` is `true` (stand-in for the shell's live-listing text detector) or if `peerMedianEffective240` is recorded and the scaled cost is strictly below half of the building peer median (`2 * effectiveMonthlyCost240 < med`); otherwise returns `wholeUnit`. -/
+/-- Classifies a live Naver Land listing as a whole-unit dwelling or a partial-unit rental. Outright sales (`sale`) are always `wholeUnit` because purchasing a split-unit apartment transfers the entire legal dwelling. For rentals (`jeonse` and `wolse`), returns `partialUnit` if `hasPartialUnitKeyword` is `true` (stand-in for the shell's live-listing text detector) or if `peerMedianEffective240` (computed opportunistically from same-complex live listings when at least three peers exist, and `none` otherwise) is recorded and the scaled cost is strictly below half of the peer median (`2 * effectiveMonthlyCost240 < med`); otherwise returns `wholeUnit`. -/
 def classifyUnitScope
     (deal : Deal)
     (amountManwon monthlyRentManwon : Nat)
@@ -191,24 +187,24 @@ example : classifyUnitScope .jeonse 30000 0 (some 120000) false = .partialUnit :
 example : classifyUnitScope .sale 175000 0 none true = .wholeUnit := by decide
 example : classifyUnitScope .wolse 50000 150 (some 100000) false = .wholeUnit := by decide
 
-/-- Checks whether a transaction is affordable under a budget; `none` caps impose no limit for that component. -/
-def Budget.matches (budget : Budget) (tx : Transaction) : Bool :=
-  match tx.deal with
+/-- Checks whether a live Naver Land listing is affordable under a budget; omitted caps impose no limit for that component. -/
+def Budget.matches (budget : Budget) (listing : Listing) : Bool :=
+  match listing.deal with
   | .sale =>
     match budget.maxSale with
-    | some cap => tx.amountManwon ≤ cap
+    | some cap => listing.amountManwon ≤ cap
     | none => true
   | .jeonse =>
     match budget.maxDeposit with
-    | some cap => tx.amountManwon ≤ cap
+    | some cap => listing.amountManwon ≤ cap
     | none => true
   | .wolse =>
     let depositOk :=
       match budget.maxDeposit with
-      | some dep => tx.amountManwon ≤ dep
+      | some dep => listing.amountManwon ≤ dep
       | none => true
     let rentOk :=
       match budget.maxMonthlyRent with
-      | some rent => tx.monthlyRentManwon ≤ rent
+      | some rent => listing.monthlyRentManwon ≤ rent
       | none => true
     depositOk && rentOk
