@@ -22,6 +22,20 @@ export interface BridgeIsochronesResult {
   readonly error?: string;
 }
 
+export const FILTER_NAVIGATION_STRATEGIES = [
+  'none',
+  'next-router',
+  'history-popstate',
+] as const;
+export type FilterNavigationStrategy = (typeof FILTER_NAVIGATION_STRATEGIES)[number];
+
+export interface BridgeNavigateFilterUrlResult {
+  readonly ok: boolean;
+  readonly strategy: FilterNavigationStrategy;
+  readonly href: string;
+  readonly error?: string;
+}
+
 export interface BridgePingRequest {
   readonly channel: typeof BRIDGE_CHANNEL;
   readonly direction: 'to-main';
@@ -45,6 +59,14 @@ export interface BridgeClearIsochronesRequest {
   readonly type: 'BRIDGE_CLEAR_ISOCHRONES';
 }
 
+export interface BridgeNavigateFilterUrlRequest {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'to-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_NAVIGATE_FILTER_URL';
+  readonly url: string;
+}
+
 export interface BridgePongResponse {
   readonly channel: typeof BRIDGE_CHANNEL;
   readonly direction: 'from-main';
@@ -66,12 +88,27 @@ export interface BridgeIsochronesResponse {
   readonly error?: string;
 }
 
+export interface BridgeNavigateFilterUrlResponse {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'from-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_NAVIGATE_FILTER_URL_RESULT';
+  readonly ok: boolean;
+  readonly strategy: FilterNavigationStrategy;
+  readonly href: string;
+  readonly error?: string;
+}
+
 export type BridgeRequest =
   | BridgePingRequest
   | BridgeRenderIsochronesRequest
-  | BridgeClearIsochronesRequest;
+  | BridgeClearIsochronesRequest
+  | BridgeNavigateFilterUrlRequest;
 
-export type BridgeResponse = BridgePongResponse | BridgeIsochronesResponse;
+export type BridgeResponse =
+  | BridgePongResponse
+  | BridgeIsochronesResponse
+  | BridgeNavigateFilterUrlResponse;
 
 export interface PingWorkerRequest {
   readonly type: 'PING';
@@ -238,6 +275,9 @@ export function isBridgeRequest(value: unknown): value is BridgeRequest {
   if (value.type === 'BRIDGE_RENDER_ISOCHRONES') {
     return isCommuteOverlayState(value.overlay);
   }
+  if (value.type === 'BRIDGE_NAVIGATE_FILTER_URL') {
+    return typeof value.url === 'string' && value.url.length > 0;
+  }
   return false;
 }
 
@@ -264,6 +304,15 @@ export function isBridgeResponse(value: unknown): value is BridgeResponse {
       typeof value.ok === 'boolean' &&
       typeof value.mapFound === 'boolean' &&
       typeof value.renderedPolygonCount === 'number' &&
+      (value.error === undefined || typeof value.error === 'string')
+    );
+  }
+  if (value.type === 'BRIDGE_NAVIGATE_FILTER_URL_RESULT') {
+    return (
+      typeof value.ok === 'boolean' &&
+      typeof value.strategy === 'string' &&
+      (FILTER_NAVIGATION_STRATEGIES as readonly string[]).includes(value.strategy) &&
+      typeof value.href === 'string' &&
       (value.error === undefined || typeof value.error === 'string')
     );
   }

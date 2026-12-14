@@ -3,6 +3,7 @@ import { createBridgeClient } from '../shared/messaging/bridgeClient';
 import type { ExtensionRequest, ExtensionResponse } from '../shared/messaging/protocol';
 import { ChatBubble } from './components/ChatBubble';
 import { createContentCoordinator } from './coordinator';
+import { createNaverLandFilterController } from './naverLand/filterController';
 import { mountShadowHost } from './shadowHost';
 import shadowStyles from './styles.css?inline';
 
@@ -12,9 +13,16 @@ function sendToBackground(message: ExtensionRequest): Promise<ExtensionResponse>
 
 function bootstrap(): void {
   const mounted = mountShadowHost(document, shadowStyles);
+  const bridgeClient = createBridgeClient(window);
+  const filterController = createNaverLandFilterController({
+    getHref: () => window.location.href,
+    doc: document,
+    bridgeClient,
+  });
   const coordinator = createContentCoordinator({
-    bridgeClient: createBridgeClient(window),
+    bridgeClient,
     sendToBackground,
+    filterController,
   });
 
   const root = createRoot(mounted.container);

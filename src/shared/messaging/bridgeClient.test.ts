@@ -123,4 +123,20 @@ describe('content <-> MAIN-world bridge messaging', () => {
       }),
     ).toBe(false);
   });
+
+  it('navigates filter URL across the MAIN-world bridge via soft SPA navigation', async () => {
+    const initialHref = window.location.href;
+    cleanup = installMainWorldBridge(window);
+    const client = createBridgeClient(window, { timeoutMs: 200 });
+
+    const nextUrl = new URL('/map?realEstateTypes=A01&tradeTypes=B1', initialHref).toString();
+    const result = await client.navigateFilterUrl(nextUrl);
+
+    expect(result.ok).toBe(true);
+    expect(result.strategy).toBe('history-popstate');
+    expect(result.href).toBe(nextUrl);
+    expect(window.location.href).toBe(nextUrl);
+
+    window.history.replaceState(null, '', initialHref);
+  });
 });

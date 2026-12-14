@@ -1,4 +1,5 @@
 import type { CommuteConstraint } from '../shared/domain/commute';
+import type { SearchCriteria } from '../shared/domain/criteria';
 import {
   type CommuteOverlayState,
   emptyCommuteOverlayState,
@@ -10,10 +11,15 @@ import type {
   ExtensionResponse,
   PongWorkerResponse,
 } from '../shared/messaging/protocol';
+import {
+  type ApplyFilterResult,
+  type NaverLandFilterController,
+} from './naverLand/filterController';
 
 export interface ContentCoordinatorDeps {
   readonly bridgeClient: BridgeClient;
   readonly sendToBackground: (message: ExtensionRequest) => Promise<ExtensionResponse>;
+  readonly filterController: NaverLandFilterController;
 }
 
 export interface CommuteOverlayApplyResult {
@@ -24,6 +30,8 @@ export interface CommuteOverlayApplyResult {
 export interface ContentCoordinator {
   checkConnection(): Promise<PongWorkerResponse>;
   openSettings(): Promise<void>;
+  syncCriteriaFromUrl(existing?: SearchCriteria): SearchCriteria;
+  applySearchCriteria(criteria: SearchCriteria): Promise<ApplyFilterResult>;
   applyCommuteConstraints(
     constraints: readonly CommuteConstraint[],
   ): Promise<CommuteOverlayApplyResult>;
@@ -49,6 +57,14 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
       if (!response.ok) {
         throw new Error(response.error);
       }
+    },
+
+    syncCriteriaFromUrl(existing?: SearchCriteria): SearchCriteria {
+      return deps.filterController.readCriteriaFromUrl(existing);
+    },
+
+    async applySearchCriteria(criteria: SearchCriteria): Promise<ApplyFilterResult> {
+      return deps.filterController.applyCriteria(criteria);
     },
 
     async applyCommuteConstraints(

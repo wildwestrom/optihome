@@ -6,6 +6,7 @@ import { createBridgeClient } from '../../shared/messaging/bridgeClient';
 import { installMainWorldBridge } from '../../main-world/bridge';
 import { createBackgroundRouter } from '../../background/router';
 import { createContentCoordinator } from '../coordinator';
+import { createNaverLandFilterController } from '../naverLand/filterController';
 import { ChatBubble } from './ChatBubble';
 
 describe('ChatBubble & 4-layer round-trip messaging', () => {
@@ -65,9 +66,15 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
     });
     await router.initialize();
 
+    const bridgeClient = createBridgeClient(window, { timeoutMs: 200 });
     const coordinator = createContentCoordinator({
-      bridgeClient: createBridgeClient(window, { timeoutMs: 200 }),
+      bridgeClient,
       sendToBackground: (msg) => router.handleMessage(msg),
+      filterController: createNaverLandFilterController({
+        getHref: () => window.location.href,
+        doc: document,
+        bridgeClient,
+      }),
     });
 
     render(

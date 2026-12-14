@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCommuteConstraint } from '../shared/domain/commute';
+import { createEmptySearchCriteria, type SearchCriteria } from '../shared/domain/criteria';
 import type { CommuteOverlayState } from '../shared/geo/isochrone';
 import type { BridgeClient } from '../shared/messaging/bridgeClient';
 import type { ExtensionRequest, ExtensionResponse } from '../shared/messaging/protocol';
 import { createContentCoordinator } from './coordinator';
+import { createNaverLandFilterController } from './naverLand/filterController';
 
 function createMockBridgeClient(): BridgeClient {
   return {
@@ -18,14 +20,34 @@ function createMockBridgeClient(): BridgeClient {
       mapFound: true,
       renderedPolygonCount: 0,
     }),
+    navigateFilterUrl: vi.fn().mockResolvedValue({
+      ok: true,
+      strategy: 'history-popstate',
+      href: 'https://fin.land.naver.com/map',
+    }),
   };
+}
+
+function createTestFilterController(
+  bridgeClient: BridgeClient,
+  getHref: () => string = () => 'https://fin.land.naver.com/map',
+) {
+  return createNaverLandFilterController({
+    getHref,
+    doc: document,
+    bridgeClient,
+  });
 }
 
 describe('content coordinator commute overlay flow', () => {
   it('clears overlays without calling background when constraints are empty', async () => {
     const bridgeClient = createMockBridgeClient();
     const sendToBackground = vi.fn<(req: ExtensionRequest) => Promise<ExtensionResponse>>();
-    const coordinator = createContentCoordinator({ bridgeClient, sendToBackground });
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createTestFilterController(bridgeClient),
+    });
 
     const result = await coordinator.applyCommuteConstraints([]);
 
@@ -62,7 +84,11 @@ describe('content coordinator commute overlay flow', () => {
         overlay,
       });
 
-    const coordinator = createContentCoordinator({ bridgeClient, sendToBackground });
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createTestFilterController(bridgeClient),
+    });
     const constraints = [
       createCommuteConstraint({ label: '강남역', maxTravelMinutes: 30, priority: 'required' }),
     ];
@@ -94,7 +120,11 @@ describe('content coordinator commute overlay flow', () => {
         overlay: emptyOverlay,
       });
 
-    const coordinator = createContentCoordinator({ bridgeClient, sendToBackground });
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createTestFilterController(bridgeClient),
+    });
     const result = await coordinator.applyCommuteConstraints([
       createCommuteConstraint({ label: '강남역', maxTravelMinutes: 15, priority: 'required' }),
       createCommuteConstraint({ label: '부산역', maxTravelMinutes: 15, priority: 'required' }),
@@ -104,5 +134,56 @@ describe('content coordinator commute overlay flow', () => {
     expect(bridgeClient.clearIsochrones).toHaveBeenCalledTimes(1);
     expect(result.overlay.requiredIntersectionEmpty).toBe(true);
     expect(result.bridgeResult.renderedPolygonCount).toBe(0);
+  });
+
+  it('syncs manual URL filters and applies SearchCriteria through the filter controller', async () => {
+    let href =
+      'https://fin.land.naver.com/map?center=37.5-127.0&realEstateTypes=A01&tradeTypes=B1&warrantPriceMax=35000';
+    const bridgeClient = createMockBridgeClient();
+    bridgeClient.navigateFilterUrl = vi.fn(async (url: string) => {
+      href = url;
+      return { ok: true, strategy: 'next-router' as const, href };
+    });
+
+    const filterController = createNaverLandFilterController({
+      getHref: () => href,
+      doc: document,
+      bridgeClient,
+    });
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground: vi.fn(),
+      filterController,
+    });
+
+    const existing: SearchCriteria = {
+      ...createEmptySearchCriteria(),
+      commutes: [
+        createCommuteConstraint({ label: '강남역', maxTravelMinutes: 25, priority: 'required' }),
+      ],
+      hideTraps: true,
+    };
+
+    const synced = coordinator.syncCriteriaFromUrl(existing);
+    expect(synced.housingTypes).toEqual(['apartment']);
+    expect(synced.deals).toEqual(['jeonse']);
+    expect(synced.budget.maxDeposit).toBe(35000);
+    expect(synced.commutes).toEqual(existing.commutes);
+    expect(synced.hideTraps).toBe(true);
+
+    const updated: SearchCriteria = {
+      ...synced,
+      deals: ['wolse'],
+      budget: { maxSale: null, maxDeposit: 5000, maxMonthlyRent: 100 },
+      minFloorSpace: 33,
+    };
+    const applyResult = await coordinator.applySearchCriteria(updated);
+
+    expect(applyResult.urlChanged).toBe(true);
+    expect(applyResult.navigationStrategy).toBe('next-router');
+    expect(applyResult.url).toContain('tradeTypes=B2');
+    expect(applyResult.url).toContain('warrantPriceMax=5000');
+    expect(applyResult.url).toContain('rentPriceMax=100');
+    expect(applyResult.url).toContain('spaceMin=33');
   });
 });

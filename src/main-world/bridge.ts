@@ -2,10 +2,13 @@ import {
   BRIDGE_CHANNEL,
   type BridgeIsochronesResponse,
   type BridgeIsochronesResult,
+  type BridgeNavigateFilterUrlResponse,
+  type BridgeNavigateFilterUrlResult,
   type BridgePongResponse,
   getPostMessageTargetOrigin,
   isBridgeRequest,
 } from '../shared/messaging/protocol';
+import { navigateFilterUrl } from './naverFilterNavigator';
 import type { NaverWindow } from './naverMapLocator';
 import { createNaverMapOverlayManager } from './naverMapOverlay';
 
@@ -28,6 +31,25 @@ function postIsochronesResult(
     ok: result.ok,
     mapFound: result.mapFound,
     renderedPolygonCount: result.renderedPolygonCount,
+    ...(result.error ? { error: result.error } : {}),
+  };
+  win.postMessage(response, targetOrigin);
+}
+
+function postNavigateFilterUrlResult(
+  win: Window,
+  targetOrigin: string,
+  requestId: string,
+  result: BridgeNavigateFilterUrlResult,
+): void {
+  const response: BridgeNavigateFilterUrlResponse = {
+    channel: BRIDGE_CHANNEL,
+    direction: 'from-main',
+    requestId,
+    type: 'BRIDGE_NAVIGATE_FILTER_URL_RESULT',
+    ok: result.ok,
+    strategy: result.strategy,
+    href: result.href,
     ...(result.error ? { error: result.error } : {}),
   };
   win.postMessage(response, targetOrigin);
@@ -77,6 +99,14 @@ export function installMainWorldBridge(win: Window = window): () => void {
       case 'BRIDGE_CLEAR_ISOCHRONES': {
         const result = overlayManager.clear();
         postIsochronesResult(win, targetOrigin, event.data.requestId, result);
+        break;
+      }
+
+      case 'BRIDGE_NAVIGATE_FILTER_URL': {
+        const requestId = event.data.requestId;
+        void navigateFilterUrl(win, event.data.url).then((result) => {
+          postNavigateFilterUrlResult(win, targetOrigin, requestId, result);
+        });
         break;
       }
     }

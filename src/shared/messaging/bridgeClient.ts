@@ -3,6 +3,8 @@ import {
   BRIDGE_CHANNEL,
   type BridgeClearIsochronesRequest,
   type BridgeIsochronesResult,
+  type BridgeNavigateFilterUrlRequest,
+  type BridgeNavigateFilterUrlResult,
   type BridgePingRequest,
   type BridgePingResult,
   type BridgeRenderIsochronesRequest,
@@ -23,6 +25,7 @@ export interface BridgeClient {
     options?: { readonly fitMap?: boolean },
   ): Promise<BridgeIsochronesResult>;
   clearIsochrones(): Promise<BridgeIsochronesResult>;
+  navigateFilterUrl(url: string): Promise<BridgeNavigateFilterUrlResult>;
 }
 
 let sequence = 0;
@@ -155,6 +158,35 @@ export function createBridgeClient(
         requestId,
         type: 'BRIDGE_CLEAR_ISOCHRONES',
       }));
+    },
+
+    navigateFilterUrl(url: string): Promise<BridgeNavigateFilterUrlResult> {
+      return sendBridgeRequest<BridgeNavigateFilterUrlResult>(
+        (requestId): BridgeNavigateFilterUrlRequest => ({
+          channel: BRIDGE_CHANNEL,
+          direction: 'to-main',
+          requestId,
+          type: 'BRIDGE_NAVIGATE_FILTER_URL',
+          url,
+        }),
+        (response) => {
+          if (response.type !== 'BRIDGE_NAVIGATE_FILTER_URL_RESULT') {
+            return null;
+          }
+          return {
+            ok: response.ok,
+            strategy: response.strategy,
+            href: response.href,
+            ...(response.error ? { error: response.error } : {}),
+          };
+        },
+        () => ({
+          ok: false,
+          strategy: 'none',
+          href: win.location.href,
+          error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
+        }),
+      );
     },
   };
 }
