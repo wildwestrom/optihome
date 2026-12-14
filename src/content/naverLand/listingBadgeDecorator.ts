@@ -7,6 +7,7 @@ export const BADGE_ROW_ATTR = 'data-optihome-badges';
 export const BADGE_ROW_SELECTOR = `[${BADGE_ROW_ATTR}="true"]`;
 export const LISTING_DIMMED_CLASS = 'optihome-listing-dimmed';
 export const LISTING_HIDDEN_CLASS = 'optihome-listing-hidden';
+export const LISTING_MARKER_FLAGGED_CLASS = 'optihome-marker-flagged';
 
 export type BadgeKind = Trap | 'outOfZone';
 
@@ -96,10 +97,64 @@ const LISTING_DECORATION_CSS = `
   transition: opacity 150ms ease;
 }
 .${LISTING_DIMMED_CLASS}:hover {
-  opacity: 0.85 !important;
+  opacity: 0.88 !important;
 }
 .${LISTING_HIDDEN_CLASS} {
   display: none !important;
+}
+.optihome-badge-row--detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 12px 16px 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.optihome-detail-banner-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.optihome-detail-banner-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #991b1b;
+  margin-right: 2px;
+}
+.optihome-detail-banner-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #7f1d1d;
+}
+.optihome-badge-row--marker {
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 2px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+.optihome-badge-row--marker .optihome-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+.${LISTING_MARKER_FLAGGED_CLASS} {
+  outline: 2px solid #ef4444 !important;
+  outline-offset: -1px;
+  border-radius: 6px;
 }
 `;
 
@@ -128,7 +183,7 @@ export interface DecorateListingOptions {
 
 /**
  * Idempotently injects/updates inline warning badges and applies dimming or
- * hiding classes on a matched listing card or detail view.
+ * hiding classes on a matched listing card, detail view, or map marker.
  */
 export function decorateListingElement(
   element: HTMLElement,
@@ -139,7 +194,7 @@ export function decorateListingElement(
   ensureListingStylesInjected(doc);
 
   const badgeKinds = collectBadgeKinds(evaluation);
-  const signature = badgeKinds.join(',');
+  const signature = `${options.viewKind}:${badgeKinds.join(',')}`;
 
   element.setAttribute('data-optihome-traps', evaluation.traps.join(','));
   element.setAttribute('data-optihome-reachability', evaluation.reachability);
@@ -152,40 +207,91 @@ export function decorateListingElement(
     existingRow?.remove();
   } else if (existingRow?.getAttribute('data-optihome-signature') !== signature) {
     const row = existingRow ?? doc.createElement('div');
-    row.className = 'optihome-badge-row';
+    row.className =
+      options.viewKind === 'detail'
+        ? 'optihome-badge-row optihome-badge-row--detail'
+        : options.viewKind === 'marker'
+          ? 'optihome-badge-row optihome-badge-row--marker'
+          : 'optihome-badge-row';
     row.setAttribute(BADGE_ROW_ATTR, 'true');
     row.setAttribute('data-optihome-signature', signature);
     row.textContent = '';
 
-    for (const kind of badgeKinds) {
-      const spec = BADGE_SPECS[kind];
-      const badge = doc.createElement('span');
-      badge.className = `optihome-badge optihome-badge--${kind}`;
-      badge.setAttribute('data-optihome-badge-kind', kind);
-      badge.title = spec.title;
-      badge.textContent = spec.label;
-      row.appendChild(badge);
+    if (options.viewKind === 'detail') {
+      const header = doc.createElement('div');
+      header.className = 'optihome-detail-banner-header';
+
+      const title = doc.createElement('span');
+      title.className = 'optihome-detail-banner-title';
+      title.textContent = '⚠ 주의 매물';
+      header.appendChild(title);
+
+      const descriptions: string[] = [];
+      for (const kind of badgeKinds) {
+        const spec = BADGE_SPECS[kind];
+        const badge = doc.createElement('span');
+        badge.className = `optihome-badge optihome-badge--${kind}`;
+        badge.setAttribute('data-optihome-badge-kind', kind);
+        badge.title = spec.title;
+        badge.textContent = spec.label;
+        header.appendChild(badge);
+        descriptions.push(spec.title);
+      }
+
+      row.appendChild(header);
+
+      const desc = doc.createElement('p');
+      desc.className = 'optihome-detail-banner-desc';
+      desc.textContent = descriptions.join(' · ');
+      row.appendChild(desc);
+    } else {
+      for (let i = 0; i < badgeKinds.length; i += 1) {
+        const kind = badgeKinds[i]!;
+        const spec = BADGE_SPECS[kind];
+        const badge = doc.createElement('span');
+        badge.className = `optihome-badge optihome-badge--${kind}`;
+        badge.setAttribute('data-optihome-badge-kind', kind);
+        badge.title = spec.title;
+        badge.textContent =
+          options.viewKind === 'marker' && i === 0 ? `⚠ ${spec.label}` : spec.label;
+        row.appendChild(badge);
+      }
     }
 
     if (!existingRow) {
-      element.appendChild(row);
+      if (options.viewKind === 'detail') {
+        element.prepend(row);
+      } else {
+        element.appendChild(row);
+      }
     }
   }
 
   if (options.viewKind === 'detail') {
-    element.classList.remove(LISTING_HIDDEN_CLASS, LISTING_DIMMED_CLASS);
+    element.classList.remove(
+      LISTING_HIDDEN_CLASS,
+      LISTING_DIMMED_CLASS,
+      LISTING_MARKER_FLAGGED_CLASS,
+    );
     return;
   }
 
   if (evaluation.isFlagged) {
     if (options.hideTraps) {
       element.classList.add(LISTING_HIDDEN_CLASS);
-      element.classList.remove(LISTING_DIMMED_CLASS);
+      element.classList.remove(LISTING_DIMMED_CLASS, LISTING_MARKER_FLAGGED_CLASS);
     } else {
       element.classList.add(LISTING_DIMMED_CLASS);
       element.classList.remove(LISTING_HIDDEN_CLASS);
+      if (options.viewKind === 'marker') {
+        element.classList.add(LISTING_MARKER_FLAGGED_CLASS);
+      }
     }
   } else {
-    element.classList.remove(LISTING_DIMMED_CLASS, LISTING_HIDDEN_CLASS);
+    element.classList.remove(
+      LISTING_DIMMED_CLASS,
+      LISTING_HIDDEN_CLASS,
+      LISTING_MARKER_FLAGGED_CLASS,
+    );
   }
 }

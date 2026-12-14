@@ -164,4 +164,93 @@ describe('normalizeNaverListingPayload', () => {
     expect(normalizeNaverListingPayload({ result: { user: { id: 'abc' } } })).toEqual([]);
     expect(normalizeNaverListingPayload('not-json')).toEqual([]);
   });
+
+  it('normalizes fin.land.naver.com v1 boundedArticles/clusteredArticles payloads with won prices and nested address coordinates', () => {
+    const payload = {
+      isSuccess: true,
+      result: {
+        list: [
+          {
+            representativeArticleInfo: {
+              articleNumber: '2665975899',
+              articleName: '다가구',
+              tradeType: 'B2',
+              realEstateType: 'C03',
+              spaceInfo: {
+                supplySpace: 42.98,
+                exclusiveSpace: 38.15,
+              },
+              articleDetail: {
+                articleFeatureDescription: '반지층으로 위치 좋고 착한 2룸',
+                floorInfo: 'B1/3',
+                floorDetailInfo: { targetFloor: 'B1', totalFloor: '3' },
+              },
+              address: {
+                coordinates: { xCoordinate: 127.0760425, yCoordinate: 37.5362159 },
+              },
+              priceInfo: {
+                dealPrice: 0,
+                warrantyPrice: 10000000,
+                rentPrice: 450000,
+                managementFeeAmount: 180000,
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    const records = normalizeNaverListingPayload(payload);
+    expect(records).toHaveLength(1);
+    const record = records[0]!;
+    expect(record.articleId).toBe('2665975899');
+    expect(record.coordinates).toEqual({ lat: 37.5362159, lng: 127.0760425 });
+    expect(record.listing.housingType).toBe('house');
+    expect(record.listing.deal).toBe('wolse');
+    expect(record.listing.amountManwon).toBe(1000);
+    expect(record.listing.monthlyRentManwon).toBe(45);
+    expect(record.listing.floorSpace).toBe(38);
+    expect(record.floorKind).toBe('basement');
+    expect(record.maintenanceFeeManwon).toBe(18);
+  });
+
+  it('normalizes fin.land.naver.com v1 articleClusters single-article markers with inherited coordinates', () => {
+    const payload = {
+      isSuccess: true,
+      result: {
+        totalCount: 1,
+        clusters: [
+          {
+            clusterId: '17/111786/50764',
+            coordinates: { xCoordinate: 127.03071177, yCoordinate: 37.55294889 },
+            articleCount: 1,
+            article: {
+              articleNumber: '2662369423',
+              realEstateType: 'C02',
+              tradeType: 'B2',
+              priceInfo: {
+                dealPrice: 0,
+                warrantyPrice: 4000000,
+                rentPrice: 450000,
+              },
+              spaceInfoDto: {
+                supplySpace: 58.4,
+                exclusiveSpace: 49.04,
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    const records = normalizeNaverListingPayload(payload);
+    expect(records).toHaveLength(1);
+    const record = records[0]!;
+    expect(record.articleId).toBe('2662369423');
+    expect(record.coordinates).toEqual({ lat: 37.55294889, lng: 127.03071177 });
+    expect(record.listing.housingType).toBe('villa');
+    expect(record.listing.amountManwon).toBe(400);
+    expect(record.listing.monthlyRentManwon).toBe(45);
+    expect(record.listing.floorSpace).toBe(49);
+  });
 });

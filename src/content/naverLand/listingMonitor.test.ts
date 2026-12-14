@@ -9,6 +9,7 @@ import {
   BADGE_ROW_SELECTOR,
   LISTING_DIMMED_CLASS,
   LISTING_HIDDEN_CLASS,
+  LISTING_MARKER_FLAGGED_CLASS,
 } from './listingBadgeDecorator';
 import { createListingMonitor, type ListingMonitor } from './listingMonitor';
 
@@ -240,5 +241,71 @@ describe('createListingMonitor', () => {
     monitor.setHideTraps(false);
     expect(newCard.classList.contains(LISTING_DIMMED_CLASS)).toBe(true);
     expect(newCard.classList.contains(LISTING_HIDDEN_CLASS)).toBe(false);
+  });
+
+  it('prepends a trap warning banner on live #article_detail / ArticleMain panels and warns or hides map markers', () => {
+    document.body.innerHTML = `
+      <div id="article_detail">
+        <div data-sentry-component="ArticleMain">
+          <div class="dPF5fa_information">
+            송정동 다가구 월세 2,000/50 단독/다가구 공급10평 (전용10) B1/2층
+          </div>
+        </div>
+      </div>
+      <div class="marker-root">
+        <button
+          type="button"
+          data-nlog-area="map_marker.article"
+          data-nlog-params='{"content_id":"2666710689","content_id_origin":"article_id"}'
+          aria-pressed="true"
+        >단독/다가구 10평 월 50만</button>
+      </div>
+      <div class="marker-root">
+        <button
+          type="button"
+          data-nlog-area="map_marker.article"
+          data-nlog-params='{"content_id":"2669999999","content_id_origin":"article_id"}'
+          aria-pressed="false"
+        >단독/다가구 10평 월 50만</button>
+      </div>
+    `;
+
+    monitor = createListingMonitor({ doc: document });
+    // Even if articleClusters previously loaded 2666710689 without floorInfo,
+    // opening the detail panel enriches it with B1/2층 and warns BOTH detail & marker.
+    monitor.ingestRecords([
+      makeFetchRecord('2666710689', { floorKind: 'standard' }),
+      makeFetchRecord('2669999999', { floorKind: 'standard' }),
+    ]);
+    monitor.start();
+
+    const articleMain = document.querySelector<HTMLElement>('[data-sentry-component="ArticleMain"]')!;
+    const trapMarker = document.querySelector<HTMLElement>('button[aria-pressed="true"]')!;
+    const cleanMarker = document.querySelector<HTMLElement>('button[aria-pressed="false"]')!;
+
+    // Detail view gets warning banner prepended as first child
+    expect(articleMain.firstElementChild?.matches(BADGE_ROW_SELECTOR)).toBe(true);
+    expect(articleMain.firstElementChild?.classList.contains('optihome-badge-row--detail')).toBe(
+      true,
+    );
+    expect(
+      articleMain.querySelector('[data-optihome-badge-kind="substandardFloor"]')?.textContent,
+    ).toBe('지하/옥탑');
+
+    // Map marker for the trap listing gets floating warning badge + dimmed + flagged outline
+    expect(trapMarker.querySelector(`${BADGE_ROW_SELECTOR}.optihome-badge-row--marker`)).not.toBeNull();
+    expect(trapMarker.classList.contains(LISTING_DIMMED_CLASS)).toBe(true);
+    expect(trapMarker.classList.contains(LISTING_MARKER_FLAGGED_CLASS)).toBe(true);
+    expect(trapMarker.classList.contains(LISTING_HIDDEN_CLASS)).toBe(false);
+
+    // Clean map marker is untouched
+    expect(cleanMarker.querySelector(BADGE_ROW_SELECTOR)).toBeNull();
+    expect(cleanMarker.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
+
+    // Toggling hideTraps hides the trap marker from the map while keeping detail visible
+    monitor.setHideTraps(true);
+    expect(trapMarker.classList.contains(LISTING_HIDDEN_CLASS)).toBe(true);
+    expect(trapMarker.classList.contains(LISTING_DIMMED_CLASS)).toBe(false);
+    expect(articleMain.classList.contains(LISTING_HIDDEN_CLASS)).toBe(false);
   });
 });

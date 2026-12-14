@@ -96,14 +96,78 @@ describe('MAIN-world passive fetch interceptor', () => {
     expect(handle.getBufferedRecords()).toHaveLength(0);
   });
 
-  it('restores original window.fetch on uninstall', () => {
+  it('restores original window.fetch and XMLHttpRequest methods on uninstall', () => {
     const underlyingFetch = vi.fn();
     window.fetch = underlyingFetch as unknown as typeof window.fetch;
+    const origOpen = window.XMLHttpRequest.prototype.open;
+    const origSend = window.XMLHttpRequest.prototype.send;
 
     const handle = installFetchInterceptor(window, vi.fn());
     expect(window.fetch).not.toBe(underlyingFetch);
+    expect(window.XMLHttpRequest.prototype.open).not.toBe(origOpen);
+    expect(window.XMLHttpRequest.prototype.send).not.toBe(origSend);
 
     handle.uninstall();
     expect(window.fetch).toBe(underlyingFetch);
+    expect(window.XMLHttpRequest.prototype.open).toBe(origOpen);
+    expect(window.XMLHttpRequest.prototype.send).toBe(origSend);
+  });
+
+  it('passively intercepts XMLHttpRequest JSON responses from fin.land.naver.com front-api', () => {
+    const payload = {
+      isSuccess: true,
+      result: {
+        list: [
+          {
+            representativeArticleInfo: {
+              articleNumber: '2666710689',
+              articleName: '송정동 다가구',
+              tradeType: 'B2',
+              realEstateType: 'C03',
+              articleDetail: { floorInfo: 'B1/2' },
+              priceInfo: { warrantyPrice: 20000000, rentPrice: 500000 },
+              address: { coordinates: { xCoordinate: 127.068, yCoordinate: 37.554 } },
+            },
+          },
+        ],
+      },
+    };
+
+    class FakeXHR extends EventTarget {
+      status = 200;
+      responseType = '';
+      responseText = JSON.stringify(payload);
+      response: unknown = null;
+      open(_method: string, _url: string | URL) {
+        // no-op
+      }
+      send() {
+        this.dispatchEvent(new Event('load'));
+      }
+      getResponseHeader(name: string): string | null {
+        return name.toLowerCase() === 'content-type' ? 'application/json' : null;
+      }
+    }
+
+    const fakeWin = {
+      fetch: vi.fn(),
+      XMLHttpRequest: FakeXHR,
+    } as unknown as Window;
+
+    const batches: InterceptedListingRecord[][] = [];
+    const handle = installFetchInterceptor(fakeWin, (records) => {
+      batches.push([...records]);
+    });
+    cleanup = handle.uninstall;
+
+    const xhr = new fakeWin.XMLHttpRequest();
+    xhr.open('POST', 'https://fin.land.naver.com/front-api/v1/article/boundedArticles');
+    xhr.send();
+
+    expect(batches).toHaveLength(1);
+    expect(batches[0]![0]!.articleId).toBe('2666710689');
+    expect(batches[0]![0]!.floorKind).toBe('basement');
+    expect(batches[0]![0]!.listing.amountManwon).toBe(2000);
+    expect(batches[0]![0]!.listing.monthlyRentManwon).toBe(50);
   });
 });

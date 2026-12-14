@@ -103,22 +103,79 @@ export function createListingMonitor(
     evaluations = evaluateListings(Array.from(recordsById.values()), overlay);
   }
 
+  function hasNewDomSignals(
+    existing: InterceptedListingRecord | undefined,
+    incoming: InterceptedListingRecord,
+  ): boolean {
+    if (!existing) {
+      return true;
+    }
+    if (existing.floorKind === 'standard' && incoming.floorKind !== 'standard') {
+      return true;
+    }
+    if (existing.maintenanceFeeManwon === null && incoming.maintenanceFeeManwon !== null) {
+      return true;
+    }
+    if (!existing.hasShortTermKeyword && incoming.hasShortTermKeyword) {
+      return true;
+    }
+    if (!existing.hasPartialUnitKeyword && incoming.hasPartialUnitKeyword) {
+      return true;
+    }
+    return false;
+  }
+
   function applyToDom(): void {
     const matched = findListingElements(doc);
+    const pendingDomEnrichments: InterceptedListingRecord[] = [];
+    const deferredMarkers: Array<{ element: HTMLElement; articleId: string | null }> = [];
+
     for (const { element, articleId, viewKind } of matched) {
+      if (viewKind === 'marker') {
+        deferredMarkers.push({ element, articleId });
+        continue;
+      }
+
       let evaluation = articleId ? evaluations.get(articleId) : undefined;
+      const existingRecord = articleId ? recordsById.get(articleId) : undefined;
+      const domRecord = parseListingFromDomElement(element, articleId);
+
+      if (domRecord && articleId && hasNewDomSignals(existingRecord, domRecord)) {
+        pendingDomEnrichments.push(domRecord);
+        upsertInterceptedListingRecords(recordsById, [domRecord], MAX_STORED_RECORDS);
+        const mergedRecord = recordsById.get(articleId) ?? domRecord;
+        evaluation = evaluateListingRecord(
+          mergedRecord,
+          overlay,
+          evaluation?.listing.peerMedianEffective240 ?? null,
+        );
+        evaluations.set(articleId, evaluation);
+      } else if (!evaluation && domRecord) {
+        evaluation = evaluateListingRecord(domRecord, overlay, null);
+      }
 
       if (!evaluation) {
-        const domRecord = parseListingFromDomElement(element, articleId);
-        if (!domRecord) {
-          continue;
-        }
-        evaluation = evaluateListingRecord(domRecord, overlay, null);
+        continue;
       }
 
       decorateListingElement(element, evaluation, {
         hideTraps,
         viewKind,
+      });
+    }
+
+    if (pendingDomEnrichments.length > 0) {
+      recomputeEvaluations();
+    }
+
+    for (const { element, articleId } of deferredMarkers) {
+      const evaluation = articleId ? evaluations.get(articleId) : undefined;
+      if (!evaluation) {
+        continue;
+      }
+      decorateListingElement(element, evaluation, {
+        hideTraps,
+        viewKind: 'marker',
       });
     }
   }

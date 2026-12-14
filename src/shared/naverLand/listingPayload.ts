@@ -137,7 +137,14 @@ function extractCoordinates(obj: Record<string, unknown>): GeoPoint | null {
     return { lat: directLat, lng: directLng };
   }
 
-  for (const nestedKey of ['coordinates', 'coordinate', 'latLng', 'location', 'complexCoordinate']) {
+  for (const nestedKey of [
+    'coordinates',
+    'coordinate',
+    'latLng',
+    'location',
+    'complexCoordinate',
+    'address',
+  ]) {
     const nested = obj[nestedKey];
     if (isRecord(nested)) {
       const found = extractCoordinates(nested);
@@ -194,6 +201,8 @@ function mergeArticleDetailSubObjects(obj: Record<string, unknown>): Record<stri
     'articleBasicInfo',
     'priceInfo',
     'spaceInfo',
+    'spaceInfoDto',
+    'floorDetailInfo',
   ];
   let hasSub = false;
   for (const key of subKeys) {
@@ -207,17 +216,36 @@ function mergeArticleDetailSubObjects(obj: Record<string, unknown>): Record<stri
   }
 
   const merged: Record<string, unknown> = { ...obj };
+  const mergeRecordFields = (sub: Record<string, unknown>): void => {
+    for (const [k, v] of Object.entries(sub)) {
+      if (merged[k] === undefined && v !== undefined) {
+        merged[k] = v;
+      }
+    }
+  };
   for (const key of subKeys) {
     const sub = obj[key];
     if (isRecord(sub)) {
-      for (const [k, v] of Object.entries(sub)) {
-        if (merged[k] === undefined && v !== undefined) {
-          merged[k] = v;
-        }
+      mergeRecordFields(sub);
+      if (key === 'articleDetail' && isRecord(sub.floorDetailInfo)) {
+        mergeRecordFields(sub.floorDetailInfo);
       }
     }
   }
   return merged;
+}
+
+function parseWonOrManwonPrice(raw: string | number | null | undefined): number | null {
+  if (raw == null) {
+    return null;
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) {
+      return null;
+    }
+    return raw === 0 ? 0 : Math.round(raw / 10000);
+  }
+  return parseKoreanPriceManwon(raw);
 }
 
 function tryNormalizeArticleObject(
@@ -226,7 +254,7 @@ function tryNormalizeArticleObject(
 ): InterceptedListingRecord | null {
   const obj = mergeArticleDetailSubObjects(rawObj);
 
-  const articleId = readStringField(obj, ['articleNo', 'atclNo', 'articleId']);
+  const articleId = readStringField(obj, ['articleNumber', 'articleNo', 'atclNo', 'articleId']);
   if (!articleId) {
     return null;
   }
@@ -234,6 +262,7 @@ function tryNormalizeArticleObject(
   const dealMapping =
     mapNaverDeal(
       readStringField(obj, [
+        'tradeType',
         'tradeTypeCode',
         'tradTpCd',
         'tradeTypeName',
@@ -242,29 +271,45 @@ function tryNormalizeArticleObject(
       ]),
     ) ?? null;
 
-  const rawAmount = readRawField(obj, [
-    'dealOrWarrantPrc',
-    'warrantPrice',
-    'dealPrice',
-    'deposit',
-    'prc',
-    'price',
-    'hanPrc',
-  ]);
-  const rawRent = readRawField(obj, ['rentPrc', 'rentPrice', 'monthlyRent']);
+  const priceInfo = isRecord(rawObj.priceInfo) ? rawObj.priceInfo : null;
+  const rawAmount = priceInfo
+    ? readRawField(priceInfo, ['warrantyPrice', 'dealPrice', 'warrantPrice', 'deposit'])
+    : readRawField(obj, [
+        'dealOrWarrantPrc',
+        'warrantPrice',
+        'warrantyPrice',
+        'dealPrice',
+        'deposit',
+        'prc',
+        'price',
+        'hanPrc',
+      ]);
+  const rawRent = priceInfo
+    ? readRawField(priceInfo, ['rentPrice', 'rentPrc', 'monthlyRent'])
+    : readRawField(obj, ['rentPrc', 'rentPrice', 'monthlyRent']);
 
   if (!dealMapping && rawAmount === null) {
     return null;
   }
 
   const deal: Deal = dealMapping?.deal ?? (rawRent !== null ? 'wolse' : 'sale');
-  const amountManwon = parseKoreanPriceManwon(rawAmount) ?? 0;
+  const effectiveRawAmount =
+    priceInfo && deal === 'sale'
+      ? (readRawField(priceInfo, ['dealPrice', 'warrantyPrice']) ?? rawAmount)
+      : rawAmount;
+  const amountManwon =
+    (priceInfo
+      ? parseWonOrManwonPrice(effectiveRawAmount)
+      : parseKoreanPriceManwon(effectiveRawAmount)) ?? 0;
   const monthlyRentManwon =
-    deal === 'wolse' ? (parseKoreanPriceManwon(rawRent) ?? 0) : 0;
+    deal === 'wolse'
+      ? ((priceInfo ? parseWonOrManwonPrice(rawRent) : parseKoreanPriceManwon(rawRent)) ?? 0)
+      : 0;
 
   const housingType: HousingType =
     mapNaverHousingType(
       readStringField(obj, [
+        'realEstateType',
         'realEstateTypeCode',
         'rletTpCd',
         'realEstateTypeName',
@@ -296,13 +341,20 @@ function tryNormalizeArticleObject(
       'area1',
       'spc1',
       'supplyArea',
+      'supplySpace',
     ]),
   );
 
-  const floorInfo = readStringField(obj, ['floorInfo', 'flrInfo', 'floor', 'correspondingFloorCount']);
+  const floorInfo = readStringField(obj, [
+    'floorInfo',
+    'flrInfo',
+    'targetFloor',
+    'floor',
+    'correspondingFloorCount',
+  ]);
 
   const descParts = [
-    readStringField(obj, ['articleFeatureDesc', 'atclFetrDesc']),
+    readStringField(obj, ['articleFeatureDescription', 'articleFeatureDesc', 'atclFetrDesc']),
     readStringField(obj, ['detailDescription', 'description', 'articleDesc']),
     readStringField(obj, ['articleName', 'atclNm']),
     readStringField(obj, ['tradeTypeName', 'tradTpNm']),
@@ -314,6 +366,7 @@ function tryNormalizeArticleObject(
   const floorKind = classifyFloorKind(floorInfo, rawDescription);
 
   const explicitMaintenance = readRawField(obj, [
+    'managementFeeAmount',
     'etcFeeAmount',
     'maintenanceCost',
     'managementFee',

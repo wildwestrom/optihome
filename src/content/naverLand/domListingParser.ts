@@ -15,7 +15,7 @@ import { BADGE_ROW_SELECTOR } from './listingBadgeDecorator';
 
 const SHADOW_HOST_SELECTOR = `#${SHADOW_HOST_ID}`;
 
-export type ListingViewKind = 'card' | 'detail';
+export type ListingViewKind = 'card' | 'detail' | 'marker';
 
 export interface MatchedListingElement {
   readonly element: HTMLElement;
@@ -35,6 +35,8 @@ const ARTICLE_URL_ID_PATTERNS = [
 ];
 
 const DETAIL_SELECTORS = [
+  '[data-sentry-component="ArticleMain"]',
+  '#article_detail',
   '[class*="ArticleDetail"]',
   '[class*="article_detail"]',
   '[class*="detail_panel"]',
@@ -52,6 +54,11 @@ const CARD_SELECTORS = [
   'a[href*="/articles/"]',
 ];
 
+const MARKER_SELECTORS = [
+  'button[data-nlog-area="map_marker.article"]',
+  '[data-sentry-source-file="ArticleMarker.tsx"]',
+];
+
 const WOLSE_PRICE_PATTERN =
   /(?:월세|단기\s*임대?)\s*([0-9억만,.\s]+?)\s*\/\s*([0-9,]+)/i;
 const SINGLE_PRICE_PATTERN =
@@ -59,6 +66,34 @@ const SINGLE_PRICE_PATTERN =
 
 function isDetailElement(el: Element): boolean {
   return DETAIL_SELECTORS.some((selector) => el.matches(selector));
+}
+
+function isMarkerElement(el: Element): boolean {
+  return MARKER_SELECTORS.some((selector) => el.matches(selector));
+}
+
+function extractArticleIdFromNlogParams(element: Element): string | null {
+  const raw = element.getAttribute('data-nlog-params');
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const contentId = parsed?.content_id;
+    const origin = parsed?.content_id_origin;
+    if (
+      (typeof contentId === 'string' || typeof contentId === 'number') &&
+      (origin === 'article_id' || /^\d{6,}$/.test(String(contentId)))
+    ) {
+      return String(contentId).trim();
+    }
+  } catch {
+    const match = /"content_id"\s*:\s*"?(\d+)"?/.exec(raw);
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  return null;
 }
 
 export function extractArticleIdFromElement(element: Element): string | null {
@@ -69,12 +104,40 @@ export function extractArticleIdFromElement(element: Element): string | null {
     }
   }
 
+  const fromNlog = extractArticleIdFromNlogParams(element);
+  if (fromNlog) {
+    return fromNlog;
+  }
+
   const anchor =
     element.tagName === 'A'
       ? (element as HTMLAnchorElement)
       : element.querySelector<HTMLAnchorElement>('a[href*="/articles/"], a[href*="articleNo="], a[href*="articleId="]');
 
   const href = anchor?.getAttribute('href') ?? '';
+  for (const pattern of ARTICLE_URL_ID_PATTERNS) {
+    const match = pattern.exec(href);
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+
+  return null;
+}
+
+function extractActiveDetailArticleId(root: Document | Element): string | null {
+  const pressedMarker = root.querySelector(
+    'button[data-nlog-area="map_marker.article"][aria-pressed="true"]',
+  );
+  if (pressedMarker) {
+    const id = extractArticleIdFromElement(pressedMarker);
+    if (id) {
+      return id;
+    }
+  }
+
+  const doc = root instanceof Document ? root : root.ownerDocument;
+  const href = doc?.location?.href ?? '';
   for (const pattern of ARTICLE_URL_ID_PATTERNS) {
     const match = pattern.exec(href);
     if (match?.[1]) {
@@ -98,22 +161,46 @@ function resolveContainerElement(el: HTMLElement): HTMLElement {
 }
 
 /**
- * Finds listing cards and detail views on `fin.land.naver.com`, deduplicating
- * nested matches so each visual card/panel is decorated once.
+ * Finds listing cards, detail views, and individual map markers on
+ * `fin.land.naver.com`, deduplicating nested matches so each visual element is
+ * decorated once.
  */
 export function findListingElements(root: Document | Element): MatchedListingElement[] {
   const seen = new Set<HTMLElement>();
   const results: MatchedListingElement[] = [];
 
-  const detailMatches = root.querySelectorAll<HTMLElement>(DETAIL_SELECTORS.join(','));
+  const detailMatches = Array.from(
+    root.querySelectorAll<HTMLElement>(DETAIL_SELECTORS.join(',')),
+  );
   for (const el of detailMatches) {
     if (el.closest(SHADOW_HOST_SELECTOR) || seen.has(el)) {
       continue;
     }
+    // Prefer the inner ArticleMain container over the outer #article_detail scroller
+    if (
+      el.id === 'article_detail' &&
+      el.querySelector('[data-sentry-component="ArticleMain"]')
+    ) {
+      continue;
+    }
+    // Skip if already nested inside a matched detail element
+    let ancestor: HTMLElement | null = el.parentElement;
+    let nestedInsideDetail = false;
+    while (ancestor) {
+      if (seen.has(ancestor) && isDetailElement(ancestor)) {
+        nestedInsideDetail = true;
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    if (nestedInsideDetail) {
+      continue;
+    }
+
     seen.add(el);
     results.push({
       element: el,
-      articleId: extractArticleIdFromElement(el),
+      articleId: extractArticleIdFromElement(el) ?? extractActiveDetailArticleId(root),
       viewKind: 'detail',
     });
   }
@@ -127,7 +214,7 @@ export function findListingElements(root: Document | Element): MatchedListingEle
     if (seen.has(el)) {
       continue;
     }
-    if (isDetailElement(el)) {
+    if (isDetailElement(el) || isMarkerElement(el)) {
       continue;
     }
     // Skip if an ancestor is already tracked as a card
@@ -149,6 +236,19 @@ export function findListingElements(root: Document | Element): MatchedListingEle
       element: el,
       articleId: extractArticleIdFromElement(el),
       viewKind: 'card',
+    });
+  }
+
+  const markerMatches = root.querySelectorAll<HTMLElement>(MARKER_SELECTORS.join(','));
+  for (const el of markerMatches) {
+    if (el.closest(SHADOW_HOST_SELECTOR) || seen.has(el)) {
+      continue;
+    }
+    seen.add(el);
+    results.push({
+      element: el,
+      articleId: extractArticleIdFromElement(el),
+      viewKind: 'marker',
     });
   }
 
