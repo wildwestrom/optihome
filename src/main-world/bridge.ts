@@ -2,12 +2,15 @@ import {
   BRIDGE_CHANNEL,
   type BridgeIsochronesResponse,
   type BridgeIsochronesResult,
+  type BridgeListingBatchEvent,
+  type BridgeListingsResultResponse,
   type BridgeNavigateFilterUrlResponse,
   type BridgeNavigateFilterUrlResult,
   type BridgePongResponse,
   getPostMessageTargetOrigin,
   isBridgeRequest,
 } from '../shared/messaging/protocol';
+import { installFetchInterceptor } from './fetchInterceptor';
 import { navigateFilterUrl } from './naverFilterNavigator';
 import type { NaverWindow } from './naverMapLocator';
 import { createNaverMapOverlayManager } from './naverMapOverlay';
@@ -56,11 +59,22 @@ function postNavigateFilterUrlResult(
 }
 
 /**
- * Installs the MAIN-world message listener on `win` so the isolated content script
- * can verify connectivity and render/clear native Naver Maps isochrone polygons.
+ * Installs the MAIN-world message listener and passive fetch interceptor on `win`
+ * so the isolated content script can verify connectivity, render/clear native
+ * Naver Maps isochrone polygons, navigate filter URLs, and receive normalized
+ * listing payloads.
  */
 export function installMainWorldBridge(win: Window = window): () => void {
   const overlayManager = createNaverMapOverlayManager(win, win.document);
+  const fetchInterceptor = installFetchInterceptor(win, (records) => {
+    const event: BridgeListingBatchEvent = {
+      channel: BRIDGE_CHANNEL,
+      direction: 'from-main',
+      type: 'BRIDGE_LISTING_BATCH',
+      records,
+    };
+    win.postMessage(event, getPostMessageTargetOrigin(win));
+  });
 
   const onMessage = (event: MessageEvent): void => {
     if (event.source && event.source !== win) {
@@ -109,12 +123,26 @@ export function installMainWorldBridge(win: Window = window): () => void {
         });
         break;
       }
+
+      case 'BRIDGE_SYNC_LISTINGS': {
+        const response: BridgeListingsResultResponse = {
+          channel: BRIDGE_CHANNEL,
+          direction: 'from-main',
+          requestId: event.data.requestId,
+          type: 'BRIDGE_LISTINGS_RESULT',
+          ok: true,
+          records: fetchInterceptor.getBufferedRecords(),
+        };
+        win.postMessage(response, targetOrigin);
+        break;
+      }
     }
   };
 
   win.addEventListener('message', onMessage);
   return () => {
     win.removeEventListener('message', onMessage);
+    fetchInterceptor.uninstall();
     overlayManager.clear();
   };
 }

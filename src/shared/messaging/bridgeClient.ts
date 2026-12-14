@@ -1,4 +1,5 @@
 import type { CommuteOverlayState } from '../geo/isochrone';
+import type { InterceptedListingRecord } from '../naverLand/listingPayload';
 import {
   BRIDGE_CHANNEL,
   type BridgeClearIsochronesRequest,
@@ -10,7 +11,9 @@ import {
   type BridgeRenderIsochronesRequest,
   type BridgeRequest,
   type BridgeResponse,
+  type BridgeSyncListingsRequest,
   getPostMessageTargetOrigin,
+  isBridgeEvent,
   isBridgeResponse,
 } from './protocol';
 
@@ -26,6 +29,10 @@ export interface BridgeClient {
   ): Promise<BridgeIsochronesResult>;
   clearIsochrones(): Promise<BridgeIsochronesResult>;
   navigateFilterUrl(url: string): Promise<BridgeNavigateFilterUrlResult>;
+  syncInterceptedListings(): Promise<readonly InterceptedListingRecord[]>;
+  onListingBatch(
+    listener: (records: readonly InterceptedListingRecord[]) => void,
+  ): () => void;
 }
 
 let sequence = 0;
@@ -187,6 +194,42 @@ export function createBridgeClient(
           error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
         }),
       );
+    },
+
+    syncInterceptedListings(): Promise<readonly InterceptedListingRecord[]> {
+      return sendBridgeRequest<readonly InterceptedListingRecord[]>(
+        (requestId): BridgeSyncListingsRequest => ({
+          channel: BRIDGE_CHANNEL,
+          direction: 'to-main',
+          requestId,
+          type: 'BRIDGE_SYNC_LISTINGS',
+        }),
+        (response) => {
+          if (response.type !== 'BRIDGE_LISTINGS_RESULT') {
+            return null;
+          }
+          return response.records;
+        },
+        () => [],
+      );
+    },
+
+    onListingBatch(
+      listener: (records: readonly InterceptedListingRecord[]) => void,
+    ): () => void {
+      const onMessage = (event: MessageEvent): void => {
+        if (event.source && event.source !== win) {
+          return;
+        }
+        if (!isBridgeEvent(event.data) || event.data.type !== 'BRIDGE_LISTING_BATCH') {
+          return;
+        }
+        listener(event.data.records);
+      };
+      win.addEventListener('message', onMessage);
+      return () => {
+        win.removeEventListener('message', onMessage);
+      };
     },
   };
 }

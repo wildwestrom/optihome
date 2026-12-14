@@ -6,6 +6,7 @@ import type { BridgeClient } from '../shared/messaging/bridgeClient';
 import type { ExtensionRequest, ExtensionResponse } from '../shared/messaging/protocol';
 import { createContentCoordinator } from './coordinator';
 import { createNaverLandFilterController } from './naverLand/filterController';
+import type { ListingMonitor } from './naverLand/listingMonitor';
 
 function createMockBridgeClient(): BridgeClient {
   return {
@@ -25,6 +26,8 @@ function createMockBridgeClient(): BridgeClient {
       strategy: 'history-popstate',
       href: 'https://fin.land.naver.com/map',
     }),
+    syncInterceptedListings: vi.fn().mockResolvedValue([]),
+    onListingBatch: vi.fn().mockReturnValue(() => undefined),
   };
 }
 
@@ -185,5 +188,72 @@ describe('content coordinator commute overlay flow', () => {
     expect(applyResult.url).toContain('warrantPriceMax=5000');
     expect(applyResult.url).toContain('rentPriceMax=100');
     expect(applyResult.url).toContain('spaceMin=33');
+  });
+
+  it('propagates commute overlays and hideTraps toggles to the listing monitor', async () => {
+    const bridgeClient = createMockBridgeClient();
+    const overlay: CommuteOverlayState = {
+      requiredZone: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [127.0, 37.48],
+            [127.1, 37.48],
+            [127.1, 37.55],
+            [127.0, 37.55],
+            [127.0, 37.48],
+          ],
+        ],
+      },
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: { south: 37.48, west: 127.0, north: 37.55, east: 127.1 },
+    };
+    const sendToBackground = vi
+      .fn<(req: ExtensionRequest) => Promise<ExtensionResponse>>()
+      .mockResolvedValue({
+        ok: true,
+        type: 'COMMUTE_OVERLAY_RESULT',
+        overlay,
+      });
+
+    const listingMonitor: ListingMonitor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      ingestRecords: vi.fn(),
+      setCommuteOverlay: vi.fn(),
+      setHideTraps: vi.fn(),
+      refresh: vi.fn(),
+      getEvaluations: vi.fn().mockReturnValue(new Map()),
+    };
+
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createTestFilterController(bridgeClient),
+      listingMonitor,
+    });
+
+    await coordinator.applyCommuteConstraints([
+      createCommuteConstraint({ label: '강남역', maxTravelMinutes: 30, priority: 'required' }),
+    ]);
+    expect(listingMonitor.setCommuteOverlay).toHaveBeenCalledWith(overlay);
+
+    coordinator.setHideTraps(true);
+    expect(listingMonitor.setHideTraps).toHaveBeenCalledWith(true);
+
+    await coordinator.applySearchCriteria({
+      ...createEmptySearchCriteria(),
+      hideTraps: false,
+    });
+    expect(listingMonitor.setHideTraps).toHaveBeenCalledWith(false);
+
+    await coordinator.clearCommuteOverlay();
+    expect(listingMonitor.setCommuteOverlay).toHaveBeenLastCalledWith({
+      requiredZone: null,
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: null,
+    });
   });
 });

@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBridgeClient } from './bridgeClient';
-import { BRIDGE_CHANNEL, isBridgeRequest } from './protocol';
+import { BRIDGE_CHANNEL, isBridgeEvent, isBridgeRequest } from './protocol';
 import { installMainWorldBridge } from '../../main-world/bridge';
+import type { InterceptedListingRecord } from '../naverLand/listingPayload';
 
 describe('content <-> MAIN-world bridge messaging', () => {
+  const originalFetch = window.fetch;
   let cleanup: (() => void) | undefined;
 
   afterEach(() => {
     cleanup?.();
     cleanup = undefined;
+    window.fetch = originalFetch;
     delete (window as unknown as Record<string, unknown>).naver;
     delete (window as unknown as Record<string, unknown>).mainMap;
   });
@@ -138,5 +141,105 @@ describe('content <-> MAIN-world bridge messaging', () => {
     expect(window.location.href).toBe(nextUrl);
 
     window.history.replaceState(null, '', initialHref);
+  });
+
+  it('streams passively intercepted fetch listings and replays buffered records on BRIDGE_SYNC_LISTINGS', async () => {
+    window.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          result: {
+            list: [
+              {
+                articleNo: '2500888777',
+                complexNo: '102378',
+                realEstateTypeCode: 'A01',
+                tradeTypeCode: 'B2',
+                dealOrWarrantPrc: 500,
+                rentPrc: 80,
+                area2: 33,
+                floorInfo: '반지하/4',
+                latitude: 37.5,
+                longitude: 127.05,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof window.fetch;
+
+    cleanup = installMainWorldBridge(window);
+    const client = createBridgeClient(window, { timeoutMs: 200 });
+
+    const received: InterceptedListingRecord[][] = [];
+    const unsubscribe = client.onListingBatch((records) => {
+      received.push([...records]);
+    });
+
+    await window.fetch('https://fin.land.naver.com/front-api/v1/article/list?complexNo=102378');
+
+    await vi.waitFor(() => {
+      expect(received).toHaveLength(1);
+    });
+    expect(received[0]![0]!.articleId).toBe('2500888777');
+    expect(received[0]![0]!.floorKind).toBe('basement');
+
+    const synced = await client.syncInterceptedListings();
+    expect(synced).toHaveLength(1);
+    expect(synced[0]!.articleId).toBe('2500888777');
+
+    unsubscribe();
+  });
+
+  it('rejects malformed BRIDGE_LISTING_BATCH payloads missing rawDescription, source, or valid coordinates', () => {
+    const baseRecord = {
+      articleId: '1',
+      complexId: null,
+      complexName: null,
+      title: null,
+      coordinates: { lat: 37.5, lng: 127.0 },
+      listing: {
+        housingType: 'apartment',
+        deal: 'wolse',
+        amountManwon: 1000,
+        monthlyRentManwon: 50,
+        floorSpace: 33,
+        locationId: 1,
+      },
+      floorKind: 'standard',
+      floorInfo: null,
+      maintenanceFeeManwon: null,
+      hasShortTermKeyword: false,
+      hasPartialUnitKeyword: false,
+      rawDescription: 'ok',
+      source: 'fetch',
+    };
+
+    expect(
+      isBridgeEvent({
+        channel: BRIDGE_CHANNEL,
+        direction: 'from-main',
+        type: 'BRIDGE_LISTING_BATCH',
+        records: [{ ...baseRecord, rawDescription: undefined }],
+      }),
+    ).toBe(false);
+
+    expect(
+      isBridgeEvent({
+        channel: BRIDGE_CHANNEL,
+        direction: 'from-main',
+        type: 'BRIDGE_LISTING_BATCH',
+        records: [{ ...baseRecord, source: 'invalid' }],
+      }),
+    ).toBe(false);
+
+    expect(
+      isBridgeEvent({
+        channel: BRIDGE_CHANNEL,
+        direction: 'from-main',
+        type: 'BRIDGE_LISTING_BATCH',
+        records: [{ ...baseRecord, coordinates: { lat: 'bad', lng: 127.0 } }],
+      }),
+    ).toBe(false);
   });
 });

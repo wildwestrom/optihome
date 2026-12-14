@@ -3,8 +3,11 @@ import {
   PRIORITIES,
   TRANSPORT_MODES,
 } from '../domain/commute';
+import { DEALS, HOUSING_TYPES } from '../domain/housing';
+import { FLOOR_KINDS } from '../domain/trap';
 import type { CommuteOverlayState } from '../geo/isochrone';
 import { isRecord } from '../guards';
+import type { InterceptedListingRecord } from '../naverLand/listingPayload';
 
 export const BRIDGE_CHANNEL = 'optihome:main-bridge' as const;
 
@@ -67,6 +70,13 @@ export interface BridgeNavigateFilterUrlRequest {
   readonly url: string;
 }
 
+export interface BridgeSyncListingsRequest {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'to-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_SYNC_LISTINGS';
+}
+
 export interface BridgePongResponse {
   readonly channel: typeof BRIDGE_CHANNEL;
   readonly direction: 'from-main';
@@ -99,16 +109,36 @@ export interface BridgeNavigateFilterUrlResponse {
   readonly error?: string;
 }
 
+export interface BridgeListingsResultResponse {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'from-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_LISTINGS_RESULT';
+  readonly ok: true;
+  readonly records: readonly InterceptedListingRecord[];
+}
+
+export interface BridgeListingBatchEvent {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'from-main';
+  readonly type: 'BRIDGE_LISTING_BATCH';
+  readonly records: readonly InterceptedListingRecord[];
+}
+
 export type BridgeRequest =
   | BridgePingRequest
   | BridgeRenderIsochronesRequest
   | BridgeClearIsochronesRequest
-  | BridgeNavigateFilterUrlRequest;
+  | BridgeNavigateFilterUrlRequest
+  | BridgeSyncListingsRequest;
 
 export type BridgeResponse =
   | BridgePongResponse
   | BridgeIsochronesResponse
-  | BridgeNavigateFilterUrlResponse;
+  | BridgeNavigateFilterUrlResponse
+  | BridgeListingsResultResponse;
+
+export type BridgeEvent = BridgeListingBatchEvent;
 
 export interface PingWorkerRequest {
   readonly type: 'PING';
@@ -258,6 +288,87 @@ export function getPostMessageTargetOrigin(win: Window): string {
   return origin && origin !== 'null' ? origin : '*';
 }
 
+function isGeoPointLike(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.lat === 'number' &&
+    Number.isFinite(value.lat) &&
+    typeof value.lng === 'number' &&
+    Number.isFinite(value.lng)
+  );
+}
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function isNullableFiniteNumber(value: unknown): boolean {
+  return value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
+export function isInterceptedListingRecord(
+  value: unknown,
+): value is InterceptedListingRecord {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (typeof value.articleId !== 'string' || value.articleId.length === 0) {
+    return false;
+  }
+  if (
+    !isNullableString(value.complexId) ||
+    !isNullableString(value.complexName) ||
+    !isNullableString(value.title) ||
+    !isNullableString(value.floorInfo) ||
+    !isNullableFiniteNumber(value.maintenanceFeeManwon)
+  ) {
+    return false;
+  }
+  if (value.coordinates !== null && !isGeoPointLike(value.coordinates)) {
+    return false;
+  }
+  if (typeof value.rawDescription !== 'string') {
+    return false;
+  }
+  if (value.source !== 'fetch' && value.source !== 'dom') {
+    return false;
+  }
+  if (!isRecord(value.listing)) {
+    return false;
+  }
+  const listing = value.listing;
+  if (
+    typeof listing.housingType !== 'string' ||
+    !(HOUSING_TYPES as readonly string[]).includes(listing.housingType) ||
+    typeof listing.deal !== 'string' ||
+    !(DEALS as readonly string[]).includes(listing.deal) ||
+    typeof listing.amountManwon !== 'number' ||
+    !Number.isFinite(listing.amountManwon) ||
+    typeof listing.monthlyRentManwon !== 'number' ||
+    !Number.isFinite(listing.monthlyRentManwon) ||
+    !isNullableFiniteNumber(listing.floorSpace) ||
+    typeof listing.locationId !== 'number' ||
+    !Number.isFinite(listing.locationId)
+  ) {
+    return false;
+  }
+  if (
+    typeof value.floorKind !== 'string' ||
+    !(FLOOR_KINDS as readonly string[]).includes(value.floorKind)
+  ) {
+    return false;
+  }
+  if (
+    typeof value.hasShortTermKeyword !== 'boolean' ||
+    typeof value.hasPartialUnitKeyword !== 'boolean'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function isBridgeRequest(value: unknown): value is BridgeRequest {
   if (!isRecord(value)) {
     return false;
@@ -269,7 +380,11 @@ export function isBridgeRequest(value: unknown): value is BridgeRequest {
   ) {
     return false;
   }
-  if (value.type === 'BRIDGE_PING' || value.type === 'BRIDGE_CLEAR_ISOCHRONES') {
+  if (
+    value.type === 'BRIDGE_PING' ||
+    value.type === 'BRIDGE_CLEAR_ISOCHRONES' ||
+    value.type === 'BRIDGE_SYNC_LISTINGS'
+  ) {
     return true;
   }
   if (value.type === 'BRIDGE_RENDER_ISOCHRONES') {
@@ -314,6 +429,29 @@ export function isBridgeResponse(value: unknown): value is BridgeResponse {
       (FILTER_NAVIGATION_STRATEGIES as readonly string[]).includes(value.strategy) &&
       typeof value.href === 'string' &&
       (value.error === undefined || typeof value.error === 'string')
+    );
+  }
+  if (value.type === 'BRIDGE_LISTINGS_RESULT') {
+    return (
+      value.ok === true &&
+      Array.isArray(value.records) &&
+      value.records.every((item) => isInterceptedListingRecord(item))
+    );
+  }
+  return false;
+}
+
+export function isBridgeEvent(value: unknown): value is BridgeEvent {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.channel !== BRIDGE_CHANNEL || value.direction !== 'from-main') {
+    return false;
+  }
+  if (value.type === 'BRIDGE_LISTING_BATCH') {
+    return (
+      Array.isArray(value.records) &&
+      value.records.every((item) => isInterceptedListingRecord(item))
     );
   }
   return false;

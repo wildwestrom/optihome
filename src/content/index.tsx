@@ -4,6 +4,7 @@ import type { ExtensionRequest, ExtensionResponse } from '../shared/messaging/pr
 import { ChatBubble } from './components/ChatBubble';
 import { createContentCoordinator } from './coordinator';
 import { createNaverLandFilterController } from './naverLand/filterController';
+import { createListingMonitor } from './naverLand/listingMonitor';
 import { mountShadowHost } from './shadowHost';
 import shadowStyles from './styles.css?inline';
 
@@ -19,10 +20,21 @@ function bootstrap(): void {
     doc: document,
     bridgeClient,
   });
+  const listingMonitor = createListingMonitor({ doc: document });
+  listingMonitor.start();
+
+  bridgeClient.onListingBatch((records) => {
+    listingMonitor.ingestRecords(records);
+  });
+  void bridgeClient.syncInterceptedListings().then((records) => {
+    listingMonitor.ingestRecords(records);
+  });
+
   const coordinator = createContentCoordinator({
     bridgeClient,
     sendToBackground,
     filterController,
+    listingMonitor,
   });
 
   const root = createRoot(mounted.container);
