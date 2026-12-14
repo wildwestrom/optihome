@@ -1,0 +1,33 @@
+{
+  "name": "optihome-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OptiHome Chromium Manifest V3 browser extension for fin.land.naver.com",
+  "scripts": {
+    "build": "node scripts/build.mjs --mode production",
+    "build:dev": "node scripts/build.mjs --mode development",
+    "dev": "node scripts/build.mjs --mode development --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/chrome": "^0.0.312",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}

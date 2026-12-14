@@ -4,11 +4,11 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Obsolete Python app, Streamlit UI, MOLIT data layer, Playwright scraper, and Python test/project files are removed while keeping `spec/` (`lake build` still passes) and `docs/adr/`.
-- [ ] Extension builds cleanly as a Chromium Manifest V3 bundle with TypeScript, Vite, React, and Vitest configured and passing.
-- [ ] Opening `fin.land.naver.com/map` with the unpacked extension loaded mounts a collapsible bottom-right chat bubble inside a Shadow DOM with isolated styles.
-- [ ] Dev builds pre-seed API keys from `.env` into `chrome.storage.local`, and the Options/Settings view lets the user inspect and override them at runtime.
-- [ ] Round-trip messaging works across Shadow DOM UI ↔ content script ↔ `MAIN`-world bridge ↔ background service worker.
-- [ ] `README.md` is updated to document the MV3 extension setup, build, and test commands (preserving the Spec Reading Order section).
+- [x] Obsolete Python app, Streamlit UI, MOLIT data layer, Playwright scraper, and Python test/project files are removed while keeping `spec/` (`lake build` still passes) and `docs/adr/`.
+- [x] Extension builds cleanly as a Chromium Manifest V3 bundle with TypeScript, Vite, React, and Vitest configured and passing.
+- [x] Opening `fin.land.naver.com/map` with the unpacked extension loaded mounts a collapsible bottom-right chat bubble inside a Shadow DOM with isolated styles.
+- [x] Dev builds pre-seed API keys from `.env` into `chrome.storage.local`, and the Options/Settings view lets the user inspect and override them at runtime.
+- [x] Round-trip messaging works across Shadow DOM UI ↔ content script ↔ `MAIN`-world bridge ↔ background service worker.
+- [x] `README.md` is updated to document the MV3 extension setup, build, and test commands (preserving the Spec Reading Order section).

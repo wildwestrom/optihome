@@ -1,0 +1,22 @@
+{
+  "GEMINI_API_KEY": {
+    "label": "Gemini API Key",
+    "description": "Powers the conversational search assistant."
+  },
+  "TRAVELTIME_APP_ID": {
+    "label": "TravelTime App ID",
+    "description": "Application ID for commute isochrone polygons."
+  },
+  "TRAVELTIME_API_KEY": {
+    "label": "TravelTime API Key",
+    "description": "API key for TravelTime isochrone queries."
+  },
+  "X-NCP-APIGW-API-KEY-ID": {
+    "label": "Naver Cloud API Key ID",
+    "description": "Naver Maps Geocoding header (X-NCP-APIGW-API-KEY-ID)."
+  },
+  "X-NCP-APIGW-API-KEY": {
+    "label": "Naver Cloud API Key Secret",
+    "description": "Naver Maps Geocoding secret (X-NCP-APIGW-API-KEY)."
+  }
+}

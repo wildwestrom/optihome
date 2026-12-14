@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "OptiHome",
+  "version": "0.1.0",
+  "description": "Conversational housing search assistant for fin.land.naver.com",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://fin.land.naver.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://fin.land.naver.com/*"],
+      "js": ["main-world.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://fin.land.naver.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

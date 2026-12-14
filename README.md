@@ -1,67 +1,68 @@
 # OptiHome
 
-Conversational housing search assistant for Korea. OptiHome combines an adaptive guided wizard with an interactive map to help you narrow down residential complexes by budget, commute reachability, and neighborhood fit.
+Conversational housing search assistant for Korea, built as a pure client-side Chromium Manifest V3 browser extension targeting `fin.land.naver.com`.
 
 ## Features
 
-- **Adaptive guided search**: Iteratively collects housing type, deal structure (매매 / 전세 / 월세), budget, floor space, and commute constraints until a manageable set of candidates remains, with automatic relaxation suggestions when constraints are too tight.
-- **Commute isochrone filtering**: Geocodes destinations via Naver / TravelTime and intersects travel-time isochrones to filter housing complexes by real transit or driving reachability.
-- **MOLIT transaction database**: Filters historical real-estate transactions stored in SQLite and aggregates them into ranked residential complex candidates.
-- **Live listings & neighborhood inspection**: Fetches live Naver Land listings via Playwright and generates LLM-backed neighborhood assessments when inspecting a candidate.
-- **Interactive map UI**: Built with Streamlit and Folium to visualize commute zones, candidate markers, and detailed inspection cards side by side.
+- **Shadow DOM assistant on Naver Land**: Mounts a collapsible bottom-right chat bubble inside an isolated Shadow DOM on `fin.land.naver.com`.
+- **Native Naver Maps & `MAIN`-world bridge**: Communicates between the Shadow DOM UI, isolated content script, `MAIN`-world bridge, and background service worker.
+- **Client-side API key management**: Stores API credentials in `chrome.storage.local`, pre-seeded from `.env` in development builds and inspectable/overridable at runtime via the extension's Options page.
+- **Formal Lean 4 domain specification**: Core housing, budget, commute, trap detection, and search criteria rules are specified and proved in `spec/`.
 
 ## Prerequisites
 
-1. **Python & dependencies**: Python 3.11+ managed with `uv`. Install dependencies from the repository root:
+1. **Node.js & npm**: Node.js 22+ (or use `nix develop` / `direnv allow` with `flake.nix`). Install dependencies from the repository root:
    ```bash
-   uv sync
+   npm install
    ```
-   *(If you use Nix + direnv, `direnv allow` or `nix develop` provides Python and `uv`.)*
 
-2. **Environment variables**: Create a `.env` file in the repository root with the required API credentials:
-   - `GEMINI_API_KEY` *(and optionally `ANTHROPIC_API_KEY` as a fallback LLM backend)*
-   - `TYPESAFE_API_KEY`
+2. **Environment variables (for dev pre-seeding)**: Create a `.env` file in the repository root with your API credentials:
+   - `GEMINI_API_KEY`
    - `TRAVELTIME_APP_ID` and `TRAVELTIME_API_KEY`
-   - `X-NCP-APIGW-API-KEY-ID` and `X-NCP-APIGW-API-KEY` *(Naver Geocoder)*
+   - `X-NCP-APIGW-API-KEY-ID` and `X-NCP-APIGW-API-KEY` *(Naver Geocoding)*
 
-3. **Housing database**: Ensure the MOLIT SQLite database exists under `data_layer/data/molit/db/`. If needed, build it with:
-   ```bash
-   uv run python data_layer/scripts/build_housing_db.py
-   ```
+## Build & Load in Chromium
 
-4. **Browser for live listings**: Install Playwright's Chromium binary once:
-   ```bash
-   uv run playwright install chromium
-   ```
+Build the unpacked Manifest V3 extension into `dist/`:
 
-## How to Run
+- **Development build** *(pre-seeds `.env` API keys into `chrome.storage.local`)*:
+  ```bash
+  npm run build:dev
+  ```
+- **Watch mode** *(rebuilds on file changes in development mode)*:
+  ```bash
+  npm run dev
+  ```
+- **Production build** *(omits `.env` keys from the bundle)*:
+  ```bash
+  npm run build
+  ```
 
-Launch the Streamlit app from the repository root:
+To load the extension in Chromium / Chrome:
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select the `dist/` directory.
+3. Open `https://fin.land.naver.com/map` to see the collapsible **OptiHome** bubble in the bottom-right corner.
+4. Click **Settings** in the bubble (or open the extension's Options page) to inspect or override API keys at runtime.
+
+## Development & Testing
 
 ```bash
-uv run streamlit run src/optihome/app/main.py
-```
-
-## Development
-
-Run the test suite, linter, and type checker with `uv`:
-
-```bash
-uv run pytest
-uv run ruff check .
-uv run mypy
+npm run typecheck
+npm test
+cd spec && lake build
 ```
 
 ## Project Structure
 
-- `src/optihome/domain/` — Core domain models, search criteria, relaxation logic, and serialization.
-- `src/optihome/ports/` — Service interfaces for geocoding, isochrones, housing data, LLMs, classifiers, and live listings.
-- `src/optihome/adapters/` — External service integrations (Naver, TravelTime, Gemini/Anthropic, Playwright, SQLite cache, MOLIT DB).
-- `src/optihome/app/` — Runtime composition, search service, wizard controller, and Streamlit entrypoint (`main.py`).
-- `src/optihome/ui/` — Streamlit and Folium UI components.
-- `data_layer/` — MOLIT data ingestion, geocoding, and SQLite database build scripts.
+- `public/manifest.json` — Chromium Manifest V3 extension manifest.
+- `scripts/` — Multi-target Vite MV3 build script (`build.mjs`) and `.env` dev-seed loader (`envSeed.mjs`).
+- `src/shared/` — Shared configuration (`config/apiKeys.ts`) and typed messaging contracts (`messaging/protocol.ts`, `messaging/bridgeClient.ts`).
+- `src/background/` — MV3 background service worker and message router.
+- `src/main-world/` — `MAIN`-world bridge script running on `fin.land.naver.com`.
+- `src/content/` — Isolated content script, Shadow DOM host, coordinator, and collapsible React chat bubble UI.
+- `src/options/` — Extension Options/Settings page for inspecting and overriding API keys.
+- `docs/adr/` — Architecture Decision Records.
 - `spec/` — Formal Lean 4 domain specification.
-- `tests/` — Unit and integration test suite.
 
 ## Spec Reading Order
 

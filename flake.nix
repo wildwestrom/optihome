@@ -1,5 +1,5 @@
 {
-  description = "OptiHome development shell";
+  description = "OptiHome MV3 browser extension development shell";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -19,29 +19,13 @@
       devShells = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
-          runtimeLibs = pkgs.lib.makeLibraryPath [
-            pkgs.stdenv.cc.cc.lib
-            pkgs.sqlite
-          ];
         in
         {
           default = pkgs.mkShell {
             packages = [
-              pkgs.python3
-              pkgs.uv
-              pkgs.sqlite
-              pkgs.stdenv.cc.cc.lib
+              pkgs.nodejs
               pkgs.elan
             ];
-
-            env = {
-              UV_PYTHON = "${pkgs.python3}/bin/python3";
-              UV_PYTHON_DOWNLOADS = "never";
-            };
-
-            shellHook = ''
-              export LD_LIBRARY_PATH="${runtimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            '';
           };
         });
     };
