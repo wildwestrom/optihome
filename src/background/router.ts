@@ -92,6 +92,9 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
                 userMessage: message.userMessage,
                 history: message.history,
                 currentCriteria: message.currentCriteria,
+                ...(message.viewportSnapshot !== undefined
+                  ? { viewportSnapshot: message.viewportSnapshot }
+                  : {}),
               },
               keys,
               deps.fetchFn,

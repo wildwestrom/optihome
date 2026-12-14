@@ -1,4 +1,5 @@
 import type { ChatHistoryEntry } from '../chat/types';
+import type { ViewportSnapshot } from '../chat/viewportSnapshot';
 import {
   type CommuteConstraint,
   PRIORITIES,
@@ -186,6 +187,7 @@ export interface ChatTurnRequest {
   readonly userMessage: string;
   readonly history: readonly ChatHistoryEntry[];
   readonly currentCriteria: SearchCriteria;
+  readonly viewportSnapshot?: ViewportSnapshot;
 }
 
 export interface TrapClassificationItemPayload {
@@ -425,6 +427,23 @@ function isTrapClassificationItemLike(value: unknown): value is TrapClassificati
   );
 }
 
+function isViewportSnapshotLike(value: unknown): value is ViewportSnapshot {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.totalListings === 'number' &&
+    Number.isFinite(value.totalListings) &&
+    typeof value.flaggedCount === 'number' &&
+    Number.isFinite(value.flaggedCount) &&
+    typeof value.requiredIntersectionEmpty === 'boolean' &&
+    isRecord(value.reachability) &&
+    isRecord(value.trapCounts) &&
+    isRecord(value.cleanStats) &&
+    Array.isArray(value.sampleListings)
+  );
+}
+
 export function isExtensionRequest(value: unknown): value is ExtensionRequest {
   if (!isRecord(value)) {
     return false;
@@ -447,7 +466,9 @@ export function isExtensionRequest(value: unknown): value is ExtensionRequest {
       value.userMessage.trim().length > 0 &&
       Array.isArray(value.history) &&
       value.history.every((item) => isChatHistoryEntry(item)) &&
-      isSearchCriteriaLike(value.currentCriteria)
+      isSearchCriteriaLike(value.currentCriteria) &&
+      (value.viewportSnapshot === undefined ||
+        isViewportSnapshotLike(value.viewportSnapshot))
     );
   }
   if (value.type === 'CLASSIFY_LISTING_TRAPS') {

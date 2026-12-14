@@ -506,4 +506,96 @@ describe('content coordinator commute overlay flow', () => {
     });
     expect(listingMonitor.refresh).toHaveBeenCalled();
   });
+
+  it('attaches a live viewportSnapshot built from listingMonitor evaluations to CHAT_TURN requests', async () => {
+    const bridgeClient = createMockBridgeClient();
+    const evaluations = new Map([
+      [
+        'art-1',
+        {
+          record: {
+            articleId: 'art-1',
+            complexId: 'c-1',
+            complexName: '역삼오피스텔',
+            title: null,
+            coordinates: { lat: 37.5, lng: 127.03 },
+            listing: {
+              housingType: 'officetel' as const,
+              deal: 'wolse' as const,
+              amountManwon: 1000,
+              monthlyRentManwon: 55,
+              floorSpace: 25,
+              locationId: 1,
+            },
+            floorKind: 'standard' as const,
+            floorInfo: '4/10',
+            maintenanceFeeManwon: 10,
+            hasShortTermKeyword: false,
+            hasPartialUnitKeyword: false,
+            rawDescription: '전입신고 불가 조건, 즉시입주',
+            source: 'fetch' as const,
+          },
+          listing: {
+            housingType: 'officetel' as const,
+            deal: 'wolse' as const,
+            amountManwon: 1000,
+            monthlyRentManwon: 55,
+            floorSpace: 25,
+            locationId: 1,
+          },
+          traps: [],
+          reachability: 'reachable' as const,
+          isFlagged: false,
+        },
+      ],
+    ]);
+
+    const listingMonitor: ListingMonitor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      ingestRecords: vi.fn(),
+      setCommuteOverlay: vi.fn(),
+      setHideTraps: vi.fn(),
+      refresh: vi.fn(),
+      getEvaluations: vi.fn().mockReturnValue(evaluations),
+    };
+
+    const sendToBackground = vi
+      .fn<(req: ExtensionRequest) => Promise<ExtensionResponse>>()
+      .mockResolvedValue({
+        ok: true,
+        type: 'CHAT_TURN_RESULT',
+        reply: '역삼오피스텔은 전입신고 불가 조건이라 주의가 필요해요.',
+        patch: {},
+      });
+
+    const coordinator = createContentCoordinator({
+      bridgeClient,
+      sendToBackground,
+      filterController: createTestFilterController(bridgeClient),
+      listingMonitor,
+    });
+
+    await coordinator.runChatTurn({
+      userMessage: '지금 화면에 수상한 매물 있어?',
+      history: [],
+      currentCriteria: createEmptySearchCriteria(),
+    });
+
+    expect(sendToBackground).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'CHAT_TURN',
+        viewportSnapshot: expect.objectContaining({
+          totalListings: 1,
+          flaggedCount: 0,
+          sampleListings: [
+            expect.objectContaining({
+              name: '역삼오피스텔',
+              description: '전입신고 불가 조건, 즉시입주',
+            }),
+          ],
+        }),
+      }),
+    );
+  });
 });

@@ -364,4 +364,89 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
       rectSpy.mockRestore();
     }
   });
+
+  it('guides the user through quick-reply wizard intake without calling the LLM and enables hideTraps on wrap-up', async () => {
+    const user = userEvent.setup();
+    const onSendMessage = vi.fn();
+
+    render(
+      <ChatBubble
+        onSendMessage={onSendMessage}
+        onCheckConnection={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /OptiHome 도우미 열기/i }));
+    expect(screen.getByText(/30년 넘게 현장에서 집을 봐온 은퇴 공인중개사/)).toBeInTheDocument();
+
+    // 1. Deal
+    await user.click(screen.getByRole('button', { name: '전세로 볼래요' }));
+    expect(screen.getByText('전세')).toBeInTheDocument();
+
+    // 2. Budget
+    await user.click(screen.getByRole('button', { name: '보증금 3억 이하' }));
+    expect(screen.getByText('보증금 ≤ 3억')).toBeInTheDocument();
+
+    // 3. Commute (skip)
+    await user.click(screen.getByRole('button', { name: '통근 조건 없이 볼게요' }));
+
+    // 4. Housing type
+    await user.click(screen.getByRole('button', { name: '아파트 중심' }));
+    expect(screen.getByText('아파트')).toBeInTheDocument();
+
+    // 5. Wrap-up enables hideTraps by default
+    const hideTrapsCheckbox = screen.getByRole('checkbox', { name: /함정 매물 숨기기/i });
+    expect(hideTrapsCheckbox).not.toBeChecked();
+
+    await user.click(
+      screen.getByRole('button', { name: '좋아요, 함정 매물 가리고 시작할게요' }),
+    );
+    expect(hideTrapsCheckbox).toBeChecked();
+    expect(screen.queryByRole('group', { name: '빠른 조건 선택' })).not.toBeInTheDocument();
+    expect(onSendMessage).not.toHaveBeenCalled();
+
+    // Follow-up free-text turn receives strictly alternating user/assistant history
+    onSendMessage.mockResolvedValueOnce({
+      reply: '지금 화면에 수상한 매물은 보이지 않아요.',
+      patch: {},
+      syncedCriteria: {
+        housingTypes: ['apartment'],
+        deals: ['jeonse'],
+        budget: { maxSale: null, maxDeposit: 30000, maxMonthlyRent: null },
+        minFloorSpace: null,
+        maxFloorSpace: null,
+        commutes: [],
+        hideTraps: true,
+      },
+      nextCriteria: {
+        housingTypes: ['apartment'],
+        deals: ['jeonse'],
+        budget: { maxSale: null, maxDeposit: 30000, maxMonthlyRent: null },
+        minFloorSpace: null,
+        maxFloorSpace: null,
+        commutes: [],
+        hideTraps: true,
+      },
+      filterResult: { urlChanged: false, navigationStrategy: 'none', url: 'https://fin.land.naver.com/map' },
+      commuteResult: null,
+      commuteError: null,
+    });
+
+    await user.type(
+      screen.getByRole('textbox', { name: /OptiHome에게 질문하기/i }),
+      '지금 화면에 미끼매물 있어?',
+    );
+    await user.click(screen.getByRole('button', { name: /^전송$/i }));
+
+    await waitFor(() => {
+      expect(onSendMessage).toHaveBeenCalledTimes(1);
+    });
+    const sentHistory = onSendMessage.mock.calls[0]?.[0]?.history ?? [];
+    expect(sentHistory.length).toBeGreaterThanOrEqual(2);
+    expect(sentHistory[0]?.role).toBe('user');
+    for (let i = 1; i < sentHistory.length; i += 1) {
+      expect(sentHistory[i]?.role).not.toBe(sentHistory[i - 1]?.role);
+    }
+  });
 });

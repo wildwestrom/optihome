@@ -1,4 +1,5 @@
 import type { ChatHistoryEntry } from '../shared/chat/types';
+import { buildViewportSnapshot } from '../shared/chat/viewportSnapshot';
 import type { CommuteConstraint } from '../shared/domain/commute';
 import {
   type CriteriaPatch,
@@ -90,6 +91,8 @@ function areCommutesEqual(
 }
 
 export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentCoordinator {
+  let lastRequiredIntersectionEmpty = false;
+
   const coordinator: ContentCoordinator = {
     async checkConnection(): Promise<PongWorkerResponse> {
       const bridgeStatus = await deps.bridgeClient.ping();
@@ -128,6 +131,7 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
     ): Promise<CommuteOverlayApplyResult> {
       if (constraints.length === 0) {
         const emptyOverlay = emptyCommuteOverlayState();
+        lastRequiredIntersectionEmpty = false;
         deps.listingMonitor?.setCommuteOverlay(emptyOverlay);
         const bridgeResult = await deps.bridgeClient.clearIsochrones();
         return {
@@ -145,6 +149,7 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
       }
 
       const { overlay } = response;
+      lastRequiredIntersectionEmpty = overlay.requiredIntersectionEmpty;
       deps.listingMonitor?.setCommuteOverlay(overlay);
       const hasRenderablePolygons =
         overlay.requiredZone !== null ||
@@ -162,6 +167,7 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
     },
 
     async clearCommuteOverlay(): Promise<BridgeIsochronesResult> {
+      lastRequiredIntersectionEmpty = false;
       deps.listingMonitor?.setCommuteOverlay(emptyCommuteOverlayState());
       return deps.bridgeClient.clearIsochrones();
     },
@@ -176,11 +182,17 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
 
     async runChatTurn(params: ChatTurnParams): Promise<ChatTurnExecutionResult> {
       const syncedCriteria = coordinator.syncCriteriaFromUrl(params.currentCriteria);
+      const viewportSnapshot = deps.listingMonitor
+        ? buildViewportSnapshot(deps.listingMonitor.getEvaluations().values(), {
+            requiredIntersectionEmpty: lastRequiredIntersectionEmpty,
+          })
+        : undefined;
       const response = await deps.sendToBackground({
         type: 'CHAT_TURN',
         userMessage: params.userMessage,
         history: params.history,
         currentCriteria: syncedCriteria,
+        ...(viewportSnapshot !== undefined ? { viewportSnapshot } : {}),
       });
       if (!response.ok || response.type !== 'CHAT_TURN_RESULT') {
         throw new Error(response.ok ? 'Unexpected worker response' : response.error);

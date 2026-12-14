@@ -3,7 +3,11 @@ import { buildProxyHeaders, normalizeProxyBaseUrl } from '../../shared/config/pr
 import { PRIORITIES, TRANSPORT_MODES } from '../../shared/domain/commute';
 import { DEALS, HOUSING_TYPES } from '../../shared/domain/housing';
 import { isRecord } from '../../shared/guards';
-import { type ChatTurnRequestParams, buildChatSystemInstruction } from './chatPrompt';
+import {
+  CHAT_REPLY_SCHEMA_DESCRIPTION,
+  type ChatTurnRequestParams,
+  buildChatSystemInstruction,
+} from './chatPrompt';
 import { CriteriaPatchParseError, parseCriteriaPatch } from './criteriaPatchParser';
 
 export const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
@@ -66,8 +70,7 @@ export const ANTHROPIC_TOOL_INPUT_SCHEMA: Record<string, unknown> = {
   properties: {
     reply: {
       type: 'string',
-      description:
-        '적용된 필터 변경 사항을 요약하거나 꼭 필요한 추가 질문만 묻는 간결한 한국어 답변(1~2문장).',
+      description: CHAT_REPLY_SCHEMA_DESCRIPTION,
     },
     patch: {
       type: 'object',
@@ -195,7 +198,7 @@ export function buildAnthropicRequest(
     body: {
       model,
       max_tokens: 1024,
-      system: buildChatSystemInstruction(params.currentCriteria),
+      system: buildChatSystemInstruction(params.currentCriteria, params.viewportSnapshot),
       messages,
       tools: [
         {

@@ -15,6 +15,13 @@ import type {
   CriteriaChangeResult,
 } from '../coordinator';
 import { useElementLeftEdge } from '../hooks/useElementLeftEdge';
+import {
+  INITIAL_WIZARD_STATE,
+  WIZARD_INTRO_MESSAGE,
+  type WizardQuickReply,
+  type WizardState,
+  getActiveWizardStep,
+} from './chatWizard';
 
 export interface ChatBubbleProps {
   readonly onSendMessage?: (params: ChatTurnParams) => Promise<ChatTurnExecutionResult>;
@@ -41,6 +48,7 @@ export function ChatBubble({
     onSyncCriteriaFromUrl ? onSyncCriteriaFromUrl() : createEmptySearchCriteria(),
   );
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [wizardState, setWizardState] = useState<WizardState>(INITIAL_WIZARD_STATE);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [updatingCriteria, setUpdatingCriteria] = useState(false);
@@ -72,6 +80,7 @@ export function ChatBubble({
 
   const chips = buildCriteriaChips(criteria);
   const isBusy = sending || updatingCriteria;
+  const activeWizardStep = getActiveWizardStep(criteria, wizardState);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -155,26 +164,78 @@ export function ChatBubble({
     }
   };
 
-  const handleApplyPatch = async (patch: CriteriaPatch) => {
+  const handleApplyPatch = async (
+    patch: CriteriaPatch,
+  ): Promise<SearchCriteria | null> => {
     if (isBusy) {
-      return;
+      return null;
     }
     setError(null);
 
     if (!onApplyCriteriaPatch) {
-      setCriteria((prev) => applyCriteriaPatch(patch, prev));
-      return;
+      const next = applyCriteriaPatch(patch, criteria);
+      setCriteria(next);
+      return next;
     }
 
     setUpdatingCriteria(true);
     try {
       const result = await onApplyCriteriaPatch(patch, criteria);
       applyCriteriaOutcome(result);
+      return result.nextCriteria;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       setUpdatingCriteria(false);
     }
+  };
+
+  const handleWizardQuickReply = async (reply: WizardQuickReply) => {
+    if (isBusy) {
+      return;
+    }
+    let nextCriteria = criteria;
+    if (reply.patch) {
+      const applied = await handleApplyPatch(reply.patch);
+      if (!applied) {
+        return;
+      }
+      nextCriteria = applied;
+    }
+
+    const nextWizardState: WizardState =
+      reply.skipStep || reply.completesWizard
+        ? {
+            skippedSteps:
+              reply.skipStep && !wizardState.skippedSteps.includes(reply.skipStep)
+                ? [...wizardState.skippedSteps, reply.skipStep]
+                : wizardState.skippedSteps,
+            completed: wizardState.completed || Boolean(reply.completesWizard),
+          }
+        : wizardState;
+
+    if (nextWizardState !== wizardState) {
+      setWizardState(nextWizardState);
+    }
+
+    const nextStep = getActiveWizardStep(nextCriteria, nextWizardState);
+    const assistantFollowUp = reply.assistantNote ?? nextStep?.prompt;
+
+    setMessages((prev) => {
+      const next: ChatMessage[] = [
+        ...prev,
+        { id: nextMessageId(), role: 'user', content: reply.userEcho },
+      ];
+      if (assistantFollowUp) {
+        next.push({
+          id: nextMessageId(),
+          role: 'assistant',
+          content: assistantFollowUp,
+        });
+      }
+      return next;
+    });
   };
 
   return (
@@ -279,20 +340,42 @@ export function ChatBubble({
           </div>
 
           <div className="optihome-messages" aria-live="polite">
-            {messages.length === 0 ? (
-              <p className="optihome-intro">
-                원하는 조건을 자유롭게 입력해 주세요. 예: &ldquo;강남역 30분 이내 아파트 전세 5억 이하&rdquo;,
-                &ldquo;판교역 25분 이내 오피스텔 월세 80만원 이하&rdquo;
-              </p>
-            ) : (
-              messages.map((msg) => (
+            <div className="optihome-msg optihome-msg-assistant optihome-intro">
+              {WIZARD_INTRO_MESSAGE}
+            </div>
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`optihome-msg optihome-msg-${msg.role}`}
+              >
+                {msg.content}
+              </div>
+            ))}
+            {activeWizardStep && !sending && (
+              <div className="optihome-wizard-step" data-wizard-step={activeWizardStep.id}>
+                {messages[messages.length - 1]?.content !== activeWizardStep.prompt && (
+                  <div className="optihome-msg optihome-msg-assistant">
+                    {activeWizardStep.prompt}
+                  </div>
+                )}
                 <div
-                  key={msg.id}
-                  className={`optihome-msg optihome-msg-${msg.role}`}
+                  className="optihome-wizard-replies"
+                  role="group"
+                  aria-label="빠른 조건 선택"
                 >
-                  {msg.content}
+                  {activeWizardStep.quickReplies.map((reply) => (
+                    <button
+                      key={reply.id}
+                      type="button"
+                      className="optihome-wizard-chip"
+                      disabled={isBusy}
+                      onClick={() => void handleWizardQuickReply(reply)}
+                    >
+                      {reply.label}
+                    </button>
+                  ))}
                 </div>
-              ))
+              </div>
             )}
             {sending && (
               <div className="optihome-msg optihome-msg-assistant optihome-msg-loading">

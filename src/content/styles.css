@@ -261,6 +261,40 @@
   font-style: italic;
 }
 
+.optihome-wizard-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.optihome-wizard-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.optihome-wizard-chip {
+  padding: 6px 10px;
+  border: 1px solid #99f6e4;
+  border-radius: 999px;
+  background: #f0fdfa;
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.optihome-wizard-chip:hover:not(:disabled) {
+  background: #ccfbf1;
+  border-color: #14b8a6;
+}
+
+.optihome-wizard-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .optihome-error {
   margin: 0 14px 10px;
   padding: 8px 10px;
