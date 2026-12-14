@@ -5,7 +5,7 @@ const BASEMENT_PATTERNS = [
   /반지하/i,
   /지하\s*\d*\s*층?/i,
   /지층/i,
-  /(?:^|[\s/,(])B\d+(?:$|[\s/),층])/i,
+  /(?:^|[^A-Za-z0-9])B\d+(?:$|[\s/),층])/i,
 ];
 
 const ROOFTOP_PATTERNS = [/옥탑방?/i, /루프탑/i];
