@@ -17,7 +17,8 @@ Conversational housing search assistant for Korea, built as a pure client-side C
    ```
 
 2. **Environment variables (for dev pre-seeding)**: Create a `.env` file in the repository root with your API credentials:
-   - `GEMINI_API_KEY`
+   - `ANTHROPIC_API_KEY` *(primary chat model: Claude Haiku 5.5)*
+   - `GEMINI_API_KEY` *(fallback chat model: Gemini 4 Hydrogen)*
    - `TRAVELTIME_APP_ID` and `TRAVELTIME_API_KEY`
    - `X-NCP-APIGW-API-KEY-ID` and `X-NCP-APIGW-API-KEY` *(Naver Geocoding)*
 

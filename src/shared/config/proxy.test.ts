@@ -87,7 +87,7 @@ describe('proxy fallback routing', () => {
     expect(proxied.headers['X-NCP-APIGW-API-KEY']).toBeUndefined();
   });
 
-  it('falls back from proxied Gemini to proxied Anthropic when API keys are empty', async () => {
+  it('falls back from proxied Anthropic to proxied Gemini when API keys are empty', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
@@ -96,11 +96,11 @@ describe('proxy fallback routing', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            content: [
+            candidates: [
               {
-                type: 'tool_use',
-                name: 'update_search_criteria',
-                input: EMPTY_PATCH_PAYLOAD,
+                content: {
+                  parts: [{ text: JSON.stringify(EMPTY_PATCH_PAYLOAD) }],
+                },
               },
             ],
           }),
@@ -122,10 +122,10 @@ describe('proxy fallback routing', () => {
     expect(result.reply).toBe('조건을 반영했습니다.');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      'https://optihome.example.workers.dev/api/gemini/gemini-4-hydrogen',
+      'https://optihome.example.workers.dev/api/anthropic',
     );
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
-      'https://optihome.example.workers.dev/api/anthropic',
+      'https://optihome.example.workers.dev/api/gemini/gemini-4-hydrogen',
     );
   });
 

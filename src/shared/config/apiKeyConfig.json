@@ -1,11 +1,11 @@
 {
-  "GEMINI_API_KEY": {
-    "label": "Gemini API 키",
-    "description": "기본 대화형 탐색 도우미에 사용됩니다 (Gemini 4 Hydrogen)."
-  },
   "ANTHROPIC_API_KEY": {
     "label": "Anthropic API 키",
-    "description": "Gemini 오류 시 대체 대화형 도우미로 사용됩니다 (Claude Haiku 5.5)."
+    "description": "기본 대화형 탐색 도우미에 사용됩니다 (Claude Haiku 5.5)."
+  },
+  "GEMINI_API_KEY": {
+    "label": "Gemini API 키",
+    "description": "Claude 오류 시 대체 대화형 도우미로 사용됩니다 (Gemini 4 Hydrogen)."
   },
   "TRAVELTIME_APP_ID": {
     "label": "TravelTime 앱 ID",

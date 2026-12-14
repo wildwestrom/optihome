@@ -12,8 +12,8 @@ import {
 describe('apiKeys storage & dev pre-seeding', () => {
   it('defines the exact eight required API keys', () => {
     expect(API_KEY_NAMES).toEqual([
-      'GEMINI_API_KEY',
       'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
       'TRAVELTIME_APP_ID',
       'TRAVELTIME_API_KEY',
       'X-NCP-APIGW-API-KEY-ID',
