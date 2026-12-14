@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,10 +27,17 @@ execFileSync('node', ['scripts/build.mjs', '--mode', 'production'], {
 fs.mkdirSync(path.dirname(outZip), { recursive: true });
 fs.rmSync(outZip, { force: true });
 
-execFileSync('zip', ['-r', '-q', outZip, '.'], {
-  cwd: distDir,
-  stdio: 'inherit',
-});
+const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'optihome-release-'));
+try {
+  const folderName = 'optihome-extension';
+  fs.cpSync(distDir, path.join(stagingRoot, folderName), { recursive: true });
+  execFileSync('zip', ['-r', '-q', outZip, folderName], {
+    cwd: stagingRoot,
+    stdio: 'inherit',
+  });
+} finally {
+  fs.rmSync(stagingRoot, { recursive: true, force: true });
+}
 
 const sizeKb = (fs.statSync(outZip).size / 1024).toFixed(1);
 console.log(`[OptiHome] Packaged release zip -> worker/public/optihome-extension.zip (${sizeKb} KB)`);
