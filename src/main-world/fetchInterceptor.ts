@@ -4,13 +4,24 @@ import {
   upsertInterceptedListingRecords,
   type InterceptedListingRecord,
 } from '../shared/naverLand/listingPayload';
+import {
+  parseViewportQueryBody,
+  type ViewportQueryPayload,
+} from './viewportPrescreener';
 
 export interface FetchInterceptorHandle {
   readonly getBufferedRecords: () => InterceptedListingRecord[];
+  readonly ingestExternalRecords: (records: readonly InterceptedListingRecord[]) => void;
   readonly uninstall: () => void;
 }
 
+export interface FetchInterceptorOptions {
+  readonly onViewportQuery?: (query: ViewportQueryPayload) => void;
+}
+
 const MAX_BUFFERED_RECORDS = 2000;
+const VIEWPORT_TRIGGER_URL_PATTERN =
+  /\/front-api\/v1\/article\/(?:boundedArticlesCount|map\/articleClusters)/i;
 
 function extractRequestUrl(input: RequestInfo | URL): string {
   if (typeof input === 'string') {
@@ -48,11 +59,11 @@ function isLikelyJsonResponse(response: Response): boolean {
 export function installFetchInterceptor(
   win: Window,
   onBatch: (records: readonly InterceptedListingRecord[]) => void,
+  options?: FetchInterceptorOptions,
 ): FetchInterceptorHandle {
   const buffer = new Map<string, InterceptedListingRecord>();
 
-  function processPayload(payload: unknown): void {
-    const records = normalizeNaverListingPayload(payload);
+  function emitRecords(records: readonly InterceptedListingRecord[]): void {
     if (records.length === 0) {
       return;
     }
@@ -62,6 +73,10 @@ export function installFetchInterceptor(
     } catch {
       // Never let observer callbacks interfere with page requests
     }
+  }
+
+  function processPayload(payload: unknown): void {
+    emitRecords(normalizeNaverListingPayload(payload));
   }
 
   const originalFetch = win.fetch;
@@ -141,6 +156,8 @@ export function installFetchInterceptor(
       body?: Document | XMLHttpRequestBodyInit | null,
     ): void {
       const xhr = this;
+      const viewportQuery =
+        options?.onViewportQuery ? parseViewportQueryBody(body) : null;
       xhr.addEventListener(
         'load',
         () => {
@@ -151,6 +168,13 @@ export function installFetchInterceptor(
             }
             if (xhr.status < 200 || xhr.status >= 300) {
               return;
+            }
+            if (viewportQuery && VIEWPORT_TRIGGER_URL_PATTERN.test(url)) {
+              try {
+                options?.onViewportQuery?.(viewportQuery);
+              } catch {
+                // Ignore viewport observer failures
+              }
             }
             const contentType =
               typeof xhr.getResponseHeader === 'function'
@@ -186,6 +210,7 @@ export function installFetchInterceptor(
 
   return {
     getBufferedRecords: () => Array.from(buffer.values()),
+    ingestExternalRecords: emitRecords,
     uninstall: () => {
       if (wrappedFetch && win.fetch === wrappedFetch) {
         win.fetch = originalFetch;

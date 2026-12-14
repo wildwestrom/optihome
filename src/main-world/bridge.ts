@@ -14,6 +14,10 @@ import { installFetchInterceptor } from './fetchInterceptor';
 import { navigateFilterUrl } from './naverFilterNavigator';
 import type { NaverWindow } from './naverMapLocator';
 import { createNaverMapOverlayManager } from './naverMapOverlay';
+import {
+  createViewportPrescreener,
+  type ViewportPrescreener,
+} from './viewportPrescreener';
 
 function hasNaverMaps(win: Window): boolean {
   const naverWin = win as NaverWindow;
@@ -66,15 +70,35 @@ function postNavigateFilterUrlResult(
  */
 export function installMainWorldBridge(win: Window = window): () => void {
   const overlayManager = createNaverMapOverlayManager(win, win.document);
-  const fetchInterceptor = installFetchInterceptor(win, (records) => {
-    const event: BridgeListingBatchEvent = {
-      channel: BRIDGE_CHANNEL,
-      direction: 'from-main',
-      type: 'BRIDGE_LISTING_BATCH',
-      records,
-    };
-    win.postMessage(event, getPostMessageTargetOrigin(win));
-  });
+  const rawFetch = typeof win.fetch === 'function' ? win.fetch.bind(win) : null;
+  let prescreener: ViewportPrescreener | null = null;
+
+  const fetchInterceptor = installFetchInterceptor(
+    win,
+    (records) => {
+      const event: BridgeListingBatchEvent = {
+        channel: BRIDGE_CHANNEL,
+        direction: 'from-main',
+        type: 'BRIDGE_LISTING_BATCH',
+        records,
+      };
+      win.postMessage(event, getPostMessageTargetOrigin(win));
+    },
+    {
+      onViewportQuery: (query) => {
+        prescreener?.schedule(query);
+      },
+    },
+  );
+
+  if (rawFetch) {
+    prescreener = createViewportPrescreener({
+      fetchFn: rawFetch,
+      onBatch: (records) => {
+        fetchInterceptor.ingestExternalRecords(records);
+      },
+    });
+  }
 
   const onMessage = (event: MessageEvent): void => {
     if (event.source && event.source !== win) {
@@ -142,6 +166,7 @@ export function installMainWorldBridge(win: Window = window): () => void {
   win.addEventListener('message', onMessage);
   return () => {
     win.removeEventListener('message', onMessage);
+    prescreener?.stop();
     fetchInterceptor.uninstall();
     overlayManager.clear();
   };
