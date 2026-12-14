@@ -7,6 +7,7 @@
   "host_permissions": [
     "https://fin.land.naver.com/*",
     "https://maps.apigw.ntruss.com/*",
+    "https://nominatim.openstreetmap.org/*",
     "https://api.traveltimeapp.com/*",
     "https://generativelanguage.googleapis.com/*",
     "https://api.anthropic.com/*"

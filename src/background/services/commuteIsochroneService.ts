@@ -7,9 +7,12 @@ import {
   emptyCommuteOverlayState,
 } from '../../shared/geo/isochrone';
 import {
+  type GeocodedAddress,
+  GeocodingNoResultsError,
   type NaverGeocoderCredentials,
   geocodeNaverAddress,
 } from '../clients/naverGeocoder';
+import { geocodeNominatimPoi } from '../clients/nominatimGeocoder';
 import {
   type TravelTimeCredentials,
   computeNextWeekdayMorningKst,
@@ -48,9 +51,25 @@ function resolveRequiredCredentials(keys: ApiKeys): {
   };
 }
 
+async function geocodeDestination(
+  label: string,
+  naver: NaverGeocoderCredentials,
+  fetchFn: typeof fetch,
+): Promise<GeocodedAddress> {
+  try {
+    return await geocodeNaverAddress(label, naver, fetchFn);
+  } catch (err) {
+    if (err instanceof GeocodingNoResultsError) {
+      return geocodeNominatimPoi(label, fetchFn);
+    }
+    throw err;
+  }
+}
+
 /**
  * Resolves a list of `CommuteConstraint`s end-to-end:
- * 1. Geocodes each destination label via Naver Cloud Maps Geocoding.
+ * 1. Geocodes each destination label via Naver Cloud Maps Geocoding (for addresses),
+ *    falling back to OpenStreetMap Nominatim for Korean POIs/landmarks/stations.
  * 2. Fetches GeoJSON isochrones from TravelTime for next weekday 09:00 KST arrival.
  * 3. Intersects all `Priority.required` polygons with Turf.js while keeping
  *    `Priority.preferred` polygons as distinct soft overlays.
@@ -71,7 +90,7 @@ export async function computeCommuteOverlay(
 
   const resolved: ResolvedIsochrone[] = await Promise.all(
     constraints.map(async (constraint) => {
-      const geocoded = await geocodeNaverAddress(constraint.label, naver, fetchFn);
+      const geocoded = await geocodeDestination(constraint.label, naver, fetchFn);
       const geometry = await fetchTravelTimeIsochrone(
         {
           center: geocoded.center,

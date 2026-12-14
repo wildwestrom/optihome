@@ -4,6 +4,7 @@ import type { ApiKeys } from '../../shared/config/apiKeys';
 import { createCommuteConstraint } from '../../shared/domain/commute';
 import { isPointInIsochrone } from '../../shared/geo/isochrone';
 import { NAVER_GEOCODE_URL } from '../clients/naverGeocoder';
+import { NOMINATIM_SEARCH_URL } from '../clients/nominatimGeocoder';
 import { TRAVELTIME_TIME_MAP_URL } from '../clients/travelTime';
 import { computeCommuteOverlay } from './commuteIsochroneService';
 
@@ -172,5 +173,46 @@ describe('computeCommuteOverlay', () => {
     ).rejects.toThrow(/X-NCP-APIGW-API-KEY/);
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to Nominatim POI geocoding when Naver Geocoding returns 0 addresses for a landmark', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith(NAVER_GEOCODE_URL)) {
+        return new Response(JSON.stringify({ status: 'OK', addresses: [] }), { status: 200 });
+      }
+      if (url.startsWith(NOMINATIM_SEARCH_URL)) {
+        return new Response(
+          JSON.stringify([
+            {
+              lat: '37.5491107',
+              lon: '127.0750012',
+              display_name: '세종대학교, 능동로, 군자동, 광진구, 서울특별시',
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url === TRAVELTIME_TIME_MAP_URL) {
+        return new Response(
+          JSON.stringify({
+            type: 'FeatureCollection',
+            features: [{ type: 'Feature', properties: {}, geometry: makeBox(127.0, 37.5, 127.15, 37.6) }],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const overlay = await computeCommuteOverlay(
+      [createCommuteConstraint({ label: '세종대학교', maxTravelMinutes: 30, priority: 'required' })],
+      VALID_KEYS,
+      { fetchFn: fetchMock },
+    );
+
+    expect(overlay.requiredIntersectionEmpty).toBe(false);
+    expect(overlay.requiredZone).not.toBeNull();
+    expect(isPointInIsochrone({ lat: 37.55, lng: 127.075 }, overlay.requiredZone!)).toBe(true);
   });
 });

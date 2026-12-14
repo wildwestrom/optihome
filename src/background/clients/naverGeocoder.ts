@@ -21,6 +21,13 @@ export class GeocodingError extends Error {
   }
 }
 
+export class GeocodingNoResultsError extends GeocodingError {
+  constructor(query: string) {
+    super(`Could not geocode destination "${query.trim()}".`);
+    this.name = 'GeocodingNoResultsError';
+  }
+}
+
 export interface NaverGeocodeHttpRequest {
   readonly url: string;
   readonly headers: Record<string, string>;
@@ -73,7 +80,7 @@ export function parseNaverGeocodeResponse(
 
   const addresses = payload.addresses;
   if (!Array.isArray(addresses) || addresses.length === 0) {
-    throw new GeocodingError(`Could not geocode destination "${query.trim()}".`);
+    throw new GeocodingNoResultsError(query);
   }
 
   const first = addresses[0];
