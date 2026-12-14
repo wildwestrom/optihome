@@ -51,7 +51,8 @@ export interface BuildViewportSnapshotOptions {
   readonly maxSamples?: number;
 }
 
-const DEFAULT_MAX_SAMPLES = 5;
+const DEFAULT_MAX_SAMPLES = 8;
+const MAX_BARE_OUTLIER_RESERVE = 2;
 const MAX_DESCRIPTION_CHARS = 140;
 
 function computeNumericStats(values: readonly number[]): ViewportNumericStats | null {
@@ -189,7 +190,32 @@ export function buildViewportSnapshot(
   cleanItems.sort(compareForSample);
   flaggedItems.sort(compareForSample);
 
-  const selected = [...cleanItems, ...flaggedItems].slice(0, maxSamples);
+  const cleanWithDescription: EvaluatedListing[] = [];
+  const cleanBare: EvaluatedListing[] = [];
+  for (const item of cleanItems) {
+    if (item.record.rawDescription.trim().length > 0) {
+      cleanWithDescription.push(item);
+    } else {
+      cleanBare.push(item);
+    }
+  }
+
+  const bareReserve =
+    maxSamples > MAX_BARE_OUTLIER_RESERVE
+      ? Math.min(MAX_BARE_OUTLIER_RESERVE, cleanBare.length)
+      : 0;
+  const primaryDescribedBudget = Math.max(0, maxSamples - bareReserve);
+  const primaryDescribed = cleanWithDescription.slice(0, primaryDescribedBudget);
+  const primaryBare = cleanBare.slice(0, bareReserve);
+  const remainingPool = [
+    ...cleanWithDescription.slice(primaryDescribed.length),
+    ...cleanBare.slice(primaryBare.length),
+    ...flaggedItems,
+  ];
+  const selected = [...primaryDescribed, ...primaryBare, ...remainingPool].slice(
+    0,
+    maxSamples,
+  );
 
   return {
     totalListings: items.length,

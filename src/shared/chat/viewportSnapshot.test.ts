@@ -165,4 +165,44 @@ describe('buildViewportSnapshot', () => {
     expect(snapshot.sampleListings[0]?.description.length).toBeLessThanOrEqual(140);
     expect(snapshot.sampleListings[1]?.name).toBe('정상A');
   });
+
+  it('prevents bare map-pin records without descriptions from crowding out rich-description listings', () => {
+    const evaluations: EvaluatedListing[] = [
+      // 5 bare lowball map-pin records with empty descriptions
+      ...Array.from({ length: 5 }, (_, i) =>
+        makeEvaluated({
+          articleId: `pin-${i}`,
+          complexName: null,
+          title: null,
+          amountManwon: 300,
+          monthlyRentManwon: 25 + i,
+          rawDescription: '',
+        }),
+      ),
+      // Rich listing with subtle bait signal in description
+      makeEvaluated({
+        articleId: 'rich-bait',
+        complexName: '미주(하바드텔)',
+        amountManwon: 500,
+        monthlyRentManwon: 50,
+        rawDescription: '서울대입구 대로변.사업자가능.주차가능',
+      }),
+      makeEvaluated({
+        articleId: 'rich-normal',
+        complexName: '해동타운',
+        amountManwon: 1000,
+        monthlyRentManwon: 65,
+        rawDescription: '가성비 좋은 원룸',
+      }),
+    ];
+
+    const snapshot = buildViewportSnapshot(evaluations, { maxSamples: 5 });
+
+    expect(snapshot.sampleListings).toHaveLength(5);
+    const names = snapshot.sampleListings.map((s) => s.name);
+    expect(names).toContain('미주(하바드텔)');
+    expect(names).toContain('해동타운');
+    // Still retains bare lowball outliers for missing-metadata detection
+    expect(snapshot.sampleListings.some((s) => s.description === '')).toBe(true);
+  });
 });
