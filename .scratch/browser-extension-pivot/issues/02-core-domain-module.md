@@ -4,8 +4,8 @@
 
 **Blocked by:** 01: Delete legacy Python stack & scaffold MV3 extension tracer bullet
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Every core type and function in `spec/Spec/` (`Housing`, `Budget`, `Commute`, `Trap`, `Criteria`) has a matching pure TypeScript counterpart with zero browser/DOM dependencies.
-- [ ] Unit tests cover every theorem invariant and concrete `decide` example in `spec/Spec/` (including sale/jeonse/wolse lease-term rules, partial-unit peer-median and keyword rules, rental-only high maintenance fee thresholds, floor-kind classification, `Priority.preferred` non-filtering, and `CriteriaPatch` keep/set/clear + label-keyed commute upserts/removals).
-- [ ] All domain unit tests pass under Vitest and strict TypeScript typechecking.
+- [x] Every core type and function in `spec/Spec/` (`Housing`, `Budget`, `Commute`, `Trap`, `Criteria`) has a matching pure TypeScript counterpart with zero browser/DOM dependencies.
+- [x] Unit tests cover every theorem invariant and concrete `decide` example in `spec/Spec/` (including sale/jeonse/wolse lease-term rules, partial-unit peer-median and keyword rules, rental-only high maintenance fee thresholds, floor-kind classification, `Priority.preferred` non-filtering, and `CriteriaPatch` keep/set/clear + label-keyed commute upserts/removals).
+- [x] All domain unit tests pass under Vitest and strict TypeScript typechecking.
