@@ -205,7 +205,7 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
         return { ok: true, strategy: 'next-router' as const, href: url };
       }),
       syncInterceptedListings: vi.fn().mockResolvedValue([]),
-      setViewportOcclusion: vi.fn().mockResolvedValue({ ok: true, mapFound: true, refreshed: false }),
+      setChatPanelLeftEdge: vi.fn().mockResolvedValue({ mapFound: true, refreshed: false }),
       onListingBatch: vi.fn().mockReturnValue(() => undefined),
     };
 
@@ -325,9 +325,9 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
     expect(openOptionsPage).toHaveBeenCalledTimes(1);
   });
 
-  it('reports panel left coordinate when opened and null when closed via onPanelOcclusionChange', async () => {
+  it('reports panel left coordinate when opened and null when closed via onPanelLeftEdgeChange', async () => {
     const user = userEvent.setup();
-    const onPanelOcclusionChange = vi.fn();
+    const onPanelLeftEdgeChange = vi.fn();
     const rectSpy = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockReturnValue({
@@ -347,18 +347,18 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
         <ChatBubble
           onCheckConnection={vi.fn()}
           onOpenSettings={vi.fn()}
-          onPanelOcclusionChange={onPanelOcclusionChange}
+          onPanelLeftEdgeChange={onPanelLeftEdgeChange}
         />,
       );
 
       await user.click(screen.getByRole('button', { name: /OptiHome 도우미 열기/i }));
       await waitFor(() => {
-        expect(onPanelOcclusionChange).toHaveBeenLastCalledWith(704);
+        expect(onPanelLeftEdgeChange).toHaveBeenLastCalledWith(704);
       });
 
       await user.click(screen.getByRole('button', { name: /OptiHome 접기/i }));
       await waitFor(() => {
-        expect(onPanelOcclusionChange).toHaveBeenLastCalledWith(null);
+        expect(onPanelLeftEdgeChange).toHaveBeenLastCalledWith(null);
       });
     } finally {
       rectSpy.mockRestore();

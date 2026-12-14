@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBridgeClient } from './bridgeClient';
 import { BRIDGE_CHANNEL, isBridgeEvent, isBridgeRequest } from './protocol';
 import { installMainWorldBridge } from '../../main-world/bridge';
+import { installFakeNaverMapFixture } from '../../main-world/testFixtures/fakeNaverMap';
 import type { InterceptedListingRecord } from '../naverLand/listingPayload';
 
 describe('content <-> MAIN-world bridge messaging', () => {
@@ -243,71 +244,16 @@ describe('content <-> MAIN-world bridge messaging', () => {
     ).toBe(false);
   });
 
-  it('forwards BRIDGE_SET_VIEWPORT_OCCLUSION across the bridge to clip bounds and pad fitBounds', async () => {
-    const trigger = vi.fn();
-    const fitBounds = vi.fn();
-    const mapEl = document.createElement('div');
-    mapEl.id = 'main_map';
-    mapEl.getBoundingClientRect = () =>
-      ({
-        left: 60,
-        right: 1280,
-        width: 1220,
-        top: 64,
-        bottom: 889,
-        height: 825,
-        x: 60,
-        y: 64,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    document.body.innerHTML = '';
-    document.body.appendChild(mapEl);
-    Object.defineProperty(window, 'innerWidth', { value: 1104, configurable: true });
-
-    class FakeLatLng {
-      constructor(
-        public readonly lat: number,
-        public readonly lng: number,
-      ) {}
-    }
-    class FakeLatLngBounds {
-      constructor(
-        public readonly sw: FakeLatLng,
-        public readonly ne: FakeLatLng,
-      ) {}
-    }
-    class FakePolygon {
-      setMap() {
-        return undefined;
-      }
-    }
-    const fakeMap = {
-      fitBounds,
-      setCenter: () => undefined,
-      getElement: () => mapEl,
-    };
-    const fakeMainMap = {
-      map: fakeMap,
-      getBoundsPosition: () => ({ left: 127.0, right: 127.2, top: 37.6, bottom: 37.4 }),
-    };
-
-    (window as unknown as Record<string, unknown>).naver = {
-      maps: {
-        LatLng: FakeLatLng,
-        LatLngBounds: FakeLatLngBounds,
-        Polygon: FakePolygon,
-        Event: { trigger },
-      },
-    };
-    (window as unknown as Record<string, unknown>).mainMap = fakeMainMap;
+  it('forwards BRIDGE_SET_CHAT_PANEL_LEFT_EDGE across the bridge to clip bounds and pad fitBounds', async () => {
+    const { mainMap, map, trigger, fitBounds } = installFakeNaverMapFixture();
 
     cleanup = installMainWorldBridge(window);
     const client = createBridgeClient(window, { timeoutMs: 200 });
 
-    const res = await client.setViewportOcclusion(704);
-    expect(res).toEqual({ ok: true, mapFound: true, refreshed: true });
-    expect(trigger).toHaveBeenCalledWith(fakeMap, 'idle');
-    expect(fakeMainMap.getBoundsPosition().right).toBeCloseTo(127.0 + 0.2 * (632 / 1220), 6);
+    const res = await client.setChatPanelLeftEdge(704);
+    expect(res).toEqual({ mapFound: true, refreshed: true });
+    expect(trigger).toHaveBeenCalledWith(map, 'idle');
+    expect(mainMap.getBoundsPosition?.()?.right).toBeCloseTo(127.0 + 0.2 * (632 / 1220), 6);
 
     await client.renderIsochrones({
       requiredZone: {
@@ -327,8 +273,8 @@ describe('content <-> MAIN-world bridge messaging', () => {
     });
     expect(fitBounds.mock.calls[0]?.[1]).toEqual({ top: 48, right: 636, bottom: 48, left: 48 });
 
-    const closeRes = await client.setViewportOcclusion(null);
-    expect(closeRes).toEqual({ ok: true, mapFound: true, refreshed: true });
-    expect(fakeMainMap.getBoundsPosition().right).toBe(127.2);
+    const closeRes = await client.setChatPanelLeftEdge(null);
+    expect(closeRes).toEqual({ mapFound: true, refreshed: true });
+    expect(mainMap.getBoundsPosition?.()?.right).toBe(127.2);
   });
 });

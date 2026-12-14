@@ -41,11 +41,9 @@ export interface BridgeNavigateFilterUrlResult {
   readonly error?: string;
 }
 
-export interface BridgeViewportOcclusionResult {
-  readonly ok: boolean;
+export interface BridgeChatPanelLeftEdgeResult {
   readonly mapFound: boolean;
   readonly refreshed: boolean;
-  readonly error?: string;
 }
 
 export interface BridgePingRequest {
@@ -86,11 +84,11 @@ export interface BridgeSyncListingsRequest {
   readonly type: 'BRIDGE_SYNC_LISTINGS';
 }
 
-export interface BridgeSetViewportOcclusionRequest {
+export interface BridgeSetChatPanelLeftEdgeRequest {
   readonly channel: typeof BRIDGE_CHANNEL;
   readonly direction: 'to-main';
   readonly requestId: string;
-  readonly type: 'BRIDGE_SET_VIEWPORT_OCCLUSION';
+  readonly type: 'BRIDGE_SET_CHAT_PANEL_LEFT_EDGE';
   readonly panelLeftPx: number | null;
 }
 
@@ -135,15 +133,13 @@ export interface BridgeListingsResultResponse {
   readonly records: readonly InterceptedListingRecord[];
 }
 
-export interface BridgeViewportOcclusionResponse {
+export interface BridgeChatPanelLeftEdgeResponse {
   readonly channel: typeof BRIDGE_CHANNEL;
   readonly direction: 'from-main';
   readonly requestId: string;
-  readonly type: 'BRIDGE_VIEWPORT_OCCLUSION_RESULT';
-  readonly ok: boolean;
+  readonly type: 'BRIDGE_CHAT_PANEL_LEFT_EDGE_RESULT';
   readonly mapFound: boolean;
   readonly refreshed: boolean;
-  readonly error?: string;
 }
 
 export interface BridgeListingBatchEvent {
@@ -159,14 +155,14 @@ export type BridgeRequest =
   | BridgeClearIsochronesRequest
   | BridgeNavigateFilterUrlRequest
   | BridgeSyncListingsRequest
-  | BridgeSetViewportOcclusionRequest;
+  | BridgeSetChatPanelLeftEdgeRequest;
 
 export type BridgeResponse =
   | BridgePongResponse
   | BridgeIsochronesResponse
   | BridgeNavigateFilterUrlResponse
   | BridgeListingsResultResponse
-  | BridgeViewportOcclusionResponse;
+  | BridgeChatPanelLeftEdgeResponse;
 
 export type BridgeEvent = BridgeListingBatchEvent;
 
@@ -511,7 +507,7 @@ export function isBridgeRequest(value: unknown): value is BridgeRequest {
   if (value.type === 'BRIDGE_NAVIGATE_FILTER_URL') {
     return typeof value.url === 'string' && value.url.length > 0;
   }
-  if (value.type === 'BRIDGE_SET_VIEWPORT_OCCLUSION') {
+  if (value.type === 'BRIDGE_SET_CHAT_PANEL_LEFT_EDGE') {
     return isNullableFiniteNumber(value.panelLeftPx);
   }
   return false;
@@ -559,12 +555,10 @@ export function isBridgeResponse(value: unknown): value is BridgeResponse {
       value.records.every((item) => isInterceptedListingRecord(item))
     );
   }
-  if (value.type === 'BRIDGE_VIEWPORT_OCCLUSION_RESULT') {
+  if (value.type === 'BRIDGE_CHAT_PANEL_LEFT_EDGE_RESULT') {
     return (
-      typeof value.ok === 'boolean' &&
       typeof value.mapFound === 'boolean' &&
-      typeof value.refreshed === 'boolean' &&
-      (value.error === undefined || typeof value.error === 'string')
+      typeof value.refreshed === 'boolean'
     );
   }
   return false;

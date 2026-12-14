@@ -19,7 +19,10 @@ import {
   type NaverWindow,
   findNaverMapInstance,
 } from './naverMapLocator';
-import type { FitBoundsMargin } from './naverMapViewport';
+import {
+  DEFAULT_FIT_BOUNDS_MARGIN_PX,
+  type FitBoundsMargin,
+} from './naverMapViewport';
 
 export interface PolygonStyle {
   readonly fillColor: string;
@@ -100,10 +103,10 @@ export interface NaverMapOverlayManager {
 }
 
 const DEFAULT_FIT_BOUNDS_MARGIN: FitBoundsMargin = {
-  top: 48,
-  right: 48,
-  bottom: 48,
-  left: 48,
+  top: DEFAULT_FIT_BOUNDS_MARGIN_PX,
+  right: DEFAULT_FIT_BOUNDS_MARGIN_PX,
+  bottom: DEFAULT_FIT_BOUNDS_MARGIN_PX,
+  left: DEFAULT_FIT_BOUNDS_MARGIN_PX,
 };
 
 function fitMapToBounds(

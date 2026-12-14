@@ -1,5 +1,6 @@
 import {
   BRIDGE_CHANNEL,
+  type BridgeChatPanelLeftEdgeResponse,
   type BridgeIsochronesResponse,
   type BridgeIsochronesResult,
   type BridgeListingBatchEvent,
@@ -7,7 +8,6 @@ import {
   type BridgeNavigateFilterUrlResponse,
   type BridgeNavigateFilterUrlResult,
   type BridgePongResponse,
-  type BridgeViewportOcclusionResponse,
   getPostMessageTargetOrigin,
   isBridgeRequest,
 } from '../shared/messaging/protocol';
@@ -168,14 +168,13 @@ export function installMainWorldBridge(win: Window = window): () => void {
         break;
       }
 
-      case 'BRIDGE_SET_VIEWPORT_OCCLUSION': {
-        const result = viewportController.setChatPanelOcclusion(event.data.panelLeftPx);
-        const response: BridgeViewportOcclusionResponse = {
+      case 'BRIDGE_SET_CHAT_PANEL_LEFT_EDGE': {
+        const result = viewportController.setChatPanelLeftEdge(event.data.panelLeftPx);
+        const response: BridgeChatPanelLeftEdgeResponse = {
           channel: BRIDGE_CHANNEL,
           direction: 'from-main',
           requestId: event.data.requestId,
-          type: 'BRIDGE_VIEWPORT_OCCLUSION_RESULT',
-          ok: result.ok,
+          type: 'BRIDGE_CHAT_PANEL_LEFT_EDGE_RESULT',
           mapFound: result.mapFound,
           refreshed: result.refreshed,
         };

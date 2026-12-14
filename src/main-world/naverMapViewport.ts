@@ -1,4 +1,4 @@
-import type { BridgeViewportOcclusionResult } from '../shared/messaging/protocol';
+import type { BridgeChatPanelLeftEdgeResult } from '../shared/messaging/protocol';
 import {
   type LocatedNaverMainMap,
   type NaverBoundsPosition,
@@ -17,8 +17,6 @@ export interface EffectiveRightOcclusionInput {
   readonly mapRect: HorizontalMapRect;
   readonly viewportWidth: number;
   readonly panelLeftPx: number | null;
-  readonly gapPx?: number;
-  readonly baseMarginPx?: number;
 }
 
 export interface EffectiveRightOcclusion {
@@ -35,25 +33,23 @@ export interface FitBoundsMargin {
 }
 
 export interface NaverMapViewportController {
-  setChatPanelOcclusion(panelLeftPx: number | null): BridgeViewportOcclusionResult;
-  getFitBoundsMargin(baseMarginPx?: number): FitBoundsMargin;
+  setChatPanelLeftEdge(panelLeftPx: number | null): BridgeChatPanelLeftEdgeResult;
+  getFitBoundsMargin(): FitBoundsMargin;
   ensureAttached(): boolean;
   uninstall(): void;
 }
 
-const DEFAULT_GAP_PX = 12;
-const DEFAULT_BASE_MARGIN_PX = 48;
+export const DEFAULT_FIT_BOUNDS_MARGIN_PX = 48;
+const PANEL_GAP_PX = 12;
 const MIN_UNOBSTRUCTED_PX = 240;
 const MIN_UNOBSTRUCTED_RATIO = 0.35;
 const MIN_FIT_BOUNDS_INNER_WIDTH_PX = 160;
 
-function noOcclusion(baseMarginPx: number): EffectiveRightOcclusion {
-  return {
-    rightInsetPx: 0,
-    visibleWidthFraction: 1,
-    fitBoundsRightMarginPx: baseMarginPx,
-  };
-}
+const NO_OCCLUSION: EffectiveRightOcclusion = {
+  rightInsetPx: 0,
+  visibleWidthFraction: 1,
+  fitBoundsRightMarginPx: DEFAULT_FIT_BOUNDS_MARGIN_PX,
+};
 
 /**
  * Computes how much of the right side of `#main_map` is occluded by an open
@@ -63,9 +59,6 @@ function noOcclusion(baseMarginPx: number): EffectiveRightOcclusion {
 export function computeEffectiveRightOcclusion(
   input: EffectiveRightOcclusionInput,
 ): EffectiveRightOcclusion {
-  const gapPx = input.gapPx ?? DEFAULT_GAP_PX;
-  const baseMarginPx = input.baseMarginPx ?? DEFAULT_BASE_MARGIN_PX;
-
   const mapWidth = input.mapRect.width;
   if (
     input.panelLeftPx === null ||
@@ -73,13 +66,13 @@ export function computeEffectiveRightOcclusion(
     !Number.isFinite(mapWidth) ||
     mapWidth <= 0
   ) {
-    return noOcclusion(baseMarginPx);
+    return NO_OCCLUSION;
   }
 
   const effectiveRightEdge = Math.min(
     input.mapRect.right,
     input.viewportWidth,
-    input.panelLeftPx - gapPx,
+    input.panelLeftPx - PANEL_GAP_PX,
   );
   const rawUnobstructedWidth = effectiveRightEdge - input.mapRect.left;
   const minWidth = Math.min(
@@ -94,12 +87,12 @@ export function computeEffectiveRightOcclusion(
   const visibleWidthFraction = Math.min(1, Math.max(0, clampedUnobstructedWidth / mapWidth));
 
   const maxFitRightMargin = Math.max(
-    baseMarginPx,
-    Math.round(mapWidth - baseMarginPx - MIN_FIT_BOUNDS_INNER_WIDTH_PX),
+    DEFAULT_FIT_BOUNDS_MARGIN_PX,
+    Math.round(mapWidth - DEFAULT_FIT_BOUNDS_MARGIN_PX - MIN_FIT_BOUNDS_INNER_WIDTH_PX),
   );
   const fitBoundsRightMarginPx = Math.min(
     maxFitRightMargin,
-    rightInsetPx + baseMarginPx,
+    rightInsetPx + DEFAULT_FIT_BOUNDS_MARGIN_PX,
   );
 
   return {
@@ -166,17 +159,15 @@ export function createNaverMapViewportController(
 
   const computeCurrentOcclusion = (
     located: LocatedNaverMainMap | null,
-    baseMarginPx = DEFAULT_BASE_MARGIN_PX,
   ): EffectiveRightOcclusion => {
     const mapRect = measureMapRect(located, doc);
     if (!mapRect) {
-      return noOcclusion(baseMarginPx);
+      return NO_OCCLUSION;
     }
     return computeEffectiveRightOcclusion({
       mapRect,
       viewportWidth: win.innerWidth,
       panelLeftPx,
-      baseMarginPx,
     });
   };
 
@@ -191,6 +182,7 @@ export function createNaverMapViewportController(
     const orig = located.mainMap.getBoundsPosition;
     wrappedMainMap = located.mainMap;
     originalGetBoundsPosition = orig;
+    lastAppliedPanelLeftPx = panelLeftPx;
 
     located.mainMap.getBoundsPosition = function optihomeGetBoundsPosition(): NaverBoundsPosition | null {
       const raw = orig.call(this);
@@ -209,7 +201,7 @@ export function createNaverMapViewportController(
       return attachToLocated(located);
     },
 
-    setChatPanelOcclusion(nextPanelLeftPx: number | null): BridgeViewportOcclusionResult {
+    setChatPanelLeftEdge(nextPanelLeftPx: number | null): BridgeChatPanelLeftEdgeResult {
       const normalized =
         typeof nextPanelLeftPx === 'number' && Number.isFinite(nextPanelLeftPx)
           ? Math.round(nextPanelLeftPx)
@@ -218,12 +210,12 @@ export function createNaverMapViewportController(
 
       const located = findNaverMainMap(win, doc);
       if (!located) {
-        return { ok: true, mapFound: false, refreshed: false };
+        return { mapFound: false, refreshed: false };
       }
 
       const wasAlreadyWrapped = wrappedMainMap === located.mainMap;
       if (!attachToLocated(located)) {
-        return { ok: true, mapFound: true, refreshed: false };
+        return { mapFound: true, refreshed: false };
       }
 
       const shouldRefresh = wasAlreadyWrapped
@@ -245,17 +237,17 @@ export function createNaverMapViewportController(
         }
       }
 
-      return { ok: true, mapFound: true, refreshed };
+      return { mapFound: true, refreshed };
     },
 
-    getFitBoundsMargin(baseMarginPx = DEFAULT_BASE_MARGIN_PX): FitBoundsMargin {
+    getFitBoundsMargin(): FitBoundsMargin {
       const located = findNaverMainMap(win, doc);
-      const occlusion = computeCurrentOcclusion(located, baseMarginPx);
+      const occlusion = computeCurrentOcclusion(located);
       return {
-        top: baseMarginPx,
+        top: DEFAULT_FIT_BOUNDS_MARGIN_PX,
         right: occlusion.fitBoundsRightMarginPx,
-        bottom: baseMarginPx,
-        left: baseMarginPx,
+        bottom: DEFAULT_FIT_BOUNDS_MARGIN_PX,
+        left: DEFAULT_FIT_BOUNDS_MARGIN_PX,
       };
     },
 

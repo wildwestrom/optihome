@@ -9,11 +9,11 @@ import {
   type BridgePingRequest,
   type BridgePingResult,
   type BridgeRenderIsochronesRequest,
+  type BridgeChatPanelLeftEdgeResult,
   type BridgeRequest,
   type BridgeResponse,
-  type BridgeSetViewportOcclusionRequest,
+  type BridgeSetChatPanelLeftEdgeRequest,
   type BridgeSyncListingsRequest,
-  type BridgeViewportOcclusionResult,
   getPostMessageTargetOrigin,
   isBridgeEvent,
   isBridgeResponse,
@@ -32,7 +32,7 @@ export interface BridgeClient {
   clearIsochrones(): Promise<BridgeIsochronesResult>;
   navigateFilterUrl(url: string): Promise<BridgeNavigateFilterUrlResult>;
   syncInterceptedListings(): Promise<readonly InterceptedListingRecord[]>;
-  setViewportOcclusion(panelLeftPx: number | null): Promise<BridgeViewportOcclusionResult>;
+  setChatPanelLeftEdge(panelLeftPx: number | null): Promise<BridgeChatPanelLeftEdgeResult>;
   onListingBatch(
     listener: (records: readonly InterceptedListingRecord[]) => void,
   ): () => void;
@@ -217,33 +217,29 @@ export function createBridgeClient(
       );
     },
 
-    setViewportOcclusion(
+    setChatPanelLeftEdge(
       panelLeftPx: number | null,
-    ): Promise<BridgeViewportOcclusionResult> {
-      return sendBridgeRequest<BridgeViewportOcclusionResult>(
-        (requestId): BridgeSetViewportOcclusionRequest => ({
+    ): Promise<BridgeChatPanelLeftEdgeResult> {
+      return sendBridgeRequest<BridgeChatPanelLeftEdgeResult>(
+        (requestId): BridgeSetChatPanelLeftEdgeRequest => ({
           channel: BRIDGE_CHANNEL,
           direction: 'to-main',
           requestId,
-          type: 'BRIDGE_SET_VIEWPORT_OCCLUSION',
+          type: 'BRIDGE_SET_CHAT_PANEL_LEFT_EDGE',
           panelLeftPx,
         }),
         (response) => {
-          if (response.type !== 'BRIDGE_VIEWPORT_OCCLUSION_RESULT') {
+          if (response.type !== 'BRIDGE_CHAT_PANEL_LEFT_EDGE_RESULT') {
             return null;
           }
           return {
-            ok: response.ok,
             mapFound: response.mapFound,
             refreshed: response.refreshed,
-            ...(response.error ? { error: response.error } : {}),
           };
         },
         () => ({
-          ok: false,
           mapFound: false,
           refreshed: false,
-          error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
         }),
       );
     },
