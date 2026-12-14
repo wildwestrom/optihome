@@ -1,7 +1,11 @@
 {
   "GEMINI_API_KEY": {
     "label": "Gemini API Key",
-    "description": "Powers the conversational search assistant."
+    "description": "Primary conversational search assistant (Gemini 4 Hydrogen)."
+  },
+  "ANTHROPIC_API_KEY": {
+    "label": "Anthropic API Key",
+    "description": "Fallback conversational assistant (Claude Haiku 5.5)."
   },
   "TRAVELTIME_APP_ID": {
     "label": "TravelTime App ID",

@@ -9,7 +9,7 @@ import {
   type ExtensionResponse,
   isExtensionRequest,
 } from '../shared/messaging/protocol';
-import { requestGeminiChatTurn } from './clients/gemini';
+import { requestChatTurnWithFallback } from './services/chatService';
 import { computeCommuteOverlay } from './services/commuteIsochroneService';
 
 export interface BackgroundRouterDeps {
@@ -82,13 +82,13 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
         case 'CHAT_TURN': {
           const keys = await loadEffectiveKeys();
           try {
-            const result = await requestGeminiChatTurn(
+            const result = await requestChatTurnWithFallback(
               {
                 userMessage: message.userMessage,
                 history: message.history,
                 currentCriteria: message.currentCriteria,
               },
-              keys.GEMINI_API_KEY ?? '',
+              keys,
               deps.fetchFn,
             );
             return {

@@ -96,7 +96,7 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
     });
     expect(screen.getByText(/MAIN Bridge: Connected/i)).toBeInTheDocument();
     expect(screen.getByText(/Naver Maps: Detected/i)).toBeInTheDocument();
-    expect(screen.getByText(/API Keys: 3 \/ 5/i)).toBeInTheDocument();
+    expect(screen.getByText(/API Keys: 3 \/ 6/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /settings/i }));
     expect(openOptionsPage).toHaveBeenCalledTimes(1);

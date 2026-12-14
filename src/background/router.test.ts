@@ -33,7 +33,7 @@ describe('background service worker router', () => {
       type: 'PONG',
       workerReady: true,
       configuredKeyCount: 2,
-      totalKeyCount: 5,
+      totalKeyCount: 6,
       bridgeStatus: { ok: true, naverMapsAvailable: true, href: 'https://fin.land.naver.com/map' },
       timestamp: 1700000000000,
     });

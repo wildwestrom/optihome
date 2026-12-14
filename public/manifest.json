@@ -8,7 +8,8 @@
     "https://fin.land.naver.com/*",
     "https://maps.apigw.ntruss.com/*",
     "https://api.traveltimeapp.com/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.anthropic.com/*"
   ],
   "background": {
     "service_worker": "background.js",

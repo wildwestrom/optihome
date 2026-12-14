@@ -6,6 +6,7 @@ describe('envSeed', () => {
     const raw = [
       '# Comment line',
       'GEMINI_API_KEY=gem-secret-123',
+      'ANTHROPIC_API_KEY=ant-secret-999',
       'TRAVELTIME_APP_ID="tt-app-456"',
       "TRAVELTIME_API_KEY='tt-key-789'",
       'X-NCP-APIGW-API-KEY-ID=naver-id-abc',
@@ -23,13 +24,14 @@ describe('envSeed', () => {
     const seeded = extractDevSeedKeys(parsed);
     expect(seeded).toEqual({
       GEMINI_API_KEY: 'gem-secret-123',
+      ANTHROPIC_API_KEY: 'ant-secret-999',
       TRAVELTIME_APP_ID: 'tt-app-456',
       TRAVELTIME_API_KEY: 'tt-key-789',
       'X-NCP-APIGW-API-KEY-ID': 'naver-id-abc',
       'X-NCP-APIGW-API-KEY': 'naver-secret-xyz',
     });
     expect('UNRELATED_SECRET' in seeded).toBe(false);
-    expect(ALLOWED_API_KEY_NAMES).toHaveLength(5);
+    expect(ALLOWED_API_KEY_NAMES).toHaveLength(6);
   });
 
   it('omits blank or whitespace-only values', () => {
