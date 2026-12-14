@@ -1,0 +1,58 @@
+name: Build Extension & Deploy Worker
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-optihome-worker
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Test, Build Extension Zip & Deploy Worker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
+
+      - name: Install extension dependencies
+        run: npm ci
+
+      - name: Run extension unit tests
+        run: npm test
+
+      - name: Build zero-setup release extension zip
+        env:
+          OPTIHOME_PROXY_URL: ${{ vars.OPTIHOME_PROXY_URL || 'https://optihome.c-westrom.workers.dev' }}
+        run: npm run build:release
+
+      - name: Install Worker dependencies
+        working-directory: worker
+        run: npm ci
+
+      - name: Typecheck Worker
+        working-directory: worker
+        run: npm run typecheck
+
+      - name: Deploy Worker & static assets to Cloudflare
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_HIDE_BANNER: 'true'
+        run: npx wrangler deploy

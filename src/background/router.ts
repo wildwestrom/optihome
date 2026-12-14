@@ -5,6 +5,7 @@ import {
   getEffectiveApiKeys,
   seedApiKeysIfMissing,
 } from '../shared/config/apiKeys';
+import { normalizeProxyBaseUrl } from '../shared/config/proxy';
 import {
   type ExtensionResponse,
   isExtensionRequest,
@@ -18,6 +19,7 @@ export interface BackgroundRouterDeps {
   readonly openOptionsPage: () => Promise<void>;
   readonly now?: () => number;
   readonly fetchFn?: typeof fetch;
+  readonly proxyBaseUrl?: string;
 }
 
 export interface BackgroundRouter {
@@ -27,6 +29,7 @@ export interface BackgroundRouter {
 
 export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRouter {
   const now = deps.now ?? (() => Date.now());
+  const proxyBaseUrl = normalizeProxyBaseUrl(deps.proxyBaseUrl);
 
   async function loadEffectiveKeys(): Promise<ApiKeys> {
     await seedApiKeysIfMissing(deps.storage, deps.devSeedKeys);
@@ -50,7 +53,7 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
             ok: true,
             type: 'PONG',
             workerReady: true,
-            configuredKeyCount: Object.keys(keys).length,
+            configuredKeyCount: proxyBaseUrl ? API_KEY_NAMES.length : Object.keys(keys).length,
             totalKeyCount: API_KEY_NAMES.length,
             bridgeStatus: message.bridgeStatus,
             timestamp: now(),
@@ -66,6 +69,7 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
             const overlay = await computeCommuteOverlay(message.constraints, keys, {
               fetchFn: deps.fetchFn,
               now: () => new Date(now()),
+              proxyBaseUrl,
             });
             return {
               ok: true,
@@ -90,6 +94,7 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
               },
               keys,
               deps.fetchFn,
+              proxyBaseUrl,
             );
             return {
               ok: true,

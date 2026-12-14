@@ -1,4 +1,5 @@
 import type { ChatTurnResult } from '../../shared/chat/types';
+import { buildProxyHeaders, normalizeProxyBaseUrl } from '../../shared/config/proxy';
 import { PRIORITIES, TRANSPORT_MODES } from '../../shared/domain/commute';
 import type { SearchCriteria } from '../../shared/domain/criteria';
 import { DEALS, HOUSING_TYPES } from '../../shared/domain/housing';
@@ -161,9 +162,11 @@ export function buildGeminiSystemInstruction(currentCriteria: SearchCriteria): s
 export function buildGeminiRequest(
   params: GeminiChatTurnParams,
   apiKey: string,
+  proxyBaseUrl?: string,
 ): GeminiHttpRequest {
   const cleanedKey = apiKey.trim();
-  if (!cleanedKey) {
+  const proxy = normalizeProxyBaseUrl(proxyBaseUrl);
+  if (!cleanedKey && !proxy) {
     throw new GeminiError(
       'Missing Gemini API key (GEMINI_API_KEY). Configure it in Settings.',
     );
@@ -186,12 +189,17 @@ export function buildGeminiRequest(
     },
   ];
 
+  const useProxy = !cleanedKey && Boolean(proxy);
   return {
-    url: `${GEMINI_API_BASE_URL}/${encodeURIComponent(model)}:generateContent`,
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': cleanedKey,
-    },
+    url: useProxy
+      ? `${proxy}/api/gemini/${encodeURIComponent(model)}`
+      : `${GEMINI_API_BASE_URL}/${encodeURIComponent(model)}:generateContent`,
+    headers: useProxy
+      ? buildProxyHeaders({ 'Content-Type': 'application/json' })
+      : {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanedKey,
+        },
     body: {
       systemInstruction: {
         parts: [{ text: buildGeminiSystemInstruction(params.currentCriteria) }],
@@ -265,8 +273,9 @@ export async function requestGeminiChatTurn(
   params: GeminiChatTurnParams,
   apiKey: string,
   fetchFn: typeof fetch = fetch,
+  proxyBaseUrl?: string,
 ): Promise<ChatTurnResult> {
-  const req = buildGeminiRequest(params, apiKey);
+  const req = buildGeminiRequest(params, apiKey, proxyBaseUrl);
 
   let response: Response;
   try {

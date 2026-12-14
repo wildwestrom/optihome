@@ -28,12 +28,28 @@ async function runBuild() {
   const { mode, watch } = parseArgs(process.argv.slice(2));
   const isDev = mode === 'development';
   const devSeedKeys = isDev ? loadDevSeedKeysFromDisk(rootDir) : {};
+  const proxyUrl = (process.env.OPTIHOME_PROXY_URL ?? '').trim().replace(/\/+$/, '');
+  if (proxyUrl) {
+    let parsed;
+    try {
+      parsed = new URL(proxyUrl);
+    } catch {
+      throw new Error(`Invalid OPTIHOME_PROXY_URL: "${proxyUrl}" (expected https://...)`);
+    }
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      throw new Error(`OPTIHOME_PROXY_URL must use https:// (got "${proxyUrl}")`);
+    }
+  }
 
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
   const sharedDefine = {
     __OPTIHOME_DEV_SEED_KEYS__: JSON.stringify(devSeedKeys),
+    __OPTIHOME_PROXY_URL__: JSON.stringify(proxyUrl),
     'process.env.NODE_ENV': JSON.stringify(isDev ? 'development' : 'production'),
   };
 
@@ -113,9 +129,21 @@ async function runBuild() {
     name: 'OptiHomeMainWorld',
   });
 
+  if (proxyUrl) {
+    const proxyOrigin = `${new URL(proxyUrl).origin}/*`;
+    const manifestPath = path.join(outDir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const perms = Array.isArray(manifest.host_permissions) ? manifest.host_permissions : [];
+    if (!perms.includes(proxyOrigin)) {
+      manifest.host_permissions = [...perms, proxyOrigin];
+      fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    }
+  }
+
   const seededCount = Object.keys(devSeedKeys).length;
+  const proxyInfo = proxyUrl ? `, proxy=${proxyUrl}` : '';
   console.log(
-    `[OptiHome] MV3 build complete (${mode}${isDev ? `, ${seededCount} dev keys pre-seeded` : ''}) -> dist/`,
+    `[OptiHome] MV3 build complete (${mode}${isDev ? `, ${seededCount} dev keys pre-seeded` : ''}${proxyInfo}) -> dist/`,
   );
 }
 

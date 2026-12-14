@@ -1,4 +1,5 @@
 import type { ChatTurnResult } from '../../shared/chat/types';
+import { buildProxyHeaders, normalizeProxyBaseUrl } from '../../shared/config/proxy';
 import { PRIORITIES, TRANSPORT_MODES } from '../../shared/domain/commute';
 import { DEALS, HOUSING_TYPES } from '../../shared/domain/housing';
 import { isRecord } from '../../shared/guards';
@@ -153,9 +154,11 @@ export const ANTHROPIC_TOOL_INPUT_SCHEMA: Record<string, unknown> = {
 export function buildAnthropicRequest(
   params: ChatTurnRequestParams,
   apiKey: string,
+  proxyBaseUrl?: string,
 ): AnthropicHttpRequest {
   const cleanedKey = apiKey.trim();
-  if (!cleanedKey) {
+  const proxy = normalizeProxyBaseUrl(proxyBaseUrl);
+  if (!cleanedKey && !proxy) {
     throw new AnthropicError(
       'Missing Anthropic API key (ANTHROPIC_API_KEY). Configure it in Settings.',
     );
@@ -178,14 +181,17 @@ export function buildAnthropicRequest(
     },
   ];
 
+  const useProxy = !cleanedKey && Boolean(proxy);
   return {
-    url: ANTHROPIC_API_URL,
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': cleanedKey,
-      'anthropic-version': ANTHROPIC_API_VERSION,
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
+    url: useProxy ? `${proxy}/api/anthropic` : ANTHROPIC_API_URL,
+    headers: useProxy
+      ? buildProxyHeaders({ 'Content-Type': 'application/json' })
+      : {
+          'Content-Type': 'application/json',
+          'x-api-key': cleanedKey,
+          'anthropic-version': ANTHROPIC_API_VERSION,
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
     body: {
       model,
       max_tokens: 1024,
@@ -248,8 +254,9 @@ export async function requestAnthropicChatTurn(
   params: ChatTurnRequestParams,
   apiKey: string,
   fetchFn: typeof fetch = fetch,
+  proxyBaseUrl?: string,
 ): Promise<ChatTurnResult> {
-  const req = buildAnthropicRequest(params, apiKey);
+  const req = buildAnthropicRequest(params, apiKey, proxyBaseUrl);
 
   let response: Response;
   try {

@@ -7,6 +7,7 @@
   "scripts": {
     "build": "node scripts/build.mjs --mode production",
     "build:dev": "node scripts/build.mjs --mode development",
+    "build:release": "node scripts/buildRelease.mjs",
     "dev": "node scripts/build.mjs --mode development --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

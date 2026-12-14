@@ -1,9 +1,11 @@
 import { getBuildDevSeedKeys } from '../shared/config/apiKeys';
+import { getBuildProxyUrl } from '../shared/config/proxy';
 import { createBackgroundRouter } from './router';
 
 const router = createBackgroundRouter({
   storage: chrome.storage.local,
   devSeedKeys: getBuildDevSeedKeys(),
+  proxyBaseUrl: getBuildProxyUrl(),
   openOptionsPage: () => chrome.runtime.openOptionsPage(),
 });
 

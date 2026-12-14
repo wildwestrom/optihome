@@ -1,3 +1,4 @@
+import { buildProxyHeaders, normalizeProxyBaseUrl } from '../../shared/config/proxy';
 import type { GeoPoint } from '../../shared/geo/isochrone';
 import { isRecord } from '../../shared/guards';
 
@@ -36,6 +37,7 @@ export interface NaverGeocodeHttpRequest {
 export function buildNaverGeocodeRequest(
   query: string,
   credentials: NaverGeocoderCredentials,
+  proxyBaseUrl?: string,
 ): NaverGeocodeHttpRequest {
   const cleaned = query.trim();
   if (!cleaned) {
@@ -44,20 +46,27 @@ export function buildNaverGeocodeRequest(
 
   const clientId = credentials.clientId.trim();
   const clientSecret = credentials.clientSecret.trim();
-  if (!clientId || !clientSecret) {
+  const proxy = normalizeProxyBaseUrl(proxyBaseUrl);
+  const hasCreds = Boolean(clientId && clientSecret);
+  if (!hasCreds && !proxy) {
     throw new GeocodingError(
       'Missing Naver Cloud Geocoding credentials (X-NCP-APIGW-API-KEY-ID / X-NCP-APIGW-API-KEY). Configure them in Settings.',
     );
   }
 
   const params = new URLSearchParams({ query: cleaned });
+  const useProxy = !hasCreds && Boolean(proxy);
   return {
-    url: `${NAVER_GEOCODE_URL}?${params.toString()}`,
-    headers: {
-      'X-NCP-APIGW-API-KEY-ID': clientId,
-      'X-NCP-APIGW-API-KEY': clientSecret,
-      Accept: 'application/json',
-    },
+    url: useProxy
+      ? `${proxy}/api/naver-geocode?${params.toString()}`
+      : `${NAVER_GEOCODE_URL}?${params.toString()}`,
+    headers: useProxy
+      ? buildProxyHeaders({ Accept: 'application/json' })
+      : {
+          'X-NCP-APIGW-API-KEY-ID': clientId,
+          'X-NCP-APIGW-API-KEY': clientSecret,
+          Accept: 'application/json',
+        },
   };
 }
 
@@ -108,8 +117,9 @@ export async function geocodeNaverAddress(
   query: string,
   credentials: NaverGeocoderCredentials,
   fetchFn: typeof fetch = fetch,
+  proxyBaseUrl?: string,
 ): Promise<GeocodedAddress> {
-  const req = buildNaverGeocodeRequest(query, credentials);
+  const req = buildNaverGeocodeRequest(query, credentials, proxyBaseUrl);
 
   let response: Response;
   try {

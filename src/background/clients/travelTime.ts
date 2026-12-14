@@ -1,4 +1,5 @@
 import type { MultiPolygon, Polygon } from 'geojson';
+import { buildProxyHeaders, normalizeProxyBaseUrl } from '../../shared/config/proxy';
 import {
   DEFAULT_TRANSPORT_MODE,
   type TransportMode,
@@ -84,6 +85,7 @@ export function buildTravelTimeRequest(
   params: TravelTimeIsochroneParams,
   credentials: TravelTimeCredentials,
   now: Date = new Date(),
+  proxyBaseUrl?: string,
 ): TravelTimeHttpRequest {
   if (!Number.isFinite(params.maxTravelMinutes) || params.maxTravelMinutes <= 0) {
     throw new TravelTimeError('maxTravelMinutes must be a positive number.');
@@ -91,7 +93,9 @@ export function buildTravelTimeRequest(
 
   const appId = credentials.appId.trim();
   const apiKey = credentials.apiKey.trim();
-  if (!appId || !apiKey) {
+  const proxy = normalizeProxyBaseUrl(proxyBaseUrl);
+  const hasCreds = Boolean(appId && apiKey);
+  if (!hasCreds && !proxy) {
     throw new TravelTimeError(
       'Missing TravelTime credentials (TRAVELTIME_APP_ID / TRAVELTIME_API_KEY). Configure them in Settings.',
     );
@@ -99,15 +103,21 @@ export function buildTravelTimeRequest(
 
   const mode = params.transportMode ?? DEFAULT_TRANSPORT_MODE;
   const arrivalTime = params.arrivalTimeIso ?? computeNextWeekdayMorningKst(now);
+  const useProxy = !hasCreds && Boolean(proxy);
 
   return {
-    url: TRAVELTIME_TIME_MAP_URL,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/geo+json',
-      'X-Application-Id': appId,
-      'X-Api-Key': apiKey,
-    },
+    url: useProxy ? `${proxy}/api/traveltime` : TRAVELTIME_TIME_MAP_URL,
+    headers: useProxy
+      ? buildProxyHeaders({
+          'Content-Type': 'application/json',
+          Accept: 'application/geo+json',
+        })
+      : {
+          'Content-Type': 'application/json',
+          Accept: 'application/geo+json',
+          'X-Application-Id': appId,
+          'X-Api-Key': apiKey,
+        },
     body: {
       arrival_searches: [
         {
@@ -155,8 +165,9 @@ export async function fetchTravelTimeIsochrone(
   credentials: TravelTimeCredentials,
   fetchFn: typeof fetch = fetch,
   now: Date = new Date(),
+  proxyBaseUrl?: string,
 ): Promise<IsochroneGeometry> {
-  const req = buildTravelTimeRequest(params, credentials, now);
+  const req = buildTravelTimeRequest(params, credentials, now, proxyBaseUrl);
 
   let response: Response;
   try {

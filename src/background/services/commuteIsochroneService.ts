@@ -1,4 +1,5 @@
 import type { ApiKeys } from '../../shared/config/apiKeys';
+import { normalizeProxyBaseUrl } from '../../shared/config/proxy';
 import type { CommuteConstraint } from '../../shared/domain/commute';
 import {
   type CommuteOverlayState,
@@ -22,9 +23,13 @@ import {
 export interface ComputeCommuteOverlayOptions {
   readonly fetchFn?: typeof fetch;
   readonly now?: () => Date;
+  readonly proxyBaseUrl?: string;
 }
 
-function resolveRequiredCredentials(keys: ApiKeys): {
+function resolveRequiredCredentials(
+  keys: ApiKeys,
+  proxyBaseUrl: string,
+): {
   readonly naver: NaverGeocoderCredentials;
   readonly travelTime: TravelTimeCredentials;
 } {
@@ -33,16 +38,18 @@ function resolveRequiredCredentials(keys: ApiKeys): {
   const appId = keys.TRAVELTIME_APP_ID?.trim() ?? '';
   const apiKey = keys.TRAVELTIME_API_KEY?.trim() ?? '';
 
-  const missing: string[] = [];
-  if (!clientId) missing.push('X-NCP-APIGW-API-KEY-ID');
-  if (!clientSecret) missing.push('X-NCP-APIGW-API-KEY');
-  if (!appId) missing.push('TRAVELTIME_APP_ID');
-  if (!apiKey) missing.push('TRAVELTIME_API_KEY');
+  if (!proxyBaseUrl) {
+    const missing: string[] = [];
+    if (!clientId) missing.push('X-NCP-APIGW-API-KEY-ID');
+    if (!clientSecret) missing.push('X-NCP-APIGW-API-KEY');
+    if (!appId) missing.push('TRAVELTIME_APP_ID');
+    if (!apiKey) missing.push('TRAVELTIME_API_KEY');
 
-  if (missing.length > 0) {
-    throw new Error(
-      `Missing required API key(s) for commute isochrones: ${missing.join(', ')}. Configure them in Settings.`,
-    );
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing required API key(s) for commute isochrones: ${missing.join(', ')}. Configure them in Settings.`,
+      );
+    }
   }
 
   return {
@@ -55,9 +62,10 @@ async function geocodeDestination(
   label: string,
   naver: NaverGeocoderCredentials,
   fetchFn: typeof fetch,
+  proxyBaseUrl: string,
 ): Promise<GeocodedAddress> {
   try {
-    return await geocodeNaverAddress(label, naver, fetchFn);
+    return await geocodeNaverAddress(label, naver, fetchFn, proxyBaseUrl);
   } catch (err) {
     if (err instanceof GeocodingNoResultsError) {
       return geocodeNominatimPoi(label, fetchFn);
@@ -83,14 +91,15 @@ export async function computeCommuteOverlay(
     return emptyCommuteOverlayState();
   }
 
-  const { naver, travelTime } = resolveRequiredCredentials(apiKeys);
+  const proxyBaseUrl = normalizeProxyBaseUrl(options.proxyBaseUrl);
+  const { naver, travelTime } = resolveRequiredCredentials(apiKeys, proxyBaseUrl);
   const fetchFn = options.fetchFn ?? fetch;
   const currentNow = (options.now ?? (() => new Date()))();
   const arrivalTimeIso = computeNextWeekdayMorningKst(currentNow);
 
   const resolved: ResolvedIsochrone[] = await Promise.all(
     constraints.map(async (constraint) => {
-      const geocoded = await geocodeDestination(constraint.label, naver, fetchFn);
+      const geocoded = await geocodeDestination(constraint.label, naver, fetchFn, proxyBaseUrl);
       const geometry = await fetchTravelTimeIsochrone(
         {
           center: geocoded.center,
@@ -101,6 +110,7 @@ export async function computeCommuteOverlay(
         travelTime,
         fetchFn,
         currentNow,
+        proxyBaseUrl,
       );
 
       return {
