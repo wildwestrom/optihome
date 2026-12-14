@@ -27,6 +27,7 @@ function createMockBridgeClient(): BridgeClient {
       href: 'https://fin.land.naver.com/map',
     }),
     syncInterceptedListings: vi.fn().mockResolvedValue([]),
+    setViewportOcclusion: vi.fn().mockResolvedValue({ ok: true, mapFound: true, refreshed: false }),
     onListingBatch: vi.fn().mockReturnValue(() => undefined),
   };
 }

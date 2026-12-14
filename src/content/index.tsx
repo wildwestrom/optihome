@@ -47,6 +47,9 @@ function bootstrap(): void {
       onSyncCriteriaFromUrl={(existing) => coordinator.syncCriteriaFromUrl(existing)}
       onCheckConnection={() => coordinator.checkConnection()}
       onOpenSettings={() => coordinator.openSettings()}
+      onPanelOcclusionChange={(panelLeftPx) => {
+        void bridgeClient.setViewportOcclusion(panelLeftPx);
+      }}
     />,
   );
 }

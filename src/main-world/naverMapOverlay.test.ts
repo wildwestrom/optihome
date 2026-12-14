@@ -314,4 +314,23 @@ describe('naverMapOverlay', () => {
     expect(result.renderedPolygonCount).toBe(0);
     expect(result.error).toBeTruthy();
   });
+
+  it('passes dynamic asymmetric margins from getFitBoundsMargin to map.fitBounds', () => {
+    const { fakeWin, fakeDoc, fitBounds } = createFakeNaverEnvironment();
+    const customMargin = { top: 48, right: 636, bottom: 48, left: 48 };
+    const manager = createNaverMapOverlayManager(fakeWin, fakeDoc, {
+      getFitBoundsMargin: () => customMargin,
+    });
+
+    const result = manager.render({
+      requiredZone: makeBox(127.0, 37.48, 127.1, 37.55),
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: { south: 37.48, west: 127.0, north: 37.55, east: 127.1 },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fitBounds).toHaveBeenCalledTimes(1);
+    expect(fitBounds.mock.calls[0]?.[1]).toEqual(customMargin);
+  });
 });

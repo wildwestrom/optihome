@@ -19,6 +19,7 @@ import {
   type NaverWindow,
   findNaverMapInstance,
 } from './naverMapLocator';
+import type { FitBoundsMargin } from './naverMapViewport';
 
 export interface PolygonStyle {
   readonly fillColor: string;
@@ -89,15 +90,27 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export interface NaverMapOverlayOptions {
+  readonly getFitBoundsMargin?: () => FitBoundsMargin;
+}
+
 export interface NaverMapOverlayManager {
   render(overlay: CommuteOverlayState, fitMap?: boolean): BridgeIsochronesResult;
   clear(): BridgeIsochronesResult;
 }
 
+const DEFAULT_FIT_BOUNDS_MARGIN: FitBoundsMargin = {
+  top: 48,
+  right: 48,
+  bottom: 48,
+  left: 48,
+};
+
 function fitMapToBounds(
   map: NaverMapLike,
   naverMaps: NaverMapsNamespace,
   bounds: GeoBounds,
+  margin: FitBoundsMargin,
 ): void {
   if (!naverMaps.LatLng) {
     return;
@@ -107,7 +120,7 @@ function fitMapToBounds(
     const ne = new naverMaps.LatLng(bounds.north, bounds.east);
     const latLngBounds = new naverMaps.LatLngBounds(sw, ne);
     try {
-      map.fitBounds(latLngBounds, { top: 48, right: 48, bottom: 48, left: 48 });
+      map.fitBounds(latLngBounds, margin);
     } catch {
       map.fitBounds(latLngBounds);
     }
@@ -188,6 +201,7 @@ function detachOverlays(items: readonly { setMap(map: NaverMapLike | null): void
 export function createNaverMapOverlayManager(
   win: Window = window,
   doc: Document = document,
+  options?: NaverMapOverlayOptions,
 ): NaverMapOverlayManager {
   let activePolygons: NaverPolygonLike[] = [];
   let activeMarkers: NaverMarkerLike[] = [];
@@ -291,7 +305,8 @@ export function createNaverMapOverlayManager(
       });
 
       if (fitMap && overlay.fitBounds) {
-        fitMapToBounds(map, naverMaps, overlay.fitBounds);
+        const margin = options?.getFitBoundsMargin?.() ?? DEFAULT_FIT_BOUNDS_MARGIN;
+        fitMapToBounds(map, naverMaps, overlay.fitBounds, margin);
       }
 
       return {

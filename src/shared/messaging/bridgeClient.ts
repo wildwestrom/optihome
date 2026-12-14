@@ -11,7 +11,9 @@ import {
   type BridgeRenderIsochronesRequest,
   type BridgeRequest,
   type BridgeResponse,
+  type BridgeSetViewportOcclusionRequest,
   type BridgeSyncListingsRequest,
+  type BridgeViewportOcclusionResult,
   getPostMessageTargetOrigin,
   isBridgeEvent,
   isBridgeResponse,
@@ -30,6 +32,7 @@ export interface BridgeClient {
   clearIsochrones(): Promise<BridgeIsochronesResult>;
   navigateFilterUrl(url: string): Promise<BridgeNavigateFilterUrlResult>;
   syncInterceptedListings(): Promise<readonly InterceptedListingRecord[]>;
+  setViewportOcclusion(panelLeftPx: number | null): Promise<BridgeViewportOcclusionResult>;
   onListingBatch(
     listener: (records: readonly InterceptedListingRecord[]) => void,
   ): () => void;
@@ -211,6 +214,37 @@ export function createBridgeClient(
           return response.records;
         },
         () => [],
+      );
+    },
+
+    setViewportOcclusion(
+      panelLeftPx: number | null,
+    ): Promise<BridgeViewportOcclusionResult> {
+      return sendBridgeRequest<BridgeViewportOcclusionResult>(
+        (requestId): BridgeSetViewportOcclusionRequest => ({
+          channel: BRIDGE_CHANNEL,
+          direction: 'to-main',
+          requestId,
+          type: 'BRIDGE_SET_VIEWPORT_OCCLUSION',
+          panelLeftPx,
+        }),
+        (response) => {
+          if (response.type !== 'BRIDGE_VIEWPORT_OCCLUSION_RESULT') {
+            return null;
+          }
+          return {
+            ok: response.ok,
+            mapFound: response.mapFound,
+            refreshed: response.refreshed,
+            ...(response.error ? { error: response.error } : {}),
+          };
+        },
+        () => ({
+          ok: false,
+          mapFound: false,
+          refreshed: false,
+          error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
+        }),
       );
     },
 

@@ -10,12 +10,25 @@ export interface NaverLatLngBoundsLike {
   readonly ne?: NaverLatLngLike;
 }
 
+export interface NaverBoundsPosition {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
 export interface NaverMapLike {
   fitBounds?: (
     bounds: NaverLatLngBoundsLike,
     margin?: { top?: number; right?: number; bottom?: number; left?: number } | number,
   ) => void;
   setCenter?: (center: NaverLatLngLike) => void;
+  getElement?: () => HTMLElement | null;
+}
+
+export interface NaverMainMapLike {
+  readonly map?: NaverMapLike;
+  getBoundsPosition?: () => NaverBoundsPosition | null;
 }
 
 export interface NaverPolygonOptions {
@@ -59,15 +72,16 @@ export interface NaverMapsNamespace {
   ) => NaverLatLngBoundsLike;
   readonly Polygon?: new (options: NaverPolygonOptions) => NaverPolygonLike;
   readonly Marker?: new (options: NaverMarkerOptions) => NaverMarkerLike;
+  readonly Event?: {
+    readonly trigger?: (target: unknown, eventName: string, eventObject?: unknown) => void;
+  };
 }
 
 export interface NaverWindow extends Window {
   naver?: {
     maps?: NaverMapsNamespace;
   };
-  mainMap?: {
-    map?: unknown;
-  };
+  mainMap?: NaverMainMapLike;
 }
 
 interface FiberLike {
@@ -95,21 +109,26 @@ function isNaverMapInstance(
   );
 }
 
+export interface LocatedNaverMainMap {
+  readonly mainMap: NaverMainMapLike;
+  readonly map: NaverMapLike;
+}
+
 function extractMainMapFromContainer(
   container: unknown,
   naverMaps: NaverMapsNamespace | undefined,
-): NaverMapLike | null {
+): LocatedNaverMainMap | null {
   if (!isRecord(container)) {
     return null;
   }
   const mainMap = container.mainMap;
   if (isRecord(mainMap) && isNaverMapInstance(mainMap.map, naverMaps)) {
-    return mainMap.map;
+    return { mainMap: mainMap as NaverMainMapLike, map: mainMap.map };
   }
   if (isRecord(container.current)) {
     const refMainMap = container.current.mainMap;
     if (isRecord(refMainMap) && isNaverMapInstance(refMainMap.map, naverMaps)) {
-      return refMainMap.map;
+      return { mainMap: refMainMap as NaverMainMapLike, map: refMainMap.map };
     }
   }
   return null;
@@ -118,7 +137,7 @@ function extractMainMapFromContainer(
 function extractMapFromFiber(
   fiber: FiberLike,
   naverMaps: NaverMapsNamespace | undefined,
-): NaverMapLike | null {
+): LocatedNaverMainMap | null {
   if (isRecord(fiber.memoizedProps)) {
     const direct = extractMainMapFromContainer(fiber.memoizedProps, naverMaps);
     if (direct) return direct;
@@ -183,18 +202,18 @@ function collectCandidateElements(doc: Document): Element[] {
 }
 
 /**
- * Locates `fin.land.naver.com`'s live `naver.maps.Map` instance (`mainMap.map`)
- * by inspecting the page's React fiber tree (per ADR 0002).
+ * Locates `fin.land.naver.com`'s live `mainMap` wrapper and `naver.maps.Map`
+ * instance by inspecting `window.mainMap` and the page's React fiber tree.
  */
-export function findNaverMapInstance(
+export function findNaverMainMap(
   win: Window = window,
   doc: Document = document,
-): NaverMapLike | null {
+): LocatedNaverMainMap | null {
   const naverWin = win as NaverWindow;
   const naverMaps = naverWin.naver?.maps;
 
   if (naverWin.mainMap && isNaverMapInstance(naverWin.mainMap.map, naverMaps)) {
-    return naverWin.mainMap.map;
+    return { mainMap: naverWin.mainMap, map: naverWin.mainMap.map };
   }
 
   const visited = new Set<FiberLike>();
@@ -226,4 +245,15 @@ export function findNaverMapInstance(
   }
 
   return null;
+}
+
+/**
+ * Locates `fin.land.naver.com`'s live `naver.maps.Map` instance (`mainMap.map`)
+ * by inspecting the page's React fiber tree (per ADR 0002).
+ */
+export function findNaverMapInstance(
+  win: Window = window,
+  doc: Document = document,
+): NaverMapLike | null {
+  return findNaverMainMap(win, doc)?.map ?? null;
 }

@@ -205,6 +205,7 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
         return { ok: true, strategy: 'next-router' as const, href: url };
       }),
       syncInterceptedListings: vi.fn().mockResolvedValue([]),
+      setViewportOcclusion: vi.fn().mockResolvedValue({ ok: true, mapFound: true, refreshed: false }),
       onListingBatch: vi.fn().mockReturnValue(() => undefined),
     };
 
@@ -322,5 +323,45 @@ describe('ChatBubble & 4-layer round-trip messaging', () => {
 
     await user.click(screen.getByRole('button', { name: /설정 열기/i }));
     expect(openOptionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports panel left coordinate when opened and null when closed via onPanelOcclusionChange', async () => {
+    const user = userEvent.setup();
+    const onPanelOcclusionChange = vi.fn();
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({
+        left: 704,
+        right: 1084,
+        top: 365,
+        bottom: 817,
+        width: 380,
+        height: 452,
+        x: 704,
+        y: 365,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+    try {
+      render(
+        <ChatBubble
+          onCheckConnection={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onPanelOcclusionChange={onPanelOcclusionChange}
+        />,
+      );
+
+      await user.click(screen.getByRole('button', { name: /OptiHome 도우미 열기/i }));
+      await waitFor(() => {
+        expect(onPanelOcclusionChange).toHaveBeenLastCalledWith(704);
+      });
+
+      await user.click(screen.getByRole('button', { name: /OptiHome 접기/i }));
+      await waitFor(() => {
+        expect(onPanelOcclusionChange).toHaveBeenLastCalledWith(null);
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

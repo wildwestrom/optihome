@@ -7,6 +7,7 @@ import {
   type BridgeNavigateFilterUrlResponse,
   type BridgeNavigateFilterUrlResult,
   type BridgePongResponse,
+  type BridgeViewportOcclusionResponse,
   getPostMessageTargetOrigin,
   isBridgeRequest,
 } from '../shared/messaging/protocol';
@@ -14,6 +15,7 @@ import { installFetchInterceptor } from './fetchInterceptor';
 import { navigateFilterUrl } from './naverFilterNavigator';
 import type { NaverWindow } from './naverMapLocator';
 import { createNaverMapOverlayManager } from './naverMapOverlay';
+import { createNaverMapViewportController } from './naverMapViewport';
 import {
   createViewportPrescreener,
   type ViewportPrescreener,
@@ -69,7 +71,10 @@ function postNavigateFilterUrlResult(
  * listing payloads.
  */
 export function installMainWorldBridge(win: Window = window): () => void {
-  const overlayManager = createNaverMapOverlayManager(win, win.document);
+  const viewportController = createNaverMapViewportController(win, win.document);
+  const overlayManager = createNaverMapOverlayManager(win, win.document, {
+    getFitBoundsMargin: () => viewportController.getFitBoundsMargin(),
+  });
   const rawFetch = typeof win.fetch === 'function' ? win.fetch.bind(win) : null;
   let prescreener: ViewportPrescreener | null = null;
 
@@ -126,6 +131,7 @@ export function installMainWorldBridge(win: Window = window): () => void {
       }
 
       case 'BRIDGE_RENDER_ISOCHRONES': {
+        viewportController.ensureAttached();
         const result = overlayManager.render(
           event.data.overlay,
           event.data.fitMap ?? true,
@@ -143,6 +149,7 @@ export function installMainWorldBridge(win: Window = window): () => void {
       case 'BRIDGE_NAVIGATE_FILTER_URL': {
         const requestId = event.data.requestId;
         void navigateFilterUrl(win, event.data.url).then((result) => {
+          viewportController.ensureAttached();
           postNavigateFilterUrlResult(win, targetOrigin, requestId, result);
         });
         break;
@@ -160,6 +167,21 @@ export function installMainWorldBridge(win: Window = window): () => void {
         win.postMessage(response, targetOrigin);
         break;
       }
+
+      case 'BRIDGE_SET_VIEWPORT_OCCLUSION': {
+        const result = viewportController.setChatPanelOcclusion(event.data.panelLeftPx);
+        const response: BridgeViewportOcclusionResponse = {
+          channel: BRIDGE_CHANNEL,
+          direction: 'from-main',
+          requestId: event.data.requestId,
+          type: 'BRIDGE_VIEWPORT_OCCLUSION_RESULT',
+          ok: result.ok,
+          mapFound: result.mapFound,
+          refreshed: result.refreshed,
+        };
+        win.postMessage(response, targetOrigin);
+        break;
+      }
     }
   };
 
@@ -169,5 +191,6 @@ export function installMainWorldBridge(win: Window = window): () => void {
     prescreener?.stop();
     fetchInterceptor.uninstall();
     overlayManager.clear();
+    viewportController.uninstall();
   };
 }

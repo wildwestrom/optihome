@@ -24,6 +24,7 @@ export interface ChatBubbleProps {
   readonly onSyncCriteriaFromUrl?: (existing?: SearchCriteria) => SearchCriteria;
   readonly onCheckConnection: () => Promise<PongWorkerResponse>;
   readonly onOpenSettings: () => Promise<void>;
+  readonly onPanelOcclusionChange?: (panelLeftPx: number | null) => void;
 }
 
 export function ChatBubble({
@@ -32,6 +33,7 @@ export function ChatBubble({
   onSyncCriteriaFromUrl,
   onCheckConnection,
   onOpenSettings,
+  onPanelOcclusionChange,
 }: ChatBubbleProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [criteria, setCriteria] = useState<SearchCriteria>(() =>
@@ -48,11 +50,55 @@ export function ChatBubble({
 
   const messageCounterRef = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   const nextMessageId = (): string => {
     messageCounterRef.current += 1;
     return `msg-${messageCounterRef.current}`;
   };
+
+  useEffect(() => {
+    if (!onPanelOcclusionChange) {
+      return;
+    }
+    if (!isOpen) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        onPanelOcclusionChange(null);
+      }
+      return;
+    }
+    wasOpenRef.current = true;
+
+    const reportPanelLeft = () => {
+      const rect = panelRef.current?.getBoundingClientRect();
+      if (rect && Number.isFinite(rect.width) && rect.width > 0) {
+        onPanelOcclusionChange(Math.round(rect.left));
+      }
+    };
+
+    let resizeTimerId: number | null = null;
+    const handleResize = () => {
+      if (resizeTimerId !== null) {
+        window.clearTimeout(resizeTimerId);
+      }
+      resizeTimerId = window.setTimeout(() => {
+        resizeTimerId = null;
+        reportPanelLeft();
+      }, 150);
+    };
+
+    const rafId = window.requestAnimationFrame(reportPanelLeft);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (resizeTimerId !== null) {
+        window.clearTimeout(resizeTimerId);
+      }
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [isOpen, onPanelOcclusionChange]);
 
   useEffect(() => {
     if (isOpen && onSyncCriteriaFromUrl) {
@@ -175,6 +221,7 @@ export function ChatBubble({
     <div className="optihome-widget">
       {isOpen && (
         <section
+          ref={panelRef}
           className="optihome-panel"
           role="dialog"
           aria-label="OptiHome 도우미"
