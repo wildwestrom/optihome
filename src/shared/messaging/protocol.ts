@@ -1,3 +1,11 @@
+import {
+  type CommuteConstraint,
+  PRIORITIES,
+  TRANSPORT_MODES,
+} from '../domain/commute';
+import type { CommuteOverlayState } from '../geo/isochrone';
+import { isRecord } from '../guards';
+
 export const BRIDGE_CHANNEL = 'optihome:main-bridge' as const;
 
 export interface BridgePingResult {
@@ -7,11 +15,34 @@ export interface BridgePingResult {
   readonly error?: string;
 }
 
+export interface BridgeIsochronesResult {
+  readonly ok: boolean;
+  readonly mapFound: boolean;
+  readonly renderedPolygonCount: number;
+  readonly error?: string;
+}
+
 export interface BridgePingRequest {
   readonly channel: typeof BRIDGE_CHANNEL;
   readonly direction: 'to-main';
   readonly requestId: string;
   readonly type: 'BRIDGE_PING';
+}
+
+export interface BridgeRenderIsochronesRequest {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'to-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_RENDER_ISOCHRONES';
+  readonly overlay: CommuteOverlayState;
+  readonly fitMap?: boolean;
+}
+
+export interface BridgeClearIsochronesRequest {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'to-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_CLEAR_ISOCHRONES';
 }
 
 export interface BridgePongResponse {
@@ -24,8 +55,23 @@ export interface BridgePongResponse {
   readonly naverMapsAvailable: boolean;
 }
 
-export type BridgeRequest = BridgePingRequest;
-export type BridgeResponse = BridgePongResponse;
+export interface BridgeIsochronesResponse {
+  readonly channel: typeof BRIDGE_CHANNEL;
+  readonly direction: 'from-main';
+  readonly requestId: string;
+  readonly type: 'BRIDGE_ISOCHRONES_RESULT';
+  readonly ok: boolean;
+  readonly mapFound: boolean;
+  readonly renderedPolygonCount: number;
+  readonly error?: string;
+}
+
+export type BridgeRequest =
+  | BridgePingRequest
+  | BridgeRenderIsochronesRequest
+  | BridgeClearIsochronesRequest;
+
+export type BridgeResponse = BridgePongResponse | BridgeIsochronesResponse;
 
 export interface PingWorkerRequest {
   readonly type: 'PING';
@@ -36,7 +82,15 @@ export interface OpenOptionsRequest {
   readonly type: 'OPEN_OPTIONS';
 }
 
-export type ExtensionRequest = PingWorkerRequest | OpenOptionsRequest;
+export interface ComputeCommuteOverlayRequest {
+  readonly type: 'COMPUTE_COMMUTE_OVERLAY';
+  readonly constraints: readonly CommuteConstraint[];
+}
+
+export type ExtensionRequest =
+  | PingWorkerRequest
+  | OpenOptionsRequest
+  | ComputeCommuteOverlayRequest;
 
 export interface PongWorkerResponse {
   readonly ok: true;
@@ -53,6 +107,12 @@ export interface OptionsOpenedResponse {
   readonly type: 'OPTIONS_OPENED';
 }
 
+export interface CommuteOverlayResponse {
+  readonly ok: true;
+  readonly type: 'COMMUTE_OVERLAY_RESULT';
+  readonly overlay: CommuteOverlayState;
+}
+
 export interface ErrorResponse {
   readonly ok: false;
   readonly error: string;
@@ -61,31 +121,97 @@ export interface ErrorResponse {
 export type ExtensionResponse =
   | PongWorkerResponse
   | OptionsOpenedResponse
+  | CommuteOverlayResponse
   | ErrorResponse;
 
-export function isBridgePingResult(value: unknown): value is BridgePingResult {
-  if (typeof value !== 'object' || value === null) {
+function isIsochroneGeometryLike(value: unknown): boolean {
+  if (!isRecord(value)) {
     return false;
   }
-  const candidate = value as Record<string, unknown>;
   return (
-    typeof candidate.ok === 'boolean' &&
-    typeof candidate.naverMapsAvailable === 'boolean' &&
-    (candidate.href === undefined || typeof candidate.href === 'string') &&
-    (candidate.error === undefined || typeof candidate.error === 'string')
+    (value.type === 'Polygon' || value.type === 'MultiPolygon') &&
+    Array.isArray(value.coordinates)
+  );
+}
+
+function isGeoBoundsLike(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.south === 'number' &&
+    typeof value.west === 'number' &&
+    typeof value.north === 'number' &&
+    typeof value.east === 'number'
+  );
+}
+
+export function isCommuteOverlayState(value: unknown): value is CommuteOverlayState {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.requiredZone !== null && !isIsochroneGeometryLike(value.requiredZone)) {
+    return false;
+  }
+  if (typeof value.requiredIntersectionEmpty !== 'boolean') {
+    return false;
+  }
+  if (
+    !Array.isArray(value.preferredOverlays) ||
+    !value.preferredOverlays.every(
+      (item) => isRecord(item) && isIsochroneGeometryLike(item.geometry),
+    )
+  ) {
+    return false;
+  }
+  if (value.fitBounds !== null && !isGeoBoundsLike(value.fitBounds)) {
+    return false;
+  }
+  return true;
+}
+
+export function isCommuteConstraint(value: unknown): value is CommuteConstraint {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.label === 'string' &&
+    typeof value.maxTravelMinutes === 'number' &&
+    Number.isFinite(value.maxTravelMinutes) &&
+    typeof value.priority === 'string' &&
+    (PRIORITIES as readonly string[]).includes(value.priority) &&
+    typeof value.transportMode === 'string' &&
+    (TRANSPORT_MODES as readonly string[]).includes(value.transportMode)
+  );
+}
+
+export function isBridgePingResult(value: unknown): value is BridgePingResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.ok === 'boolean' &&
+    typeof value.naverMapsAvailable === 'boolean' &&
+    (value.href === undefined || typeof value.href === 'string') &&
+    (value.error === undefined || typeof value.error === 'string')
   );
 }
 
 export function isExtensionRequest(value: unknown): value is ExtensionRequest {
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return false;
   }
-  const candidate = value as Record<string, unknown>;
-  if (candidate.type === 'OPEN_OPTIONS') {
+  if (value.type === 'OPEN_OPTIONS') {
     return true;
   }
-  if (candidate.type === 'PING') {
-    return isBridgePingResult(candidate.bridgeStatus);
+  if (value.type === 'PING') {
+    return isBridgePingResult(value.bridgeStatus);
+  }
+  if (value.type === 'COMPUTE_COMMUTE_OVERLAY') {
+    return (
+      Array.isArray(value.constraints) &&
+      value.constraints.every((item) => isCommuteConstraint(item))
+    );
   }
   return false;
 }
@@ -96,30 +222,50 @@ export function getPostMessageTargetOrigin(win: Window): string {
 }
 
 export function isBridgeRequest(value: unknown): value is BridgeRequest {
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return false;
   }
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.channel === BRIDGE_CHANNEL &&
-    candidate.direction === 'to-main' &&
-    typeof candidate.requestId === 'string' &&
-    candidate.type === 'BRIDGE_PING'
-  );
+  if (
+    value.channel !== BRIDGE_CHANNEL ||
+    value.direction !== 'to-main' ||
+    typeof value.requestId !== 'string'
+  ) {
+    return false;
+  }
+  if (value.type === 'BRIDGE_PING' || value.type === 'BRIDGE_CLEAR_ISOCHRONES') {
+    return true;
+  }
+  if (value.type === 'BRIDGE_RENDER_ISOCHRONES') {
+    return isCommuteOverlayState(value.overlay);
+  }
+  return false;
 }
 
 export function isBridgeResponse(value: unknown): value is BridgeResponse {
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return false;
   }
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.channel === BRIDGE_CHANNEL &&
-    candidate.direction === 'from-main' &&
-    typeof candidate.requestId === 'string' &&
-    candidate.type === 'BRIDGE_PONG' &&
-    candidate.ok === true &&
-    typeof candidate.href === 'string' &&
-    typeof candidate.naverMapsAvailable === 'boolean'
-  );
+  if (
+    value.channel !== BRIDGE_CHANNEL ||
+    value.direction !== 'from-main' ||
+    typeof value.requestId !== 'string'
+  ) {
+    return false;
+  }
+  if (value.type === 'BRIDGE_PONG') {
+    return (
+      value.ok === true &&
+      typeof value.href === 'string' &&
+      typeof value.naverMapsAvailable === 'boolean'
+    );
+  }
+  if (value.type === 'BRIDGE_ISOCHRONES_RESULT') {
+    return (
+      typeof value.ok === 'boolean' &&
+      typeof value.mapFound === 'boolean' &&
+      typeof value.renderedPolygonCount === 'number' &&
+      (value.error === undefined || typeof value.error === 'string')
+    );
+  }
+  return false;
 }

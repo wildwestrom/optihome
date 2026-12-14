@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createInMemoryStorage } from '../shared/config/apiKeys';
+import { createCommuteConstraint } from '../shared/domain/commute';
+import { NAVER_GEOCODE_URL } from './clients/naverGeocoder';
+import { TRAVELTIME_TIME_MAP_URL } from './clients/travelTime';
 import { createBackgroundRouter } from './router';
 
 describe('background service worker router', () => {
@@ -59,5 +62,84 @@ describe('background service worker router', () => {
     expect((await router.handleMessage({ type: 'UNKNOWN' })).ok).toBe(false);
     expect((await router.handleMessage({ type: 'PING' })).ok).toBe(false);
     expect((await router.handleMessage({ type: 'PING', bridgeStatus: 'bad' })).ok).toBe(false);
+  });
+
+  it('handles COMPUTE_COMMUTE_OVERLAY using stored API keys and returns CommuteOverlayState', async () => {
+    const storage = createInMemoryStorage();
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith(NAVER_GEOCODE_URL)) {
+        return new Response(
+          JSON.stringify({
+            status: 'OK',
+            addresses: [{ x: '127.0276', y: '37.4979', roadAddress: '서울 강남구' }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === TRAVELTIME_TIME_MAP_URL) {
+        return new Response(
+          JSON.stringify({
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: {
+                  type: 'Polygon',
+                  coordinates: [
+                    [
+                      [127.0, 37.48],
+                      [127.06, 37.48],
+                      [127.06, 37.52],
+                      [127.0, 37.52],
+                      [127.0, 37.48],
+                    ],
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const router = createBackgroundRouter({
+      storage,
+      devSeedKeys: {
+        'X-NCP-APIGW-API-KEY-ID': 'ncp-id',
+        'X-NCP-APIGW-API-KEY': 'ncp-secret',
+        TRAVELTIME_APP_ID: 'tt-app',
+        TRAVELTIME_API_KEY: 'tt-key',
+      },
+      openOptionsPage: vi.fn().mockResolvedValue(undefined),
+      fetchFn: fetchMock,
+      now: () => Date.parse('2026-12-14T12:00:00Z'),
+    });
+
+    const response = await router.handleMessage({
+      type: 'COMPUTE_COMMUTE_OVERLAY',
+      constraints: [
+        createCommuteConstraint({
+          label: '강남역',
+          maxTravelMinutes: 30,
+          priority: 'required',
+        }),
+      ],
+    });
+
+    expect(response.ok).toBe(true);
+    if (response.ok && response.type === 'COMMUTE_OVERLAY_RESULT') {
+      expect(response.overlay.requiredIntersectionEmpty).toBe(false);
+      expect(response.overlay.requiredZone?.type).toBe('Polygon');
+      expect(response.overlay.fitBounds).toEqual({
+        south: 37.48,
+        west: 127.0,
+        north: 37.52,
+        east: 127.06,
+      });
+    }
   });
 });

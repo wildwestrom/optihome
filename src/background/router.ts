@@ -9,12 +9,14 @@ import {
   type ExtensionResponse,
   isExtensionRequest,
 } from '../shared/messaging/protocol';
+import { computeCommuteOverlay } from './services/commuteIsochroneService';
 
 export interface BackgroundRouterDeps {
   readonly storage: StorageAreaLike;
   readonly devSeedKeys: ApiKeys;
   readonly openOptionsPage: () => Promise<void>;
   readonly now?: () => number;
+  readonly fetchFn?: typeof fetch;
 }
 
 export interface BackgroundRouter {
@@ -52,6 +54,26 @@ export function createBackgroundRouter(deps: BackgroundRouterDeps): BackgroundRo
         case 'OPEN_OPTIONS': {
           await deps.openOptionsPage();
           return { ok: true, type: 'OPTIONS_OPENED' };
+        }
+        case 'COMPUTE_COMMUTE_OVERLAY': {
+          await seedApiKeysIfMissing(deps.storage, deps.devSeedKeys);
+          const keys = await getEffectiveApiKeys(deps.storage);
+          try {
+            const overlay = await computeCommuteOverlay(message.constraints, keys, {
+              fetchFn: deps.fetchFn,
+              now: () => new Date(now()),
+            });
+            return {
+              ok: true,
+              type: 'COMMUTE_OVERLAY_RESULT',
+              overlay,
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
         }
       }
     },

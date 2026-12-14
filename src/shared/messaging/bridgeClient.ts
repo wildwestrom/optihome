@@ -1,7 +1,13 @@
+import type { CommuteOverlayState } from '../geo/isochrone';
 import {
   BRIDGE_CHANNEL,
+  type BridgeClearIsochronesRequest,
+  type BridgeIsochronesResult,
   type BridgePingRequest,
   type BridgePingResult,
+  type BridgeRenderIsochronesRequest,
+  type BridgeRequest,
+  type BridgeResponse,
   getPostMessageTargetOrigin,
   isBridgeResponse,
 } from './protocol';
@@ -12,6 +18,11 @@ export interface BridgeClientOptions {
 
 export interface BridgeClient {
   ping(): Promise<BridgePingResult>;
+  renderIsochrones(
+    overlay: CommuteOverlayState,
+    options?: { readonly fitMap?: boolean },
+  ): Promise<BridgeIsochronesResult>;
+  clearIsochrones(): Promise<BridgeIsochronesResult>;
 }
 
 let sequence = 0;
@@ -27,58 +38,123 @@ export function createBridgeClient(
 ): BridgeClient {
   const timeoutMs = options.timeoutMs ?? 1500;
 
+  function sendBridgeRequest<T>(
+    buildRequest: (requestId: string) => BridgeRequest,
+    mapResponse: (response: BridgeResponse) => T | null,
+    onTimeout: () => T,
+  ): Promise<T> {
+    const requestId = nextRequestId();
+
+    return new Promise<T>((resolve) => {
+      let settled = false;
+
+      const finish = (result: T): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        win.removeEventListener('message', onMessage);
+        win.clearTimeout(timer);
+        resolve(result);
+      };
+
+      const onMessage = (event: MessageEvent): void => {
+        if (event.source && event.source !== win) {
+          return;
+        }
+        if (!isBridgeResponse(event.data) || event.data.requestId !== requestId) {
+          return;
+        }
+        const mapped = mapResponse(event.data);
+        if (mapped !== null) {
+          finish(mapped);
+        }
+      };
+
+      const timer = win.setTimeout(() => {
+        finish(onTimeout());
+      }, timeoutMs);
+
+      win.addEventListener('message', onMessage);
+      win.postMessage(buildRequest(requestId), getPostMessageTargetOrigin(win));
+    });
+  }
+
+  function sendIsochronesRequest(
+    buildRequest: (
+      requestId: string,
+    ) => BridgeRenderIsochronesRequest | BridgeClearIsochronesRequest,
+  ): Promise<BridgeIsochronesResult> {
+    return sendBridgeRequest<BridgeIsochronesResult>(
+      buildRequest,
+      (response) => {
+        if (response.type !== 'BRIDGE_ISOCHRONES_RESULT') {
+          return null;
+        }
+        return {
+          ok: response.ok,
+          mapFound: response.mapFound,
+          renderedPolygonCount: response.renderedPolygonCount,
+          ...(response.error ? { error: response.error } : {}),
+        };
+      },
+      () => ({
+        ok: false,
+        mapFound: false,
+        renderedPolygonCount: 0,
+        error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
+      }),
+    );
+  }
+
   return {
     ping(): Promise<BridgePingResult> {
-      const requestId = nextRequestId();
-
-      return new Promise<BridgePingResult>((resolve) => {
-        let settled = false;
-
-        const finish = (result: BridgePingResult): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          win.removeEventListener('message', onMessage);
-          win.clearTimeout(timer);
-          resolve(result);
-        };
-
-        const onMessage = (event: MessageEvent): void => {
-          if (event.source && event.source !== win) {
-            return;
-          }
-          if (!isBridgeResponse(event.data)) {
-            return;
-          }
-          if (event.data.requestId !== requestId) {
-            return;
-          }
-          finish({
-            ok: true,
-            href: event.data.href,
-            naverMapsAvailable: event.data.naverMapsAvailable,
-          });
-        };
-
-        const timer = win.setTimeout(() => {
-          finish({
-            ok: false,
-            naverMapsAvailable: false,
-            error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
-          });
-        }, timeoutMs);
-
-        win.addEventListener('message', onMessage);
-
-        const request: BridgePingRequest = {
+      return sendBridgeRequest<BridgePingResult>(
+        (requestId): BridgePingRequest => ({
           channel: BRIDGE_CHANNEL,
           direction: 'to-main',
           requestId,
           type: 'BRIDGE_PING',
-        };
-        win.postMessage(request, getPostMessageTargetOrigin(win));
-      });
+        }),
+        (response) => {
+          if (response.type !== 'BRIDGE_PONG') {
+            return null;
+          }
+          return {
+            ok: true,
+            href: response.href,
+            naverMapsAvailable: response.naverMapsAvailable,
+          };
+        },
+        () => ({
+          ok: false,
+          naverMapsAvailable: false,
+          error: `MAIN-world bridge timed out after ${timeoutMs}ms`,
+        }),
+      );
+    },
+
+    renderIsochrones(
+      overlay: CommuteOverlayState,
+      renderOptions: { readonly fitMap?: boolean } = {},
+    ): Promise<BridgeIsochronesResult> {
+      return sendIsochronesRequest((requestId) => ({
+        channel: BRIDGE_CHANNEL,
+        direction: 'to-main',
+        requestId,
+        type: 'BRIDGE_RENDER_ISOCHRONES',
+        overlay,
+        fitMap: renderOptions.fitMap ?? true,
+      }));
+    },
+
+    clearIsochrones(): Promise<BridgeIsochronesResult> {
+      return sendIsochronesRequest((requestId) => ({
+        channel: BRIDGE_CHANNEL,
+        direction: 'to-main',
+        requestId,
+        type: 'BRIDGE_CLEAR_ISOCHRONES',
+      }));
     },
   };
 }

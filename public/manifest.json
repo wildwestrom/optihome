@@ -5,7 +5,9 @@
   "description": "Conversational housing search assistant for fin.land.naver.com",
   "permissions": ["storage"],
   "host_permissions": [
-    "https://fin.land.naver.com/*"
+    "https://fin.land.naver.com/*",
+    "https://maps.apigw.ntruss.com/*",
+    "https://api.traveltimeapp.com/*"
   ],
   "background": {
     "service_worker": "background.js",
