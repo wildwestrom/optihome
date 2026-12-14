@@ -252,6 +252,7 @@ describe('content coordinator commute overlay flow', () => {
     await coordinator.clearCommuteOverlay();
     expect(listingMonitor.setCommuteOverlay).toHaveBeenLastCalledWith({
       requiredZone: null,
+      requiredOverlays: [],
       requiredIntersectionEmpty: false,
       preferredOverlays: [],
       fitBounds: null,
@@ -497,6 +498,7 @@ describe('content coordinator commute overlay flow', () => {
     expect(bridgeClient.clearIsochrones).toHaveBeenCalledTimes(1);
     expect(listingMonitor.setCommuteOverlay).toHaveBeenCalledWith({
       requiredZone: null,
+      requiredOverlays: [],
       requiredIntersectionEmpty: false,
       preferredOverlays: [],
       fitBounds: null,

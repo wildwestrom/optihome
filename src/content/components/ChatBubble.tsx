@@ -7,6 +7,7 @@ import {
   createEmptySearchCriteria,
 } from '../../shared/domain/criteria';
 import { buildCriteriaChips } from '../../shared/domain/criteriaChips';
+import { getCommuteColor } from '../../shared/geo/commutePalette';
 import type { PongWorkerResponse } from '../../shared/messaging/protocol';
 import type {
   ChatTurnExecutionResult,
@@ -218,20 +219,44 @@ export function ChatBubble({
 
             {chips.length > 0 ? (
               <ul className="optihome-chips" aria-label="적용된 검색 조건">
-                {chips.map((chip) => (
-                  <li key={chip.id} className={`optihome-chip optihome-chip-${chip.kind}`}>
-                    <span className="optihome-chip-label">{chip.label}</span>
-                    <button
-                      type="button"
-                      className="optihome-chip-remove"
-                      aria-label={`${chip.label} 제거`}
-                      disabled={isBusy}
-                      onClick={() => void handleApplyPatch(chip.removePatch)}
+                {chips.map((chip) => {
+                  const commuteColor =
+                    chip.kind === 'commute' && chip.colorIndex !== undefined
+                      ? getCommuteColor(chip.colorIndex)
+                      : null;
+                  const chipStyle = commuteColor
+                    ? {
+                        background: commuteColor.labelBg,
+                        color: commuteColor.labelText,
+                        border: `1px solid ${commuteColor.labelBorder}`,
+                      }
+                    : undefined;
+                  return (
+                    <li
+                      key={chip.id}
+                      className={`optihome-chip optihome-chip-${chip.kind}`}
+                      style={chipStyle}
                     >
-                      ×
-                    </button>
-                  </li>
-                ))}
+                      {commuteColor && (
+                        <span
+                          className="optihome-chip-dot"
+                          style={{ background: commuteColor.stroke }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="optihome-chip-label">{chip.label}</span>
+                      <button
+                        type="button"
+                        className="optihome-chip-remove"
+                        aria-label={`${chip.label} 제거`}
+                        disabled={isBusy}
+                        onClick={() => void handleApplyPatch(chip.removePatch)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="optihome-chips-empty">

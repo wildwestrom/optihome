@@ -154,9 +154,62 @@ describe('isochrone geometry', () => {
       const state = buildCommuteOverlayState([seoul, busan]);
 
       expect(state.requiredZone).toBeNull();
+      expect(state.requiredOverlays).toHaveLength(2);
+      expect(state.requiredOverlays?.[0]?.colorIndex).toBe(0);
+      expect(state.requiredOverlays?.[1]?.colorIndex).toBe(1);
       expect(state.requiredIntersectionEmpty).toBe(true);
       expect(state.preferredOverlays).toEqual([]);
-      expect(state.fitBounds).toBeNull();
+      expect(state.fitBounds).toEqual({
+        south: 35.1,
+        west: 126.95,
+        north: 37.52,
+        east: 129.1,
+      });
+    });
+
+    it('preserves each required overlay with distinct color indices and computes intersection + fitBounds for 2+ overlapping required constraints', () => {
+      const gangnam: ResolvedIsochrone = {
+        constraint: createCommuteConstraint({
+          label: '강남역',
+          maxTravelMinutes: 35,
+          priority: 'required',
+        }),
+        center: { lat: 37.4979, lng: 127.0276 },
+        resolvedAddress: '서울 강남구',
+        geometry: makeBoxPolygon(126.95, 37.45, 127.1, 37.55),
+      };
+      const yeouido: ResolvedIsochrone = {
+        constraint: createCommuteConstraint({
+          label: '여의도역',
+          maxTravelMinutes: 45,
+          priority: 'required',
+        }),
+        center: { lat: 37.5216, lng: 126.924 },
+        resolvedAddress: '서울 영등포구',
+        geometry: makeBoxPolygon(126.85, 37.48, 127.02, 37.58),
+      };
+
+      const state = buildCommuteOverlayState([gangnam, yeouido]);
+
+      expect(state.requiredIntersectionEmpty).toBe(false);
+      expect(state.requiredZone).not.toBeNull();
+      expect(state.requiredOverlays).toHaveLength(2);
+      expect(state.requiredOverlays?.[0]?.colorIndex).toBe(0);
+      expect(state.requiredOverlays?.[1]?.colorIndex).toBe(1);
+      // Point inside intersection is in requiredZone
+      expect(isPointInIsochrone({ lat: 37.5, lng: 126.98 }, state.requiredZone!)).toBe(true);
+      // Point only inside 강남역 is in requiredOverlays[0] but not intersection
+      expect(isPointInIsochrone({ lat: 37.46, lng: 127.08 }, state.requiredZone!)).toBe(false);
+      expect(
+        isPointInIsochrone({ lat: 37.46, lng: 127.08 }, state.requiredOverlays![0]!.geometry),
+      ).toBe(true);
+      // fitBounds focuses tightly on the actionable intersection when it exists
+      expect(state.fitBounds).toEqual({
+        south: 37.48,
+        west: 126.95,
+        north: 37.55,
+        east: 127.02,
+      });
     });
 
     it('computes fitBounds from preferred overlays when there are no required constraints', () => {
@@ -188,6 +241,7 @@ describe('isochrone geometry', () => {
       const state = buildCommuteOverlayState([]);
       expect(state).toEqual({
         requiredZone: null,
+        requiredOverlays: [],
         requiredIntersectionEmpty: false,
         preferredOverlays: [],
         fitBounds: null,

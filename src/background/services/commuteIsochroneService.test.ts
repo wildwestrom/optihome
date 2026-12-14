@@ -39,6 +39,7 @@ describe('computeCommuteOverlay', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(overlay).toEqual({
       requiredZone: null,
+      requiredOverlays: [],
       requiredIntersectionEmpty: false,
       preferredOverlays: [],
       fitBounds: null,
@@ -157,8 +158,14 @@ describe('computeCommuteOverlay', () => {
     );
 
     expect(overlay.requiredZone).toBeNull();
+    expect(overlay.requiredOverlays).toHaveLength(2);
     expect(overlay.requiredIntersectionEmpty).toBe(true);
-    expect(overlay.fitBounds).toBeNull();
+    expect(overlay.fitBounds).toEqual({
+      south: 35.05,
+      west: 127.0,
+      north: 37.55,
+      east: 129.1,
+    });
   });
 
   it('fails fast with a clear error when required API keys are missing', async () => {

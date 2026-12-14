@@ -169,8 +169,15 @@
 }
 
 .optihome-chip-commute {
-  background: #ccfbf1;
-  color: #115e59;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.optihome-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
 }
 
 .optihome-chip-budget {

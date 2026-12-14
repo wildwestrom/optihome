@@ -35,6 +35,21 @@ export interface NaverPolygonLike {
   setMap(map: NaverMapLike | null): void;
 }
 
+export interface NaverMarkerOptions {
+  readonly map: NaverMapLike;
+  readonly position: NaverLatLngLike;
+  readonly icon: {
+    readonly content: string;
+    readonly anchor?: unknown;
+  };
+  readonly clickable?: boolean;
+  readonly zIndex?: number;
+}
+
+export interface NaverMarkerLike {
+  setMap(map: NaverMapLike | null): void;
+}
+
 export interface NaverMapsNamespace {
   readonly Map?: new (...args: unknown[]) => NaverMapLike;
   readonly LatLng?: new (lat: number, lng: number) => NaverLatLngLike;
@@ -43,6 +58,7 @@ export interface NaverMapsNamespace {
     ne: NaverLatLngLike,
   ) => NaverLatLngBoundsLike;
   readonly Polygon?: new (options: NaverPolygonOptions) => NaverPolygonLike;
+  readonly Marker?: new (options: NaverMarkerOptions) => NaverMarkerLike;
 }
 
 export interface NaverWindow extends Window {

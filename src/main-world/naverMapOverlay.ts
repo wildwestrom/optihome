@@ -1,4 +1,10 @@
 import {
+  COMMUTE_PALETTE,
+  type CommuteColorToken,
+  getCommuteColor,
+} from '../shared/geo/commutePalette';
+import {
+  type CommuteOverlayLayer,
   type CommuteOverlayState,
   type GeoBounds,
   type IsochroneGeometry,
@@ -8,6 +14,7 @@ import type { BridgeIsochronesResult } from '../shared/messaging/protocol';
 import {
   type NaverMapLike,
   type NaverMapsNamespace,
+  type NaverMarkerLike,
   type NaverPolygonLike,
   type NaverWindow,
   findNaverMapInstance,
@@ -23,54 +30,64 @@ export interface PolygonStyle {
   readonly zIndex: number;
 }
 
-export const REQUIRED_POLYGON_STYLE: PolygonStyle = {
-  fillColor: '#2563eb',
-  fillOpacity: 0.18,
-  strokeColor: '#1d4ed8',
+function buildSingleRequiredStyle(color: CommuteColorToken): PolygonStyle {
+  return {
+    fillColor: color.fill,
+    fillOpacity: 0.18,
+    strokeColor: color.stroke,
+    strokeOpacity: 0.9,
+    strokeWeight: 2.5,
+    strokeStyle: 'solid',
+    zIndex: 20,
+  };
+}
+
+function buildIndividualRequiredStyle(color: CommuteColorToken): PolygonStyle {
+  return {
+    fillColor: color.fill,
+    fillOpacity: 0,
+    strokeColor: color.stroke,
+    strokeOpacity: 0.9,
+    strokeWeight: 2.2,
+    strokeStyle: 'shortdash',
+    zIndex: 15,
+  };
+}
+
+function buildPreferredStyle(color: CommuteColorToken): PolygonStyle {
+  return {
+    fillColor: color.fill,
+    fillOpacity: 0.1,
+    strokeColor: color.stroke,
+    strokeOpacity: 0.75,
+    strokeWeight: 2,
+    strokeStyle: 'shortdash',
+    zIndex: 10,
+  };
+}
+
+export const REQUIRED_POLYGON_STYLE: PolygonStyle = buildSingleRequiredStyle(
+  COMMUTE_PALETTE[0]!,
+);
+
+export const INTERSECTION_POLYGON_STYLE: PolygonStyle = {
+  fillColor: '#334155',
+  fillOpacity: 0.14,
+  strokeColor: '#0f172a',
   strokeOpacity: 0.85,
   strokeWeight: 2.5,
   strokeStyle: 'solid',
-  zIndex: 20,
+  zIndex: 22,
 };
 
-export const PREFERRED_POLYGON_STYLES: readonly PolygonStyle[] = [
-  {
-    fillColor: '#f59e0b',
-    fillOpacity: 0.1,
-    strokeColor: '#d97706',
-    strokeOpacity: 0.7,
-    strokeWeight: 2,
-    strokeStyle: 'shortdash',
-    zIndex: 10,
-  },
-  {
-    fillColor: '#8b5cf6',
-    fillOpacity: 0.1,
-    strokeColor: '#7c3aed',
-    strokeOpacity: 0.7,
-    strokeWeight: 2,
-    strokeStyle: 'shortdash',
-    zIndex: 10,
-  },
-  {
-    fillColor: '#10b981',
-    fillOpacity: 0.1,
-    strokeColor: '#059669',
-    strokeOpacity: 0.7,
-    strokeWeight: 2,
-    strokeStyle: 'shortdash',
-    zIndex: 10,
-  },
-  {
-    fillColor: '#ec4899',
-    fillOpacity: 0.1,
-    strokeColor: '#db2777',
-    strokeOpacity: 0.7,
-    strokeWeight: 2,
-    strokeStyle: 'shortdash',
-    zIndex: 10,
-  },
-];
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export interface NaverMapOverlayManager {
   render(overlay: CommuteOverlayState, fitMap?: boolean): BridgeIsochronesResult;
@@ -135,26 +152,70 @@ function drawGeometryPolygons(
   });
 }
 
+function drawDestinationLabel(
+  map: NaverMapLike,
+  naverMaps: NaverMapsNamespace,
+  layer: CommuteOverlayLayer,
+  color: CommuteColorToken,
+): NaverMarkerLike | null {
+  if (!naverMaps.Marker || !naverMaps.LatLng) {
+    return null;
+  }
+  const labelText = escapeHtml(
+    `${layer.constraint.label} ${layer.constraint.maxTravelMinutes}분`,
+  );
+  const content = `<div style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;background:${color.labelBg};color:${color.labelText};border:1.5px solid ${color.stroke};font-size:12px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.18);transform:translate(-50%,-50%);pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,'Noto Sans KR',sans-serif;"><span style="width:8px;height:8px;border-radius:999px;background:${color.stroke};flex:none;"></span><span>${labelText}</span></div>`;
+
+  return new naverMaps.Marker({
+    map,
+    position: new naverMaps.LatLng(layer.center.lat, layer.center.lng),
+    icon: { content },
+    clickable: false,
+    zIndex: 30,
+  });
+}
+
+function detachOverlays(items: readonly { setMap(map: NaverMapLike | null): void }[]): void {
+  for (const item of items) {
+    try {
+      item.setMap(null);
+    } catch {
+      // Ignore teardown errors if the map instance was recreated
+    }
+  }
+}
+
 export function createNaverMapOverlayManager(
   win: Window = window,
   doc: Document = document,
 ): NaverMapOverlayManager {
   let activePolygons: NaverPolygonLike[] = [];
+  let activeMarkers: NaverMarkerLike[] = [];
 
-  const detachAllPolygons = (): void => {
-    for (const polygon of activePolygons) {
-      try {
-        polygon.setMap(null);
-      } catch {
-        // Ignore teardown errors if the map instance was recreated
-      }
-    }
+  const detachAll = (): void => {
+    detachOverlays(activePolygons);
     activePolygons = [];
+    detachOverlays(activeMarkers);
+    activeMarkers = [];
+  };
+
+  const renderLayer = (
+    map: NaverMapLike,
+    naverMaps: NaverMapsNamespace,
+    layer: CommuteOverlayLayer,
+    color: CommuteColorToken,
+    style: PolygonStyle,
+  ): void => {
+    activePolygons.push(...drawGeometryPolygons(map, naverMaps, layer.geometry, style));
+    const marker = drawDestinationLabel(map, naverMaps, layer, color);
+    if (marker) {
+      activeMarkers.push(marker);
+    }
   };
 
   return {
     clear(): BridgeIsochronesResult {
-      detachAllPolygons();
+      detachAll();
       const map = findNaverMapInstance(win, doc);
       return {
         ok: true,
@@ -164,7 +225,7 @@ export function createNaverMapOverlayManager(
     },
 
     render(overlay: CommuteOverlayState, fitMap = true): BridgeIsochronesResult {
-      detachAllPolygons();
+      detachAll();
 
       const naverWin = win as NaverWindow;
       const naverMaps = naverWin.naver?.maps;
@@ -187,18 +248,46 @@ export function createNaverMapOverlayManager(
         };
       }
 
-      if (overlay.requiredZone) {
-        activePolygons.push(
-          ...drawGeometryPolygons(map, naverMaps, overlay.requiredZone, REQUIRED_POLYGON_STYLE),
-        );
+      const requiredLayers = overlay.requiredOverlays ?? [];
+
+      if (requiredLayers.length >= 2) {
+        requiredLayers.forEach((layer, idx) => {
+          const color = getCommuteColor(layer.colorIndex ?? idx);
+          renderLayer(map, naverMaps, layer, color, buildIndividualRequiredStyle(color));
+        });
+
+        if (overlay.requiredZone) {
+          activePolygons.push(
+            ...drawGeometryPolygons(
+              map,
+              naverMaps,
+              overlay.requiredZone,
+              INTERSECTION_POLYGON_STYLE,
+            ),
+          );
+        }
+      } else if (overlay.requiredZone) {
+        const singleLayer = requiredLayers[0];
+        const color = getCommuteColor(singleLayer?.colorIndex ?? 0);
+        if (singleLayer) {
+          renderLayer(map, naverMaps, singleLayer, color, buildSingleRequiredStyle(color));
+        } else {
+          activePolygons.push(
+            ...drawGeometryPolygons(
+              map,
+              naverMaps,
+              overlay.requiredZone,
+              buildSingleRequiredStyle(color),
+            ),
+          );
+        }
       }
 
       overlay.preferredOverlays.forEach((preferred, index) => {
-        const style =
-          PREFERRED_POLYGON_STYLES[index % PREFERRED_POLYGON_STYLES.length]!;
-        activePolygons.push(
-          ...drawGeometryPolygons(map, naverMaps, preferred.geometry, style),
-        );
+        const fallbackIndex =
+          requiredLayers.length + index + (requiredLayers.length === 0 && overlay.requiredZone ? 1 : 0);
+        const color = getCommuteColor(preferred.colorIndex ?? fallbackIndex);
+        renderLayer(map, naverMaps, preferred, color, buildPreferredStyle(color));
       });
 
       if (fitMap && overlay.fitBounds) {

@@ -147,7 +147,9 @@ export function createContentCoordinator(deps: ContentCoordinatorDeps): ContentC
       const { overlay } = response;
       deps.listingMonitor?.setCommuteOverlay(overlay);
       const hasRenderablePolygons =
-        overlay.requiredZone !== null || overlay.preferredOverlays.length > 0;
+        overlay.requiredZone !== null ||
+        (overlay.requiredOverlays?.length ?? 0) > 0 ||
+        overlay.preferredOverlays.length > 0;
 
       const bridgeResult = hasRenderablePolygons
         ? await deps.bridgeClient.renderIsochrones(overlay, { fitMap: true })

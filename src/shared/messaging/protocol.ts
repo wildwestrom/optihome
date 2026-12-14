@@ -231,6 +231,13 @@ function isGeoBoundsLike(value: unknown): boolean {
   );
 }
 
+function isCommuteOverlayLayerArray(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => isRecord(item) && isIsochroneGeometryLike(item.geometry))
+  );
+}
+
 export function isCommuteOverlayState(value: unknown): value is CommuteOverlayState {
   if (!isRecord(value)) {
     return false;
@@ -238,15 +245,16 @@ export function isCommuteOverlayState(value: unknown): value is CommuteOverlaySt
   if (value.requiredZone !== null && !isIsochroneGeometryLike(value.requiredZone)) {
     return false;
   }
+  if (
+    value.requiredOverlays !== undefined &&
+    !isCommuteOverlayLayerArray(value.requiredOverlays)
+  ) {
+    return false;
+  }
   if (typeof value.requiredIntersectionEmpty !== 'boolean') {
     return false;
   }
-  if (
-    !Array.isArray(value.preferredOverlays) ||
-    !value.preferredOverlays.every(
-      (item) => isRecord(item) && isIsochroneGeometryLike(item.geometry),
-    )
-  ) {
+  if (!isCommuteOverlayLayerArray(value.preferredOverlays)) {
     return false;
   }
   if (value.fitBounds !== null && !isGeoBoundsLike(value.fitBounds)) {

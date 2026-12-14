@@ -4,6 +4,7 @@ import { feature, featureCollection, point as turfPoint } from '@turf/helpers';
 import intersect from '@turf/intersect';
 import type { MultiPolygon, Polygon, Position } from 'geojson';
 import type { CommuteConstraint } from '../domain/commute';
+import { normalizeCommuteColorIndex } from './commutePalette';
 
 export interface GeoPoint {
   readonly lat: number;
@@ -26,14 +27,18 @@ export interface ResolvedIsochrone {
   readonly geometry: IsochroneGeometry;
 }
 
-export interface PreferredOverlay {
+export interface CommuteOverlayLayer {
   readonly constraint: CommuteConstraint;
   readonly center: GeoPoint;
   readonly geometry: IsochroneGeometry;
+  readonly colorIndex?: number;
 }
+
+export type PreferredOverlay = CommuteOverlayLayer;
 
 export interface CommuteOverlayState {
   readonly requiredZone: IsochroneGeometry | null;
+  readonly requiredOverlays?: readonly CommuteOverlayLayer[];
   readonly requiredIntersectionEmpty: boolean;
   readonly preferredOverlays: readonly PreferredOverlay[];
   readonly fitBounds: GeoBounds | null;
@@ -42,6 +47,7 @@ export interface CommuteOverlayState {
 export function emptyCommuteOverlayState(): CommuteOverlayState {
   return {
     requiredZone: null,
+    requiredOverlays: [],
     requiredIntersectionEmpty: false,
     preferredOverlays: [],
     fitBounds: null,
@@ -118,27 +124,43 @@ export function buildCommuteOverlayState(
     return emptyCommuteOverlayState();
   }
 
-  const required = resolved.filter((item) => item.constraint.priority === 'required');
-  const preferred = resolved.filter((item) => item.constraint.priority === 'preferred');
+  const indexed = resolved.map((item, idx) => ({
+    item,
+    colorIndex: normalizeCommuteColorIndex(idx),
+  }));
 
-  const requiredZone = intersectRequiredIsochrones(required.map((item) => item.geometry));
-  const requiredIntersectionEmpty = required.length > 0 && requiredZone === null;
+  const required = indexed.filter((entry) => entry.item.constraint.priority === 'required');
+  const preferred = indexed.filter((entry) => entry.item.constraint.priority === 'preferred');
 
-  const preferredOverlays: PreferredOverlay[] = preferred.map((item) => ({
+  const requiredOverlays: CommuteOverlayLayer[] = required.map(({ item, colorIndex }) => ({
     constraint: item.constraint,
     center: item.center,
     geometry: item.geometry,
+    colorIndex,
+  }));
+
+  const requiredZone = intersectRequiredIsochrones(requiredOverlays.map((item) => item.geometry));
+  const requiredIntersectionEmpty = requiredOverlays.length > 0 && requiredZone === null;
+
+  const preferredOverlays: PreferredOverlay[] = preferred.map(({ item, colorIndex }) => ({
+    constraint: item.constraint,
+    center: item.center,
+    geometry: item.geometry,
+    colorIndex,
   }));
 
   let fitBounds: GeoBounds | null = null;
   if (requiredZone) {
     fitBounds = computeBounds([requiredZone]);
+  } else if (requiredOverlays.length > 0) {
+    fitBounds = computeBounds(requiredOverlays.map((item) => item.geometry));
   } else if (preferredOverlays.length > 0) {
     fitBounds = computeBounds(preferredOverlays.map((item) => item.geometry));
   }
 
   return {
     requiredZone,
+    requiredOverlays,
     requiredIntersectionEmpty,
     preferredOverlays,
     fitBounds,

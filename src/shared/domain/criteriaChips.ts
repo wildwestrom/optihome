@@ -1,3 +1,4 @@
+import { normalizeCommuteColorIndex } from '../geo/commutePalette';
 import { DEFAULT_TRANSPORT_MODE, type TransportMode } from './commute';
 import {
   type CriteriaPatch,
@@ -14,6 +15,7 @@ export interface CriteriaChip {
   readonly kind: CriteriaChipKind;
   readonly label: string;
   readonly removePatch: CriteriaPatch;
+  readonly colorIndex?: number;
 }
 
 const HOUSING_LABELS: Readonly<Record<HousingType, string>> = {
@@ -121,7 +123,7 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
     });
   }
 
-  for (const commute of criteria.commutes) {
+  criteria.commutes.forEach((commute, index) => {
     const modeSuffix =
       commute.transportMode !== DEFAULT_TRANSPORT_MODE
         ? ` · ${TRANSPORT_LABELS[commute.transportMode]}`
@@ -131,11 +133,12 @@ export function buildCriteriaChips(criteria: SearchCriteria): CriteriaChip[] {
       id: `commute:${commute.label}`,
       kind: 'commute',
       label: `${commute.label} ${commute.maxTravelMinutes}분 이내${modeSuffix} (${priorityText})`,
+      colorIndex: normalizeCommuteColorIndex(index),
       removePatch: {
         commutes: { removeLabels: [commute.label] },
       },
     });
-  }
+  });
 
   return chips;
 }

@@ -196,6 +196,69 @@ describe('naverMapOverlay', () => {
     expect(boundsArg.ne).toEqual({ lat: 37.55, lng: 127.1 });
   });
 
+  it('renders distinct colored outlines for 2+ required isochrones beneath the filled intersection', () => {
+    const { fakeWin, fakeDoc, createdPolygons } = createFakeNaverEnvironment();
+    const manager = createNaverMapOverlayManager(fakeWin, fakeDoc);
+
+    const overlay: CommuteOverlayState = {
+      requiredOverlays: [
+        {
+          constraint: createCommuteConstraint({
+            label: '강남역',
+            maxTravelMinutes: 35,
+            priority: 'required',
+          }),
+          center: { lat: 37.4979, lng: 127.0276 },
+          geometry: makeBox(126.95, 37.45, 127.1, 37.55),
+          colorIndex: 0,
+        },
+        {
+          constraint: createCommuteConstraint({
+            label: '여의도역',
+            maxTravelMinutes: 45,
+            priority: 'required',
+          }),
+          center: { lat: 37.5216, lng: 126.924 },
+          geometry: makeBox(126.85, 37.48, 127.02, 37.58),
+          colorIndex: 1,
+        },
+      ],
+      requiredZone: makeBox(126.95, 37.48, 127.02, 37.55),
+      requiredIntersectionEmpty: false,
+      preferredOverlays: [],
+      fitBounds: { south: 37.48, west: 126.95, north: 37.55, east: 127.02 },
+    };
+
+    const result = manager.render(overlay, false);
+
+    expect(result).toEqual({
+      ok: true,
+      mapFound: true,
+      renderedPolygonCount: 3,
+    });
+    expect(createdPolygons).toHaveLength(3);
+
+    const gangnamPoly = createdPolygons[0]!;
+    const yeouidoPoly = createdPolygons[1]!;
+    const intersectionPoly = createdPolygons[2]!;
+
+    // Two required outlines have distinct colors from the palette with no fill
+    expect(gangnamPoly.options.strokeColor).not.toBe(yeouidoPoly.options.strokeColor);
+    expect(gangnamPoly.options.fillOpacity).toBe(0);
+    expect(yeouidoPoly.options.fillOpacity).toBe(0);
+    expect(gangnamPoly.options.strokeStyle).toBe('shortdash');
+    expect(yeouidoPoly.options.strokeStyle).toBe('shortdash');
+    expect(Number(gangnamPoly.options.zIndex)).toBeLessThan(
+      Number(intersectionPoly.options.zIndex),
+    );
+
+    // Intersection sits on top with solid stroke & stronger fill
+    expect(intersectionPoly.options.strokeStyle).toBe('solid');
+    expect(Number(intersectionPoly.options.fillOpacity)).toBeGreaterThan(
+      Number(gangnamPoly.options.fillOpacity),
+    );
+  });
+
   it('cleanly removes previous polygons when updating constraints or clearing', () => {
     const { fakeWin, fakeDoc, createdPolygons } = createFakeNaverEnvironment();
     const manager = createNaverMapOverlayManager(fakeWin, fakeDoc);
